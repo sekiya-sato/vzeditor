@@ -367,6 +367,8 @@ impl SearchState {
                 if !self.message.is_empty() {
                     ui.label(&self.message);
                 }
+                // 最下段のボタンとダイアログ下端の間に少し余裕を持たせる
+                ui.add_space(10.0);
             });
         if !focus && modal.should_close() {
             Some(DialogAction::Close)
