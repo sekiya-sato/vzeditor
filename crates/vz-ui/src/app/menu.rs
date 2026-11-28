@@ -268,6 +268,16 @@ impl VzEditorApp {
                 },
                 MenuEntry::Separator,
                 MenuEntry::Item {
+                    label: if self.auto_indent {
+                        "自動インデントを解除"
+                    } else {
+                        "自動インデントにする"
+                    },
+                    shortcut: "",
+                    action: MenuAction::ToggleAutoIndent,
+                    enabled: true,
+                },
+                MenuEntry::Item {
                     label: if self.overwrite_mode {
                         "挿入モードに戻す"
                     } else {
@@ -681,6 +691,7 @@ impl VzEditorApp {
             MenuAction::DeleteLine => self.execute_editor_action(EditorAction::DeleteLine),
             MenuAction::MoveLineStart => self.execute_editor_action(EditorAction::MoveLineStart),
             MenuAction::MoveLineEnd => self.execute_editor_action(EditorAction::MoveLineEnd),
+            MenuAction::ToggleAutoIndent => self.toggle_auto_indent(),
             MenuAction::ToggleOverwrite => self.toggle_overwrite_mode(),
             MenuAction::OpenSearch(dialog) => self.open_search_dialog(dialog),
             MenuAction::RepeatSearch(up) => self.repeat_search(up),
@@ -1385,9 +1396,11 @@ impl VzEditorApp {
     }
 }
 
-/// メニューバー右端のボタンの共通の見た目。
+/// メニューバー右端のボタンの共通の見た目。Tab のフォーカス移動では止まらない（クリック専用）。
 fn bar_button(text: egui::RichText) -> egui::Button<'static> {
-    egui::Button::new(text).corner_radius(CornerRadius::same(2))
+    egui::Button::new(text)
+        .corner_radius(CornerRadius::same(2))
+        .sense(Sense::CLICK)
 }
 
 /// 透過 n% のボタン。`[濃く, 薄く, 解除]` のうち、クリックで薄く（最小なら解除）、

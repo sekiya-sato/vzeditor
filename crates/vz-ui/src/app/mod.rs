@@ -236,6 +236,8 @@ enum MenuAction {
     DeleteLine,
     MoveLineStart,
     MoveLineEnd,
+    /// 改行時の自動インデントの切替（設定に保存）
+    ToggleAutoIndent,
     ToggleOverwrite,
     // Search
     OpenSearch(SearchDialog),
@@ -482,6 +484,8 @@ pub struct VzEditorApp {
     select_mode: bool,
     /// Ins キーで切り替える上書きモード（false = 挿入）。保存しない
     overwrite_mode: bool,
+    /// 改行で行頭のタブ・半角スペースを引き継ぐ（編集メニューで切替、既定オン）
+    auto_indent: bool,
     /// フレームの最後にクリップボードへ書き出す文字列（ctx を持たない処理から使う）
     clipboard_out: Option<String>,
 
@@ -637,6 +641,7 @@ impl VzEditorApp {
             key_scheme: settings.key_scheme,
             select_mode: false,
             overwrite_mode: false,
+            auto_indent: settings.auto_indent,
             clipboard_out: None,
             release_watcher: None,
             release_startup: None,

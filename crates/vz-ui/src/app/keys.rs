@@ -110,6 +110,26 @@ impl VzEditorApp {
         };
     }
 
+    /// 編集メニュー: 改行時の自動インデントを切り替えて保存する（両方式共通）。
+    pub(super) fn toggle_auto_indent(&mut self) {
+        self.auto_indent = !self.auto_indent;
+        self.status_message = if self.auto_indent {
+            "自動インデント: オン".to_string()
+        } else {
+            "自動インデント: オフ".to_string()
+        };
+        self.save_settings();
+    }
+
+    /// Enter・Ctrl+M の改行。自動インデントがオンなら行頭のタブ・半角スペースを引き継ぐ。
+    pub(super) fn insert_newline_key(&mut self) {
+        if self.auto_indent {
+            self.cur_buf_mut().insert_newline_with_indent();
+        } else {
+            self.cur_buf_mut().insert_newline();
+        }
+    }
+
     /// 貼り付け（選択中は置き換え）。
     pub(super) fn sakura_paste_text(&mut self, text: &str) {
         if self.view_mode_guard() || text.is_empty() {
@@ -426,12 +446,9 @@ impl VzEditorApp {
 
         // --- 修飾キーなしの編集キー ---
         match key {
-            // Enter は自動インデント、Shift+Enter は行頭から
-            Key::Enter if shift => {
-                self.cur_buf_mut().insert_newline();
-            }
+            // Enter（Shift 付きも同じ）: 自動インデントの設定に従って改行
             Key::Enter => {
-                self.cur_buf_mut().insert_newline_with_indent();
+                self.insert_newline_key();
             }
             Key::Backspace => {
                 self.cur_buf_mut().backspace();

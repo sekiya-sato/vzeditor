@@ -56,6 +56,8 @@ pub struct Settings {
     pub key_scheme: KeyScheme,
     /// 長い行を折り返して表示する
     pub word_wrap: bool,
+    /// 改行で行頭のタブ・半角スペースを引き継ぐ（既定オン）
+    pub auto_indent: bool,
     /// 印刷の用紙を横向きにする（false = A4 縦）
     pub print_landscape: bool,
     /// 印刷の本文の文字サイズ（ポイント。範囲は vz_core::print で収める）
@@ -75,6 +77,7 @@ impl Default for Settings {
             font_size: 16.0,
             key_scheme: KeyScheme::Sakura,
             word_wrap: false,
+            auto_indent: true,
             print_landscape: false,
             print_font_size: 10,
             print_page_numbers: true,
@@ -100,6 +103,7 @@ impl Settings {
                 "text_opacity" => s.text_opacity = value.parse().unwrap_or(s.text_opacity),
                 "always_on_top" => s.always_on_top = value == "true",
                 "word_wrap" => s.word_wrap = value == "true",
+                "auto_indent" => s.auto_indent = value != "false",
                 "key_scheme" => {
                     s.key_scheme = if value == "vz" {
                         KeyScheme::Vz
@@ -135,13 +139,14 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nkey_scheme={}\nword_wrap={}\n",
+            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nkey_scheme={}\nword_wrap={}\nauto_indent={}\n",
             self.opacity,
             self.text_opacity,
             self.always_on_top,
             self.font_size,
             self.key_scheme.as_str(),
-            self.word_wrap
+            self.word_wrap,
+            self.auto_indent
         );
         text.push_str(&format!(
             "print_orientation={}\nprint_font_size={}\nprint_page_numbers={}\n",
@@ -227,6 +232,7 @@ mod tests {
             font_size: 20.0,
             key_scheme: KeyScheme::Vz,
             word_wrap: true,
+            auto_indent: false,
             print_landscape: true,
             print_font_size: 12,
             print_page_numbers: false,
@@ -284,6 +290,8 @@ window_height=500
         // 既定はサクラ互換
         assert_eq!(s.key_scheme, KeyScheme::Sakura);
         assert!(!s.word_wrap);
+        // 自動インデントは既定オン
+        assert!(s.auto_indent);
         // 印刷は A4 縦・10pt・ページ番号あり
         assert!(!s.print_landscape);
         assert_eq!(s.print_font_size, 10);

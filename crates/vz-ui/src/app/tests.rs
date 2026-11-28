@@ -57,6 +57,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         key_scheme: KeyScheme::Vz,
         select_mode: false,
         overwrite_mode: false,
+        auto_indent: true,
         clipboard_out: None,
         release_watcher: None,
         release_startup: None,
@@ -1802,7 +1803,7 @@ fn test_sakura_shift_select_and_replace() {
     assert_eq!(app.cur_buf().selected_text().as_deref(), Some("Xdef\nghi"));
 }
 
-/// Enter は行頭の空白を引き継ぎ、Shift+Enter は行頭から始める（両方式共通）。
+/// Enter は行頭の空白を引き継ぎ、Shift+Enter も同じ。自動インデントをオフにすると行頭から（両方式共通）。
 #[test]
 fn test_enter_auto_indent_both_schemes() {
     let ctx = egui::Context::default();
@@ -1829,18 +1830,26 @@ fn test_enter_auto_indent_both_schemes() {
         run_editor(&ctx, &mut app, none, vec![Event::Text("次".into())]);
         assert_eq!(app.cur_buf().text_lines()[1], "\t\t次");
 
+        // Shift+Enter に別の割り当ては無く、Enter と同じく引き継ぐ
         run_editor(&ctx, &mut app, shift, vec![key_with(Key::Enter, shift)]);
         assert_eq!(
             app.cur_buf().text_lines(),
-            vec!["\t\tこれはテスト", "\t\t次", ""],
+            vec!["\t\tこれはテスト", "\t\t次", "\t\t"],
             "sakura={sakura}"
         );
-        assert_eq!(app.cur_buf().cursor_pos(), (2, 0));
+        assert_eq!(app.cur_buf().cursor_pos(), (2, 2));
+
+        // 自動インデントをオフにすると行頭から始める
+        assert!(app.auto_indent);
+        app.toggle_auto_indent();
+        run_editor(&ctx, &mut app, none, vec![key_with(Key::Enter, none)]);
+        assert_eq!(app.cur_buf().text_lines()[3], "", "sakura={sakura}");
+        assert_eq!(app.cur_buf().cursor_pos(), (3, 0));
 
         // 1回の Undo で Enter の改行とインデントがまとめて戻る
-        app.cur_buf_mut().undo();
-        app.cur_buf_mut().undo();
-        app.cur_buf_mut().undo();
+        for _ in 0..4 {
+            app.cur_buf_mut().undo();
+        }
         assert_eq!(
             app.cur_buf().text_lines(),
             vec!["\t\tこれはテスト"],

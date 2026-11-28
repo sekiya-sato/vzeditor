@@ -625,10 +625,10 @@ impl VzEditorApp {
                                 }
                                 true
                             }
-                            // Enter: Ctrl+M（Enter と同じく自動インデント）
+                            // Enter: Ctrl+M（Enter と同じく自動インデントの設定に従う）
                             Key::M => {
                                 if !in_md_view {
-                                    self.cur_buf_mut().insert_newline_with_indent();
+                                    self.insert_newline_key();
                                     self.need_scroll_to_cursor = true;
                                 }
                                 true
@@ -684,9 +684,8 @@ impl VzEditorApp {
                             Key::End => self.cur_buf_mut().move_line_end(),
                             Key::PageUp => self.cur_buf_mut().move_page_up(lines),
                             Key::PageDown => self.cur_buf_mut().move_page_down(lines),
-                            // Enter は自動インデント、Shift+Enter は行頭から
-                            Key::Enter if modifiers.shift => self.cur_buf_mut().insert_newline(),
-                            Key::Enter => self.cur_buf_mut().insert_newline_with_indent(),
+                            // Enter（Shift 付きも同じ）: 自動インデントの設定に従って改行
+                            Key::Enter => self.insert_newline_key(),
                             Key::Backspace => self.cur_buf_mut().backspace(),
                             Key::Delete => self.cur_buf_mut().delete_char_at_cursor(),
                             Key::Tab => self.cur_buf_mut().insert_text("\t"),
