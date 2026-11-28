@@ -231,9 +231,14 @@ impl SearchState {
                             });
                             ui.radio_value(&mut self.display_row, false, "改行単位");
                             ui.radio_value(&mut self.display_row, true, "折り返し単位");
-                            if ui.button("ジャンプ").clicked() {
-                                action = Some(DialogAction::Jump);
-                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("ジャンプ").clicked() {
+                                    action = Some(DialogAction::Jump);
+                                }
+                                if close_button(ui, "閉じる") {
+                                    action = Some(DialogAction::Close);
+                                }
+                            });
                         } else {
                             let running = self.grep_job.is_some();
                             ui.add_enabled_ui(!running, |ui| {
@@ -330,16 +335,30 @@ impl SearchState {
                                                 action = Some(DialogAction::ReplaceAll);
                                             }
                                         }
+                                        if close_button(ui, "閉じる") {
+                                            action = Some(DialogAction::Close);
+                                        }
                                     });
                                 }
                             });
                             if dialog == SearchDialog::Grep {
-                                if running {
-                                    ui.horizontal(|ui| {
+                                ui.horizontal(|ui| {
+                                    if running {
                                         ui.spinner();
                                         ui.label("検索中");
-                                    });
-                                } else {
+                                    } else if ui.button("検索").clicked() {
+                                        action = Some(DialogAction::Grep);
+                                    }
+                                    let label = if running {
+                                        "検索を中止して閉じる"
+                                    } else {
+                                        "閉じる"
+                                    };
+                                    if close_button(ui, label) {
+                                        action = Some(DialogAction::Close);
+                                    }
+                                });
+                                if !running {
                                     self.render_grep_results(ui, &mut action);
                                 }
                             }
@@ -347,16 +366,6 @@ impl SearchState {
                     });
                 if !self.message.is_empty() {
                     ui.label(&self.message);
-                }
-                if ui
-                    .button(if self.grep_job.is_some() {
-                        "検索を中止して閉じる"
-                    } else {
-                        "閉じる"
-                    })
-                    .clicked()
-                {
-                    action = Some(DialogAction::Close);
                 }
             });
         if !focus && modal.should_close() {
@@ -421,9 +430,6 @@ impl SearchState {
     }
 
     fn render_grep_results(&self, ui: &mut egui::Ui, action: &mut Option<DialogAction>) {
-        if ui.button("検索").clicked() {
-            *action = Some(DialogAction::Grep);
-        }
         let Some(results) = &self.results else { return };
         ui.separator();
         let mut summary = format!("{}件", results.hits.len());
@@ -461,6 +467,12 @@ impl SearchState {
                 }
             });
     }
+}
+
+/// 操作ボタンの行の右端に、少し離して置く「閉じる」ボタン。
+fn close_button(ui: &mut egui::Ui, label: &str) -> bool {
+    ui.add_space(24.0);
+    ui.button(label).clicked()
 }
 
 /// `line` で `pattern` に一致する部分のうち、文字位置 `seg_start..seg_end`（表示行）にかかる範囲を、
