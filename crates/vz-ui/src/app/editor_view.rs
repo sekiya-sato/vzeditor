@@ -3,6 +3,48 @@
 use super::*;
 
 use crate::markdown::{parse_markdown, render_markdown_view, MdBlock};
+use egui::{text::LayoutJob, TextFormat};
+use std::ops::Range;
+
+fn search_hit_text_job(
+    line: &str,
+    span: Range<usize>,
+    hits: &[(usize, usize)],
+    selection: Range<usize>,
+    font_id: &FontId,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let normal = TextFormat::simple(font_id.clone(), TEXT_WHITE);
+    let matched = TextFormat::simple(font_id.clone(), SEARCH_HIT_FG);
+    let mut next = span.start;
+
+    for &(from, to) in hits {
+        let from = from.max(span.start);
+        let to = to.min(span.end);
+        for hit in [from..to.min(selection.start), from.max(selection.end)..to] {
+            if hit.is_empty() {
+                continue;
+            }
+            if next < hit.start {
+                job.append(
+                    &expand_tabs_for_display(&line[next..hit.start]),
+                    0.0,
+                    normal.clone(),
+                );
+            }
+            job.append(
+                &expand_tabs_for_display(&line[hit.start..hit.end]),
+                0.0,
+                matched.clone(),
+            );
+            next = hit.end;
+        }
+    }
+    if next < span.end {
+        job.append(&expand_tabs_for_display(&line[next..span.end]), 0.0, normal);
+    }
+    job
+}
 
 pub(super) struct MarkdownViewState {
     pub(super) visible: bool,
@@ -734,78 +776,111 @@ impl VzEditorApp {
 
             let text_origin_x = editor_rect.min.x + left_pad - scroll_x;
             let text_y = y + (self.line_height - self.font_size) * 0.42;
-            let x_of = |col: usize| -> f32 {
-                if col == 0 {
+            let x_of = |byte: usize| -> f32 {
+                if byte == 0 {
                     return 0.0;
                 }
-                let b = char_to_byte_idx(line, col);
                 editor_painter
                     .layout_no_wrap(
-                        expand_tabs_for_display(&line[..b]),
+                        expand_tabs_for_display(&line[..byte]),
                         font_id.clone(),
                         TEXT_WHITE,
                     )
                     .size()
                     .x
             };
+            let preedit =
+                (is_current && seg == cursor_seg && !self.ime_preedit.is_empty()).then(|| {
+                    let byte = char_to_byte_idx(line, cur_col_now.saturating_sub(base + seg_start));
+                    let galley = editor_painter.layout_no_wrap(
+                        preedit_disp.clone(),
+                        font_id.clone(),
+                        PREEDIT_FG,
+                    );
+                    (byte, x_of(byte), galley)
+                });
+            let paint_background = |from: f32, to: f32, color| {
+                let paint = |left: f32, right: f32| {
+                    if left < right {
+                        editor_painter.rect_filled(
+                            Rect::from_min_max(
+                                Pos2::new(text_origin_x + left, y + 1.0),
+                                Pos2::new(text_origin_x + right, y + self.line_height - 1.0),
+                            ),
+                            CornerRadius::ZERO,
+                            color,
+                        );
+                    }
+                };
+                if let Some((_, x, galley)) = &preedit {
+                    let width = galley.size().x;
+                    paint(from, to.min(*x));
+                    paint(from.max(*x) + width, to + width);
+                } else {
+                    paint(from, to);
+                }
+            };
 
             // 検索語のハイライト（表示中の行だけ照合する。巨大ファイルは読んだ窓の中だけ）
-            if let Some(pattern) = highlight {
-                for (from, to) in highlight_ranges(pattern, &full_line, seg_start, seg_end) {
-                    editor_painter.rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(text_origin_x + x_of(from), y + 1.0),
-                            Pos2::new(text_origin_x + x_of(to), y + self.line_height - 1.0),
-                        ),
-                        CornerRadius::ZERO,
-                        SEARCH_HIT_BG,
-                    );
-                }
+            let mut hits = highlight.map_or_else(Vec::new, |pattern| {
+                highlight_ranges(pattern, &full_line, seg_start, seg_end)
+            });
+            for (from, to) in &mut hits {
+                *from = char_to_byte_idx(line, *from);
+                *to = char_to_byte_idx(line, *to);
+                paint_background(x_of(*from), x_of(*to), SEARCH_HIT_BG);
             }
 
             // 範囲選択の背景（この表示行の範囲に切り詰める）
+            let mut selection = 0..0;
             if let Some((from, to, newline)) = self.cur_buf().line_selection(line_idx) {
-                let from = from.saturating_sub(base).clamp(seg_start, seg_end) - seg_start;
-                let to = to.saturating_sub(base).clamp(seg_start, seg_end) - seg_start;
+                let local_byte = |col: usize| {
+                    char_to_byte_idx(
+                        line,
+                        col.saturating_sub(base).clamp(seg_start, seg_end) - seg_start,
+                    )
+                };
+                selection = local_byte(from)..local_byte(to);
                 let newline = newline && last_seg;
-                let x0 = text_origin_x + x_of(from);
-                let mut x1 = text_origin_x + x_of(to);
+                let x0 = x_of(selection.start);
+                let mut x1 = x_of(selection.end);
                 if newline {
                     x1 += self.font_size * 0.5;
                 }
-                if x1 > x0 {
-                    editor_painter.rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(x0, y + 1.0),
-                            Pos2::new(x1, y + self.line_height - 1.0),
-                        ),
-                        CornerRadius::ZERO,
-                        SELECTION_BG,
-                    );
-                }
+                paint_background(x0, x1, SELECTION_BG);
             }
+
+            let layout_text = |span: Range<usize>| {
+                if hits.is_empty() {
+                    editor_painter.layout_no_wrap(
+                        expand_tabs_for_display(&line[span]),
+                        font_id.clone(),
+                        TEXT_WHITE,
+                    )
+                } else {
+                    editor_painter.layout_job(search_hit_text_job(
+                        line,
+                        span,
+                        &hits,
+                        selection.clone(),
+                        &font_id,
+                    ))
+                }
+            };
 
             // 窓で切れた長い行には改行記号を付けない
             let cut = huge && !huge_wrap && line_len >= window_cols;
             let has_newline = last_seg && line_idx + 1 < total_lines && !cut;
-            let end_x = if is_current && seg == cursor_seg && !self.ime_preedit.is_empty() {
-                let byte_pos = char_to_byte_idx(line, cur_col_now.saturating_sub(base + seg_start));
-                let before = expand_tabs_for_display(&line[..byte_pos]);
-                let after = expand_tabs_for_display(&line[byte_pos..]);
+            let end_x = if let Some((byte_pos, _, g_pre)) = preedit {
                 let mut cur_x = text_origin_x;
 
-                if !before.is_empty() {
-                    let g = editor_painter.layout_no_wrap(before, font_id.clone(), TEXT_WHITE);
+                if byte_pos > 0 {
+                    let g = layout_text(0..byte_pos);
                     let w = g.size().x;
                     editor_painter.galley(Pos2::new(cur_x, text_y), g, TEXT_WHITE);
                     cur_x += w;
                 }
 
-                let g_pre = editor_painter.layout_no_wrap(
-                    preedit_disp.clone(),
-                    font_id.clone(),
-                    PREEDIT_FG,
-                );
                 let pw = g_pre.size().x;
                 let pre_rect = Rect::from_min_size(
                     Pos2::new(cur_x, y + 1.0),
@@ -823,16 +898,15 @@ impl VzEditorApp {
                 );
                 cur_x += pw;
 
-                if !after.is_empty() {
-                    let g_after = editor_painter.layout_no_wrap(after, font_id.clone(), TEXT_WHITE);
+                if byte_pos < line.len() {
+                    let g_after = layout_text(byte_pos..line.len());
                     let w = g_after.size().x;
                     editor_painter.galley(Pos2::new(cur_x, text_y), g_after, TEXT_WHITE);
                     cur_x += w;
                 }
                 cur_x
             } else {
-                let disp = expand_tabs_for_display(line);
-                let galley = editor_painter.layout_no_wrap(disp, font_id.clone(), TEXT_WHITE);
+                let galley = layout_text(0..line.len());
                 let end_x = text_origin_x + galley.size().x;
                 editor_painter.galley(Pos2::new(text_origin_x, text_y), galley, TEXT_WHITE);
                 end_x
@@ -1008,5 +1082,40 @@ impl VzEditorApp {
             min_x: editor_rect.min.x,
             max_x: editor_rect.max.x,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_hit_text_keeps_selected_characters_white() {
+        let line = "前猫\t犬後";
+        let font = FontId::monospace(16.0);
+        let hits = [("前".len(), "前猫\t犬".len())];
+        let selection = "前猫".len().."前猫\t".len();
+        let job = search_hit_text_job(line, 0..line.len(), &hits, selection.clone(), &font);
+        let runs: Vec<_> = job
+            .sections
+            .iter()
+            .map(|section| (&job.text[section.byte_range.clone()], section.format.color))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                ("前", TEXT_WHITE),
+                ("猫", SEARCH_HIT_FG),
+                ("    ", TEXT_WHITE),
+                ("犬", SEARCH_HIT_FG),
+                ("後", TEXT_WHITE),
+            ]
+        );
+
+        let after_ime =
+            search_hit_text_job(line, "前猫\t".len()..line.len(), &hits, selection, &font);
+        assert_eq!(after_ime.text, "犬後");
+        assert_eq!(after_ime.sections[0].format.color, SEARCH_HIT_FG);
+        assert_eq!(after_ime.sections[1].format.color, TEXT_WHITE);
     }
 }

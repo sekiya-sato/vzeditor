@@ -2520,7 +2520,10 @@ fn light_system_theme_keeps_dialog_controls_readable() {
         match shape {
             egui::Shape::Text(text) => {
                 text.galley.text() == label
-                    && text.override_text_color.unwrap_or(text.fallback_color) == TEXT_WHITE
+                    && matches!(
+                        text.override_text_color.unwrap_or(text.fallback_color),
+                        TEXT_WHITE | BUTTON_TEXT
+                    )
             }
             egui::Shape::Vec(shapes) => shapes.iter().any(|shape| has_white_text(shape, label)),
             _ => false,

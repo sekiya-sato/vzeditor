@@ -32,15 +32,8 @@ impl VzEditorApp {
                             egui::Button::new(
                                 egui::RichText::new(buf_badge)
                                     .font(FontId::monospace(13.0))
-                                    .strong()
-                                    .color(if self.buffers.len() > 1 {
-                                        TEXT_AMBER
-                                    } else {
-                                        TEXT_CYAN
-                                    }),
+                                    .strong(),
                             )
-                            .fill(BG_TAB_INACTIVE)
-                            .stroke(Stroke::new(1.0_f32, BORDER_BLUE))
                             .corner_radius(CornerRadius::same(2)),
                         );
                         if badge_resp.clicked() {
@@ -72,26 +65,14 @@ impl VzEditorApp {
                         let in_view = self.cur_slot().markdown.visible;
                         if is_md || in_view {
                             ui.add_space(6.0);
-                            let (md_label, md_bg, md_fg, md_stroke) = if in_view {
-                                (
-                                    "[VIEW]",
-                                    STATUS_BADGE_VIEW_BG,
-                                    STATUS_BADGE_FG,
-                                    STATUS_BADGE_VIEW_BG,
-                                )
-                            } else {
-                                ("[EDIT]", BG_TAB_INACTIVE, TEXT_CYAN, BORDER_BLUE)
-                            };
+                            let md_label = if in_view { "[VIEW]" } else { "[EDIT]" };
                             let md_resp = ui
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new(md_label)
-                                            .font(FontId::monospace(12.5))
-                                            .strong()
-                                            .color(md_fg),
+                                    egui::RichText::new(md_label)
+                                        .font(FontId::monospace(12.5))
+                                        .strong(),
                                     )
-                                    .fill(md_bg)
-                                    .stroke(Stroke::new(1.0_f32, md_stroke))
                                     .corner_radius(CornerRadius::same(2)),
                                 )
                                 .on_hover_text(
@@ -618,10 +599,12 @@ impl VzEditorApp {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
-            let bg = if response.hovered() {
-                FKEY_BTN_HOVER
+            let bg = if response.is_pointer_button_down_on() {
+                BUTTON_PRESSED
+            } else if response.hovered() {
+                BUTTON_HOVER
             } else {
-                FKEY_BTN_BG
+                BUTTON_BG
             };
             painter.rect(
                 rect,
@@ -643,7 +626,7 @@ impl VzEditorApp {
                 Align2::CENTER_CENTER,
                 fkey,
                 FontId::monospace(11.5),
-                FKEY_NUM_FG,
+                BUTTON_TEXT,
             );
 
             let label_center = Pos2::new(
@@ -655,8 +638,16 @@ impl VzEditorApp {
                 Align2::CENTER_CENTER,
                 label,
                 FontId::monospace(12.0),
-                TEXT_WHITE,
+                BUTTON_TEXT,
             );
+            if response.has_focus() {
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(2),
+                    FOCUS_STROKE,
+                    StrokeKind::Inside,
+                );
+            }
         }
         response.clicked()
     }

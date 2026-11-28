@@ -1,6 +1,6 @@
-//! 配色の定数（PC-98 / VZ 風）。
+//! 配色（PC-98 / VZ 風）とチェックボックスの描画。
 
-use eframe::egui::Color32;
+use eframe::egui::{self, Color32, CornerRadius, Stroke, StrokeKind};
 
 // --- PC-98 / VZ Editor Color Palette ---
 pub(super) const BG_NAVY: Color32 = Color32::from_rgb(8, 24, 56); // #081838
@@ -21,11 +21,84 @@ pub(super) const STATUS_BADGE_VIEW_BG: Color32 = Color32::from_rgb(56, 204, 152)
 pub(super) const STATUS_BADGE_FG: Color32 = Color32::from_rgb(6, 20, 48);
 
 pub(super) const FKEY_BAR_BG: Color32 = Color32::from_rgb(10, 28, 64);
-pub(super) const FKEY_BTN_BG: Color32 = Color32::from_rgb(18, 48, 102);
-pub(super) const FKEY_BTN_HOVER: Color32 = Color32::from_rgb(30, 74, 148);
 pub(super) const FKEY_NUM_BG: Color32 = Color32::from_rgb(46, 140, 208);
 pub(super) const FKEY_NUM_FILER_BG: Color32 = Color32::from_rgb(36, 138, 168);
-pub(super) const FKEY_NUM_FG: Color32 = Color32::from_rgb(240, 250, 255);
+pub(super) const BUTTON_BG: Color32 = Color32::from_rgb(0x36, 0x57, 0x7D);
+pub(super) const BUTTON_TEXT: Color32 = Color32::WHITE;
+pub(super) const BUTTON_HOVER: Color32 = Color32::from_rgb(0x47, 0x6B, 0x94);
+pub(super) const BUTTON_PRESSED: Color32 = Color32::from_rgb(0x24, 0x43, 0x65);
+pub(super) const FOCUS_BORDER: Color32 = Color32::from_rgb(0x90, 0xCA, 0xF9);
+pub(super) const FOCUS_STROKE: Stroke = Stroke {
+    width: 1.0,
+    color: FOCUS_BORDER,
+};
+const CHECKBOX_BG: Color32 = BUTTON_BG;
+const CHECKBOX_CHECKED: Color32 = FOCUS_BORDER;
+const CHECKBOX_MARK: Color32 = Color32::from_rgb(0x10, 0x23, 0x44);
+
+pub(super) fn themed_checkbox<'a>(
+    checked: &'a mut bool,
+    text: impl Into<egui::WidgetText> + 'a,
+) -> impl egui::Widget + 'a {
+    move |ui: &mut egui::Ui| {
+        let spacing = ui.spacing();
+        let text_offset = spacing.icon_width + spacing.icon_spacing;
+        let text = text.into().into_galley(
+            ui,
+            None,
+            ui.available_width() - text_offset,
+            egui::TextStyle::Button,
+        );
+        let size = (text.size() + egui::vec2(text_offset, 0.0))
+            .max(spacing.interact_size)
+            .max(egui::Vec2::splat(
+                spacing.interact_size.y.max(spacing.icon_width),
+            ));
+        let (rect, mut response) = ui.allocate_exact_size(size, egui::Sense::click());
+        if response.clicked() {
+            *checked = !*checked;
+            response.mark_changed();
+        }
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Checkbox,
+                ui.is_enabled(),
+                *checked,
+                text.text(),
+            )
+        });
+        if ui.is_rect_visible(rect) {
+            let (mark, icon) = ui.spacing().icon_rectangles(rect);
+            let painter = ui.painter();
+            let fill = if *checked {
+                CHECKBOX_CHECKED
+            } else {
+                CHECKBOX_BG
+            };
+            painter.rect_filled(icon, CornerRadius::same(2), fill);
+            if *checked {
+                painter.add(egui::Shape::line(
+                    vec![mark.left_center(), mark.center_bottom(), mark.right_top()],
+                    Stroke::new(2.0_f32, CHECKBOX_MARK),
+                ));
+            }
+            if response.has_focus() {
+                painter.rect_stroke(
+                    icon.expand(2.0),
+                    CornerRadius::same(3),
+                    FOCUS_STROKE,
+                    StrokeKind::Outside,
+                );
+            }
+            let text_pos = egui::pos2(
+                rect.left() + text_offset,
+                rect.center().y - text.size().y * 0.5,
+            );
+            painter.galley(text_pos, text, BUTTON_TEXT);
+        }
+        response
+    }
+}
 
 pub(super) const FILER_HDR_ACTIVE: Color32 = Color32::from_rgb(18, 56, 114);
 pub(super) const FILER_HDR_INACTIVE: Color32 = Color32::from_rgb(11, 32, 72);
@@ -46,8 +119,9 @@ pub(super) const CURSOR_FILL: Color32 = Color32::from_rgba_premultiplied(80, 220
 pub(super) const CURSOR_BAR: Color32 = Color32::from_rgb(120, 244, 255);
 /// 範囲選択の背景色
 pub(super) const SELECTION_BG: Color32 = Color32::from_rgb(38, 108, 190);
-/// 検索語のハイライトの背景色（白い文字が読める濃さの黄色）
-pub(super) const SEARCH_HIT_BG: Color32 = Color32::from_rgb(150, 116, 0);
+/// 検索語のハイライトの背景色（#FFF176）
+pub(super) const SEARCH_HIT_BG: Color32 = Color32::from_rgb(255, 241, 118);
+pub(super) const SEARCH_HIT_FG: Color32 = BG_NAVY;
 pub(super) const PREEDIT_BG: Color32 = Color32::from_rgb(28, 72, 134);
 pub(super) const PREEDIT_FG: Color32 = Color32::from_rgb(255, 246, 160);
 pub(super) const PREEDIT_UNDERLINE: Color32 = Color32::from_rgb(112, 236, 255);
@@ -57,3 +131,58 @@ pub(super) const MENU_BAR_HOVER: Color32 = Color32::from_rgb(20, 56, 114);
 pub(super) const MENU_POPUP_BG: Color32 = Color32::from_rgb(10, 30, 70);
 pub(super) const MENU_ITEM_HOVER: Color32 = Color32::from_rgb(26, 74, 146);
 pub(super) const MENU_TEXT_DISABLED: Color32 = Color32::from_rgb(74, 108, 152);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkbox_click_draws_the_checked_fill_and_mark_in_the_same_frame() {
+        let ctx = egui::Context::default();
+        let mut checked = false;
+        let mut rect = egui::Rect::NOTHING;
+        let initial = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                rect = ui.add(themed_checkbox(&mut checked, "チェック")).rect;
+            });
+        });
+        assert!(initial.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == CHECKBOX_BG)
+        }));
+
+        let pos = rect.center();
+        let frame = ctx.run(
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.add(themed_checkbox(&mut checked, "チェック"));
+                });
+            },
+        );
+        assert!(checked);
+        assert!(frame.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == CHECKBOX_CHECKED)
+        }));
+        assert!(frame.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Path(path)
+                if matches!(path.stroke.color, egui::epaint::ColorMode::Solid(color) if color == CHECKBOX_MARK))
+        }));
+    }
+}

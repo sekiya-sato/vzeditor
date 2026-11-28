@@ -128,7 +128,10 @@ impl VzEditorApp {
                 ui.label(mono("(↑ ↓)").color(TEXT_DIM_CYAN));
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut setup.page_numbers, mono("ページ番号を印字する"));
+                ui.add(themed_checkbox(
+                    &mut setup.page_numbers,
+                    mono("ページ番号を印字する"),
+                ));
                 ui.label(mono("(Space)").color(TEXT_DIM_CYAN));
             });
             let total = pages.unwrap_or(1).max(1);

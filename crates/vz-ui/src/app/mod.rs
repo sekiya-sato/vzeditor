@@ -701,17 +701,20 @@ impl VzEditorApp {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = Color32::TRANSPARENT;
         visuals.window_fill = STATUS_BG;
-        visuals.override_text_color = Some(TEXT_WHITE);
+        visuals.override_text_color = Some(BUTTON_TEXT);
         visuals.widgets.noninteractive.bg_fill = BG_NAVY;
-        for widget in [
-            &mut visuals.widgets.noninteractive,
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-            &mut visuals.widgets.open,
+        visuals.widgets.noninteractive.fg_stroke.color = TEXT_WHITE;
+        for (widget, fill) in [
+            (&mut visuals.widgets.inactive, BUTTON_BG),
+            (&mut visuals.widgets.hovered, BUTTON_HOVER),
+            (&mut visuals.widgets.active, BUTTON_PRESSED),
+            (&mut visuals.widgets.open, BUTTON_PRESSED),
         ] {
-            widget.fg_stroke.color = TEXT_WHITE;
+            widget.weak_bg_fill = fill;
+            widget.fg_stroke.color = BUTTON_TEXT;
         }
+        visuals.widgets.active.bg_stroke = FOCUS_STROKE;
+        visuals.selection.stroke.color = FOCUS_BORDER;
         // OS のテーマに切り替わっても、紺色の背景と白文字の組み合わせを維持する。
         ctx.set_theme(egui::Theme::Dark);
         ctx.set_visuals_of(egui::Theme::Dark, visuals);

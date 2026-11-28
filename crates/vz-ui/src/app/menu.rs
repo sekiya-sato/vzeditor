@@ -1319,12 +1319,7 @@ impl VzEditorApp {
             .add(bar_button(
                 egui::RichText::new(if always_on_top { "TOP" } else { "top" })
                     .font(FontId::monospace(12.5))
-                    .strong()
-                    .color(if always_on_top {
-                        TEXT_AMBER
-                    } else {
-                        TEXT_DIM_CYAN
-                    }),
+                    .strong(),
             ))
             .on_hover_text("最前面固定の切替 (Alt+T)");
         let top_cmd = top_resp.clicked().then_some(MenuAction::ToggleAlwaysOnTop);
@@ -1357,7 +1352,6 @@ impl VzEditorApp {
         // Returns Some(-1) for shrink, Some(0) for reset, Some(1) for enlarge.
         // Rendered inside a right_to_left layout: add '+', then '16pt', then '-' so visually: [-] 16pt [+]
         let mut cmd: Option<i8> = None;
-        let is_default = (font_size - DEFAULT_FONT_SIZE).abs() < 0.1;
 
         if font_step_button(
             ui,
@@ -1371,18 +1365,11 @@ impl VzEditorApp {
         let pt_label = format!("{}pt", font_size.round() as i32);
         let pt_resp = ui
             .add(
-                egui::Button::new(
+                bar_button(
                     egui::RichText::new(pt_label)
                         .font(FontId::monospace(12.5))
-                        .strong()
-                        .color(if is_default { TEXT_WHITE } else { TEXT_AMBER }),
+                        .strong(),
                 )
-                .fill(BG_TAB_INACTIVE)
-                .stroke(Stroke::new(
-                    1.0_f32,
-                    if is_default { BORDER_BLUE } else { TEXT_AMBER },
-                ))
-                .corner_radius(CornerRadius::same(2))
                 .min_size(Vec2::new(40.0, 18.0)),
             )
             .on_hover_text("クリックでデフォルトサイズ (16pt) へリセット (Ctrl+0)");
@@ -1400,9 +1387,7 @@ impl VzEditorApp {
 
 /// メニューバー右端のボタンの共通の見た目。
 fn bar_button(text: egui::RichText) -> egui::Button<'static> {
-    egui::Button::new(text)
-        .fill(BG_TAB_INACTIVE)
-        .stroke(Stroke::new(1.0_f32, BORDER_BLUE))
+    egui::Button::new(text).corner_radius(CornerRadius::same(2))
 }
 
 /// 透過 n% のボタン。`[濃く, 薄く, 解除]` のうち、クリックで薄く（最小なら解除）、
@@ -1416,13 +1401,7 @@ fn opacity_button(
 ) -> Option<MenuAction> {
     let resp = ui
         .add(bar_button(
-            egui::RichText::new(format!("{prefix}{value:>3}%"))
-                .font(FontId::monospace(12.5))
-                .color(if value < window_style::MAX_OPACITY {
-                    TEXT_AMBER
-                } else {
-                    TEXT_DIM_CYAN
-                }),
+            egui::RichText::new(format!("{prefix}{value:>3}%")).font(FontId::monospace(12.5)),
         ))
         .on_hover_text(hover);
     // Shift+クリックは右クリックと同じく濃くする
@@ -1442,17 +1421,17 @@ fn opacity_button(
 
 /// フォントサイズの [+] / [-] ボタン。`active` でなければ薄く表示する。クリックされたら true。
 fn font_step_button(ui: &mut egui::Ui, label: &str, active: bool, hover: &str) -> bool {
-    ui.add(
+    ui.add_enabled(
+        active,
         bar_button(
             egui::RichText::new(label)
                 .font(FontId::monospace(12.5))
-                .strong()
-                .color(if active { TEXT_CYAN } else { TEXT_DIM_CYAN }),
+                .strong(),
         )
-        .corner_radius(CornerRadius::same(2))
         .min_size(Vec2::new(18.0, 18.0)),
     )
     .on_hover_text(hover)
+    .on_disabled_hover_text(hover)
     .clicked()
 }
 

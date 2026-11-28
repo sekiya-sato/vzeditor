@@ -265,33 +265,45 @@ impl SearchState {
                                             );
                                         });
                                     });
-                                    ui.checkbox(&mut self.clipboard, "クリップボードの内容で置換");
+                                    ui.add(themed_checkbox(
+                                        &mut self.clipboard,
+                                        "クリップボードの内容で置換",
+                                    ));
                                     ui.add_enabled(
                                         has_selection || self.selection_only,
-                                        egui::Checkbox::new(
+                                        themed_checkbox(
                                             &mut self.selection_only,
                                             "すべて置換の対象を現在の選択範囲に限定",
                                         ),
                                     );
                                 }
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.checkbox(&mut self.options.whole_word, "単語単位");
-                                    ui.checkbox(
+                                    ui.add(themed_checkbox(
+                                        &mut self.options.whole_word,
+                                        "単語単位",
+                                    ));
+                                    ui.add(themed_checkbox(
                                         &mut self.options.case_sensitive,
                                         "大文字・小文字を区別",
-                                    );
-                                    ui.checkbox(&mut self.options.regex, "正規表現");
+                                    ));
+                                    ui.add(themed_checkbox(&mut self.options.regex, "正規表現"));
                                 });
                                 if dialog == SearchDialog::Grep {
                                     self.render_grep_options(ui, current_dir, &history.grep_roots);
                                 } else {
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.checkbox(&mut self.wrap, "先頭／末尾から再検索");
-                                        ui.checkbox(&mut self.show_miss, "見つからないときに表示");
-                                        ui.checkbox(
+                                        ui.add(themed_checkbox(
+                                            &mut self.wrap,
+                                            "先頭／末尾から再検索",
+                                        ));
+                                        ui.add(themed_checkbox(
+                                            &mut self.show_miss,
+                                            "見つからないときに表示",
+                                        ));
+                                        ui.add(themed_checkbox(
                                             &mut self.auto_close,
                                             "検索で見つかったら閉じる",
-                                        );
+                                        ));
                                     });
                                     ui.horizontal_wrapped(|ui| {
                                         if ui.button("上検索").clicked() {
@@ -379,7 +391,7 @@ impl SearchState {
                     self.root_history.position = None;
                 }
             }
-            ui.checkbox(&mut self.recursive, "サブフォルダーも検索");
+            ui.add(themed_checkbox(&mut self.recursive, "サブフォルダーも検索"));
         });
         egui::Grid::new("grep_filters")
             .num_columns(2)
@@ -401,7 +413,10 @@ impl SearchState {
             ui.radio_value(&mut self.output, GrepOutput::Line, "該当行");
             ui.radio_value(&mut self.output, GrepOutput::Match, "該当部分");
             ui.radio_value(&mut self.output, GrepOutput::NonMatch, "非該当行");
-            ui.checkbox(&mut self.first_only, "各ファイルの最初の結果だけ");
+            ui.add(themed_checkbox(
+                &mut self.first_only,
+                "各ファイルの最初の結果だけ",
+            ));
         });
     }
 
