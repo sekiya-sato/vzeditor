@@ -8,4 +8,5 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+chrono.workspace = true
 tempfile = "3"

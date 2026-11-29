@@ -105,6 +105,12 @@ impl VzEditorApp {
                                 });
                         }
 
+                        // キーマクロの記録中
+                        if self.is_recording_macro() {
+                            ui.add_space(8.0);
+                            status_badge(ui, "REC", TEXT_AMBER);
+                        }
+
                         // Status message (truncated so right-aligned controls never clip)
                         if !self.status_message.is_empty() {
                             let right_reserve = 260.0_f32;
@@ -271,6 +277,10 @@ impl VzEditorApp {
                             ("WEB", STATUS_BADGE_FILER_BG)
                         };
                         status_badge(ui, badge, badge_bg);
+                        if self.is_recording_macro() {
+                            ui.add_space(8.0);
+                            status_badge(ui, "REC", TEXT_AMBER);
+                        }
                         let avail_msg_w = ui.available_width() - 10.0;
                         if !self.status_message.is_empty() && avail_msg_w > 48.0 {
                             ui.add_space(10.0);

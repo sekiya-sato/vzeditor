@@ -89,6 +89,7 @@ impl VzEditorApp {
         let sakura = self.is_sakura();
         let split_on = in_editor && self.cur_slot().split.is_some();
         let can_send = self.pending_send.is_none();
+        let macro_ok = macros::macro_mode(self.mode);
         let sc = |sakura_key: &'static str, vz_key: &'static str| {
             if sakura {
                 sakura_key
@@ -341,6 +342,32 @@ impl VzEditorApp {
                     shortcut: sc("Ctrl+J", "Alt+J"),
                     action: MenuAction::OpenSearch(SearchDialog::Jump),
                     enabled: in_editor,
+                },
+            ],
+            TopMenu::Macro => vec![
+                MenuEntry::Item {
+                    label: if self.is_recording_macro() {
+                        "キーマクロの記録終了"
+                    } else {
+                        "キーマクロの記録開始"
+                    },
+                    shortcut: "Shift+Ctrl+M",
+                    action: MenuAction::ToggleMacroRecord,
+                    enabled: macro_ok,
+                },
+                MenuEntry::Item {
+                    label: "キーマクロの実行",
+                    shortcut: "Shift+Ctrl+L",
+                    action: MenuAction::RunMacro,
+                    enabled: macro_ok
+                        && !self.is_recording_macro()
+                        && self.key_macro.current.is_some(),
+                },
+                MenuEntry::Item {
+                    label: "キーマクロの読み込み…",
+                    shortcut: "Ctrl+L",
+                    action: MenuAction::LoadMacro,
+                    enabled: macro_ok && !self.is_recording_macro(),
                 },
             ],
             TopMenu::Tools => vec![
@@ -703,6 +730,9 @@ impl VzEditorApp {
                     self.status_message = message;
                 }
             }
+            MenuAction::ToggleMacroRecord => self.toggle_macro_recording(),
+            MenuAction::RunMacro => self.run_current_macro(),
+            MenuAction::LoadMacro => self.open_macro_list(),
             MenuAction::ToggleMarkdownView => {
                 if self.mode == AppMode::Editor {
                     self.toggle_markdown_view();

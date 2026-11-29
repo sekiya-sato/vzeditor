@@ -114,9 +114,21 @@ impl VzEditorApp {
     }
 
     pub(super) fn handle_terminal_events(&mut self, ctx: &egui::Context) {
-        let events = ctx.input(|i| i.events.clone());
+        let mut events = ctx.input(|i| i.events.clone());
         let modifiers_now = ctx.input(|i| i.modifiers);
+        // キーマクロのキーを取り除き、記録中なら操作を記録する
+        self.take_terminal_macro_events(&mut events, modifiers_now);
+        if self.mode == AppMode::Terminal && self.filer_modal.is_none() {
+            self.process_terminal_events(events, modifiers_now);
+        }
+    }
 
+    /// ターミナルの入力を処理する（キーマクロの再生も同じ処理を通る）。
+    pub(super) fn process_terminal_events(
+        &mut self,
+        events: Vec<Event>,
+        modifiers_now: egui::Modifiers,
+    ) {
         let Some(term) = self.terminal.as_mut() else {
             return;
         };

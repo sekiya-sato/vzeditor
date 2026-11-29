@@ -12,6 +12,7 @@ mod function_keys;
 mod huge;
 mod input;
 mod keys;
+mod macros;
 mod menu;
 mod print;
 mod release;
@@ -147,15 +148,17 @@ enum TopMenu {
     File,
     Edit,
     Search,
+    Macro,
     Tools,
     About,
 }
 
 impl TopMenu {
-    const ALL: [TopMenu; 5] = [
+    const ALL: [TopMenu; 6] = [
         TopMenu::File,
         TopMenu::Edit,
         TopMenu::Search,
+        TopMenu::Macro,
         TopMenu::Tools,
         TopMenu::About,
     ];
@@ -165,6 +168,7 @@ impl TopMenu {
             TopMenu::File => "ファイル",
             TopMenu::Edit => "編集",
             TopMenu::Search => "検索",
+            TopMenu::Macro => "マクロ",
             TopMenu::Tools => "ツール",
             TopMenu::About => "About",
         }
@@ -174,7 +178,8 @@ impl TopMenu {
         match self {
             TopMenu::File => TopMenu::Edit,
             TopMenu::Edit => TopMenu::Search,
-            TopMenu::Search => TopMenu::Tools,
+            TopMenu::Search => TopMenu::Macro,
+            TopMenu::Macro => TopMenu::Tools,
             TopMenu::Tools => TopMenu::About,
             TopMenu::About => TopMenu::File,
         }
@@ -184,7 +189,8 @@ impl TopMenu {
         match self {
             TopMenu::File => TopMenu::About,
             TopMenu::Edit => TopMenu::File,
-            TopMenu::Tools => TopMenu::Search,
+            TopMenu::Tools => TopMenu::Macro,
+            TopMenu::Macro => TopMenu::Search,
             TopMenu::Search => TopMenu::Edit,
             TopMenu::About => TopMenu::Tools,
         }
@@ -244,6 +250,13 @@ enum MenuAction {
     RepeatSearch(bool),
     ToggleSearchHighlight,
     ToggleSearchMarks,
+    // Macro
+    /// キーマクロの記録開始 / 終了（Shift+Ctrl+M）
+    ToggleMacroRecord,
+    /// キーマクロの実行（Shift+Ctrl+L）
+    RunMacro,
+    /// キーマクロの読み込み（Ctrl+L）
+    LoadMacro,
     // Tools
     ToggleMarkdownView,
     FontZoomIn,
@@ -363,6 +376,15 @@ enum FilerModal {
         shown: std::time::Instant,
     },
     /// 前回の保存して終了で外部の変更と衝突した。差分を見せて、どちらを採用するか確認する
+    /// キーマクロの記録終了: 名前を付けて保存するか確認する
+    SaveMacro {
+        input: String,
+        just_opened: bool,
+    },
+    /// キーマクロの読み込み（保存した一覧から選んで実行）
+    LoadMacro {
+        selected: usize,
+    },
     ResolveConflict {
         path: PathBuf,
         diff: Vec<(DiffKind, String)>,
@@ -461,6 +483,8 @@ pub struct VzEditorApp {
     /// 履歴（全プロセス共通。`history_file` が None なら記録はメモリだけ）
     history: History,
     history_file: Option<PathBuf>,
+    /// キーマクロ（記録・実行するマクロ・保存した一覧）
+    key_macro: macros::KeyMacro,
     /// 状態の復元中は履歴に記録しない
     history_paused: bool,
 
@@ -631,6 +655,7 @@ impl VzEditorApp {
                 .map(History::load_from)
                 .unwrap_or_default(),
             history_file,
+            key_macro: macros::KeyMacro::load(vz_config::macros::macros_path()),
             history_paused: false,
             quit_after_save: false,
             allow_close: false,

@@ -48,6 +48,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         persist_settings: false,
         history: History::default(),
         history_file: None,
+        key_macro: macros::KeyMacro::default(),
         history_paused: false,
         quit_after_save: false,
         allow_close: false,
@@ -3117,4 +3118,166 @@ fn test_f4_toggles_split_in_both_schemes() {
         assert!(app.cur_slot().split.is_none());
         assert_eq!(app.buffers.len(), 1);
     }
+}
+
+// --- キーマクロ ---
+
+/// キーと、それに続く文字入力を 1 フレームで流す。
+fn type_editor(app: &mut VzEditorApp, text: &str) {
+    let ctx = egui::Context::default();
+    let none = mods(false, false);
+    run_editor(&ctx, app, none, vec![Event::Text(text.to_owned())]);
+}
+
+fn press(app: &mut VzEditorApp, key: Key, m: egui::Modifiers) {
+    let ctx = egui::Context::default();
+    run_editor(&ctx, app, m, vec![key_with(key, m)]);
+}
+
+#[test]
+fn test_key_macro_records_and_replays_in_both_schemes() {
+    let none = mods(false, false);
+    let ctrl_shift = mods(true, true);
+    for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+        let mut app = make_sakura_app("abc\ndef\nghi\n");
+        app.key_scheme = scheme;
+        press(&mut app, Key::M, ctrl_shift);
+        assert!(app.is_recording_macro());
+        // 行頭に "- " を入れて次の行へ
+        press(&mut app, Key::Home, none);
+        type_editor(&mut app, "- ");
+        press(&mut app, Key::ArrowDown, none);
+        press(&mut app, Key::M, ctrl_shift);
+        assert!(!app.is_recording_macro());
+        assert!(matches!(
+            app.filer_modal,
+            Some(FilerModal::SaveMacro { .. })
+        ));
+        // 保存しなくても実行できる
+        app.filer_modal = None;
+        app.discard_recorded_macro();
+        press(&mut app, Key::L, ctrl_shift);
+        press(&mut app, Key::L, ctrl_shift);
+        assert_eq!(
+            app.cur_buf().text_lines()[..3],
+            ["- abc", "- def", "- ghi"],
+            "{scheme:?}"
+        );
+        assert_eq!(app.cur_buf().cursor_pos(), (3, 0));
+    }
+}
+
+#[test]
+fn test_key_macro_paste_uses_clipboard_copied_in_macro() {
+    let mut app = make_sakura_app("one\ntwo\n");
+    app.toggle_macro_recording();
+    let ctx = egui::Context::default();
+    // Ctrl+C（選択なしは現在行）→ ↓ → Ctrl+V
+    run_editor(&ctx, &mut app, mods(true, false), vec![Event::Copy]);
+    press(&mut app, Key::ArrowDown, mods(false, false));
+    run_editor(
+        &ctx,
+        &mut app,
+        mods(true, false),
+        vec![Event::Paste("one\n".to_owned())],
+    );
+    app.toggle_macro_recording();
+    assert!(app.save_recorded_macro("dup"));
+    app.filer_modal = None;
+    assert_eq!(app.key_macro.list.macros[0].name, "dup");
+    app.cur_buf_mut().set_cursor(0, 0);
+    app.clipboard_out = None;
+    app.run_current_macro();
+    assert_eq!(
+        app.cur_buf().text_lines()[..4],
+        ["one", "one", "one", "two"]
+    );
+}
+
+#[test]
+fn test_key_macro_steps_round_trip_and_load_selects_macro() {
+    let steps = [
+        macros::MacroStep::Key {
+            key: Key::ArrowDown,
+            modifiers: mods(true, true),
+            repeat: true,
+        },
+        macros::MacroStep::Text(" a b ".to_owned()),
+        macros::MacroStep::Cut,
+        macros::MacroStep::Copy(mods(true, false)),
+        macros::MacroStep::Paste(mods(true, true)),
+    ];
+    for step in &steps {
+        assert_eq!(
+            macros::MacroStep::decode(&step.encode()).as_ref(),
+            Some(step)
+        );
+    }
+    assert_eq!(macros::MacroStep::decode("K - 存在しないキー"), None);
+
+    let mut app = make_sakura_app("x\n");
+    app.toggle_macro_recording();
+    type_editor(&mut app, "1");
+    app.toggle_macro_recording();
+    app.save_recorded_macro("one");
+    app.toggle_macro_recording();
+    type_editor(&mut app, "2");
+    app.toggle_macro_recording();
+    app.save_recorded_macro("two");
+    app.filer_modal = None;
+    // Ctrl+L で一覧（実行中の two が選ばれている）、古い one を読み込んで実行
+    press(&mut app, Key::L, mods(true, false));
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::LoadMacro { selected: 0 })
+    ));
+    app.filer_modal = None;
+    app.load_and_run_macro(1);
+    assert_eq!(app.key_macro.list.current.as_deref(), Some("one"));
+    assert_eq!(app.cur_buf().text_lines()[0], "121x");
+    app.remove_saved_macro(1);
+    assert!(app.key_macro.current.is_none());
+    assert_eq!(app.key_macro.list.macros.len(), 1);
+}
+
+#[test]
+fn test_terminal_macro_keys_leave_ctrl_l_to_shell_and_record_input() {
+    let mut app = make_test_app();
+    app.mode = AppMode::Terminal;
+    app.toggle_macro_recording();
+    assert!(app.is_recording_macro());
+    let ctrl = mods(true, false);
+    let mut events = vec![
+        key_with(Key::L, ctrl),
+        Event::Text("ls".to_owned()),
+        key_with(Key::L, mods(true, true)),
+    ];
+    app.take_terminal_macro_events(&mut events, egui::Modifiers::NONE);
+    // Ctrl+L（画面消去）はシェルへ送る。Shift+Ctrl+L は取り除き、記録中なので実行しない
+    assert_eq!(events.len(), 2);
+    assert!(app.status_message.contains("記録中は実行できません"));
+    let recorded = app.key_macro.recording.clone().unwrap();
+    assert_eq!(
+        recorded,
+        [
+            macros::MacroStep::Key {
+                key: Key::L,
+                modifiers: ctrl,
+                repeat: false,
+            },
+            macros::MacroStep::Text("ls".to_owned()),
+        ]
+    );
+    // ほかの画面の操作は記録しない
+    app.mode = AppMode::Editor;
+    type_editor(&mut app, "x");
+    assert_eq!(app.key_macro.recording.as_ref().unwrap().len(), 2);
+    app.mode = AppMode::Terminal;
+    let mut events = vec![key_with(Key::M, mods(true, true))];
+    app.take_terminal_macro_events(&mut events, egui::Modifiers::NONE);
+    assert!(events.is_empty());
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::SaveMacro { .. })
+    ));
 }

@@ -43,6 +43,7 @@ impl VzEditorApp {
                         ("F3 / Shift+F3", "次を検索 / 前を検索 (Alt+N / Alt+Shift+N も可)"),
                         ("Ctrl+F3", "検索ハイライトのオン / オフ"),
                         ("↑ / ↓（検索・置換・Grep の入力欄）", "空欄から履歴を表示 / 空欄まで戻る"),
+                        ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 読み込み (マクロメニュー)"),
                         ("Ctrl+Tab / Ctrl+Shift+Tab", "バッファ切替"),
                         ("Ctrl+Shift+V / Alt+P", "Markdown 編集 / ビュー切替"),
                         ("Ctrl+P", "印刷（A4 縦 / 横。確認ダイアログでプリンター・ページを選ぶ）"),
@@ -83,6 +84,7 @@ impl VzEditorApp {
                         ("F3 / Shift+F3", "次を検索 / 前を検索 (Alt+N / Alt+Shift+N も可)"),
                         ("Ctrl+F3", "検索ハイライトのオン / オフ"),
                         ("↑ / ↓（検索・置換・Grep の入力欄）", "空欄から履歴を表示 / 空欄まで戻る"),
+                        ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 読み込み (マクロメニュー)"),
                         ("Ctrl+W / Ctrl+Shift+W", "複数バッファ（裏画面）切替"),
                         ("Alt+P / Ctrl+K+V", "Markdown 編集 / ビュー（プレビュー）切替"),
                         ("Ctrl+P", "印刷（A4 縦 / 横。確認ダイアログでプリンター・ページを選ぶ）"),
@@ -134,6 +136,7 @@ impl VzEditorApp {
                         ("Ctrl+V / Shift+Ins", "貼り付け"),
                         ("マウスでドラッグ", "離した時点で選択範囲をコピー"),
                         ("Ctrl+Shift+C", "選択範囲（無ければ画面）の文字をコピー"),
+                        ("Shift+Ctrl+M / Shift+Ctrl+L", "キーマクロの記録開始・終了 / 実行 (読み込みはマクロメニュー。Ctrl+L はシェルへ)"),
                         ("ホイール", "履歴 (スクロールバック) を表示。キー入力で最新へ"),
                         ("exit", "シェルを終了するとターミナルを閉じる (Alt+K で新しく起動)"),
                         ("Alt+T / Alt+↑↓0 / Alt+W", "透過・最前面などは共通 (シェルへは送らない)"),
@@ -246,10 +249,12 @@ impl VzEditorApp {
                                 .color(TEXT_CYAN),
                         );
                         ui.label(
-                            egui::RichText::new(format!("Version {APP_VERSION}  Build At {BUILD_AT}"))
-                                .font(FontId::monospace(13.5))
-                                .strong()
-                                .color(TEXT_AMBER),
+                            egui::RichText::new(format!(
+                                "Version {APP_VERSION}  Build At {BUILD_AT}"
+                            ))
+                            .font(FontId::monospace(13.5))
+                            .strong()
+                            .color(TEXT_AMBER),
                         );
                     });
                 });
@@ -268,7 +273,7 @@ impl VzEditorApp {
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(
-                        "背面透過・最前面固定・ダイヤモンドカーソル・ESC 2画面ファイラー・IME・Markdown ビュー対応",
+                        "背面透過・最前面固定・ESC 2画面ファイラー・Markdown ビュー対応",
                     )
                     .font(FontId::monospace(12.0))
                     .color(TEXT_DIM_CYAN),
@@ -288,7 +293,7 @@ impl VzEditorApp {
 
                         ui.label(about_text("Copyright:", TEXT_DIM_CYAN));
                         ui.label(about_text(
-                            "(c) 2026 Touryu Tamane\n(c) 2026 Sekiya Sato",
+                            "(c) 2026 Touryu Tamane , (c) 2026 Sekiya Sato",
                             TEXT_WHITE,
                         ));
                         ui.end_row();
@@ -326,13 +331,17 @@ impl VzEditorApp {
                 ui.add_space(14.0);
                 // 行の高さをボタン1つ分にする（with_layout は残りの高さを全部使い、ダイアログが縦に伸びる）
                 let row = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("閉じる (ESC / Enter / クリック)").clicked()
-                        || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter))
-                    {
-                        close_clicked = true;
-                    }
-                });
+                ui.allocate_ui_with_layout(
+                    row,
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if ui.button("閉じる (ESC / Enter / クリック)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter))
+                        {
+                            close_clicked = true;
+                        }
+                    },
+                );
             });
 
         self.show_about = open && (link_clicked || !close_clicked);
@@ -458,6 +467,29 @@ impl VzEditorApp {
                     keep_modal = false;
                     self.status_message = "フォルダ作成をキャンセルしました".to_string();
                 }
+            }
+
+            FilerModal::SaveMacro { input, just_opened } => {
+                let (do_submit, do_cancel) = name_input_dialog(
+                    ctx,
+                    "キーマクロの記録終了",
+                    "名前を付けて保存します（保存しなくても Shift+Ctrl+L で実行できます）"
+                        .to_string(),
+                    Some("マクロの名前（同じ名前は上書き）"),
+                    input,
+                    just_opened,
+                    "保存 (Enter)",
+                );
+                if do_submit {
+                    keep_modal = !self.save_recorded_macro(input);
+                } else if do_cancel {
+                    keep_modal = false;
+                    self.discard_recorded_macro();
+                }
+            }
+
+            FilerModal::LoadMacro { selected } => {
+                keep_modal = self.render_macro_list_modal(ctx, selected);
             }
 
             FilerModal::ConfirmCopyOrMove {

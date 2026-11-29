@@ -246,6 +246,15 @@ impl VzEditorApp {
     pub(super) fn handle_editor_events(&mut self, ctx: &egui::Context) {
         let events = ctx.input(|i| i.events.clone());
         let modifiers_now = ctx.input(|i| i.modifiers);
+        self.process_editor_events(events, modifiers_now);
+    }
+
+    /// エディターの入力を処理する（キーマクロの再生も同じ処理を通る）。
+    pub(super) fn process_editor_events(
+        &mut self,
+        events: Vec<Event>,
+        modifiers_now: egui::Modifiers,
+    ) {
         let mut suppress_text_this_frame = false;
 
         for event in events {
@@ -264,6 +273,7 @@ impl VzEditorApp {
                     ImeEvent::Commit(text) => {
                         self.ime_preedit.clear();
                         if !in_md_view && !text.is_empty() {
+                            self.record_macro_step(macros::MacroStep::Text(text.clone()));
                             self.prefix = PrefixKey::None;
                             self.select_mode = false;
                             self.type_text(&text);
@@ -281,6 +291,7 @@ impl VzEditorApp {
                     if !self.ime_preedit.is_empty() {
                         continue;
                     }
+                    self.record_macro_step(macros::MacroStep::Cut);
                     suppress_text_this_frame = true;
                     if self.is_sakura() {
                         // Ctrl+X / Shift+Del
@@ -305,6 +316,7 @@ impl VzEditorApp {
                     if !self.ime_preedit.is_empty() {
                         continue;
                     }
+                    self.record_macro_step(macros::MacroStep::Copy(modifiers_now));
                     suppress_text_this_frame = true;
                     if self.is_sakura() {
                         // Ctrl+C / Ctrl+Ins（Ctrl+Shift+C はサクラでは C/C++ ヘッダを開く: 対象外）
@@ -331,6 +343,7 @@ impl VzEditorApp {
                     if !self.ime_preedit.is_empty() {
                         continue;
                     }
+                    self.record_macro_step(macros::MacroStep::Paste(modifiers_now));
                     suppress_text_this_frame = true;
                     if self.is_sakura() {
                         if (modifiers_now.ctrl || modifiers_now.command) && modifiers_now.shift {
@@ -361,6 +374,23 @@ impl VzEditorApp {
                     }
 
                     let ctrl = modifiers.ctrl || modifiers.command;
+
+                    // キーマクロ（両方式共通。記録しない）
+                    if let Some(command) = macros::macro_key_command(key, modifiers, true) {
+                        suppress_text_this_frame = true;
+                        if !repeat && !self.key_macro.playing {
+                            self.run_macro_command(command);
+                        }
+                        if self.mode != AppMode::Editor || self.filer_modal.is_some() {
+                            return;
+                        }
+                        continue;
+                    }
+                    self.record_macro_step(macros::MacroStep::Key {
+                        key,
+                        modifiers,
+                        repeat,
+                    });
 
                     if key == Key::F3 && !modifiers.alt && !(ctrl && modifiers.shift) {
                         suppress_text_this_frame = true;
@@ -712,6 +742,7 @@ impl VzEditorApp {
                     }
                     let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
                     if !filtered.is_empty() {
+                        self.record_macro_step(macros::MacroStep::Text(filtered.clone()));
                         // 選択中は置き換え（サクラ互換）。F6 の選択モードも終える
                         self.select_mode = false;
                         self.type_text(&filtered);
