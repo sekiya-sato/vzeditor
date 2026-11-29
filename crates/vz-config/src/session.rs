@@ -339,8 +339,8 @@ pub mod release;
 mod saved_state;
 
 pub use saved_state::{
-    begin_saved_state, finish_saved_state, publish_saved_state, saved_dir, saved_state_count,
-    take_saved_state, SavedState,
+    begin_saved_state, discard_saved_states, finish_saved_state, publish_saved_state, saved_dir,
+    saved_state_count, take_saved_state, SavedState,
 };
 #[cfg(test)]
 mod tests {

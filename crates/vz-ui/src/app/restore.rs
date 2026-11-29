@@ -13,6 +13,17 @@ pub(super) fn stamp_from_record(stamp: Option<(u64, u64)>) -> Option<FileStamp> 
     stamp.map(|(ns, len)| (UNIX_EPOCH + Duration::from_nanos(ns), len))
 }
 
+/// 起動時に記録した状態が残っていたときの答え。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SavedRestoreAnswer {
+    /// 古いものから 1 つ戻す
+    Restore,
+    /// 戻さずに記録を残す
+    Keep,
+    /// 残っている記録をすべて削除する
+    Discard,
+}
+
 impl VzEditorApp {
     /// Alt+Shift+F4: 状態を `session/saved/<pid>` に記録して終了する（ファイルは上書きしない）。
     /// 記録できなければ終了を中止する。
@@ -112,22 +123,31 @@ impl VzEditorApp {
         }
     }
 
-    /// 起動時の確認の答え。true なら記録を 1 つ戻し、false なら記録を残す。
+    /// 起動時の確認の答え。
     pub(super) fn answer_saved_restore(
         &mut self,
         ctx: &egui::Context,
         saved: &Path,
-        restore: bool,
+        answer: SavedRestoreAnswer,
     ) {
-        if !restore {
-            self.status_message =
-                "記録した状態は残しています（Shift を押して起動しても復元できます）".into();
-            return;
+        match answer {
+            SavedRestoreAnswer::Restore => {
+                self.restore_saved_state_from(saved);
+                self.sync_window_title(ctx);
+                // 位置の合わせ直しは次のフレームで行う
+                ctx.request_repaint();
+            }
+            SavedRestoreAnswer::Keep => {
+                self.status_message =
+                    "記録した状態は残しています（Shift を押して起動しても復元できます）".into();
+            }
+            SavedRestoreAnswer::Discard => {
+                self.status_message = match session::discard_saved_states(saved) {
+                    Ok(n) => format!("記録した状態を {n} 件破棄しました"),
+                    Err(e) => format!("記録した状態を破棄できません: {e}"),
+                };
+            }
         }
-        self.restore_saved_state_from(saved);
-        self.sync_window_title(ctx);
-        // 位置の合わせ直しは次のフレームで行う
-        ctx.request_repaint();
     }
 
     /// Shift を押して起動したとき: `saved` の記録を PID の小さい順に 1 つ戻す。無ければ何もしない。

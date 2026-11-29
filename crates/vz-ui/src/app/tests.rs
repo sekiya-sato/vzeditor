@@ -2689,17 +2689,29 @@ fn test_startup_asks_to_restore_remaining_saved_state() {
         Some(FilerModal::ConfirmSavedRestore { count: 1, .. })
     ));
     app.filer_modal = None;
-    app.answer_saved_restore(&ctx, &saved, false);
+    app.answer_saved_restore(&ctx, &saved, SavedRestoreAnswer::Keep);
     assert_eq!(session::saved_state_count(&saved), 1);
 
     // 復元すると答えると戻り、記録は無くなる
     let mut app = make_test_app();
-    app.answer_saved_restore(&ctx, &saved, true);
+    app.answer_saved_restore(&ctx, &saved, SavedRestoreAnswer::Restore);
     assert!(app
         .buffers
         .iter()
         .any(|slot| slot.buffer.text_lines() == vec!["記録"]));
     assert_eq!(session::saved_state_count(&saved), 0);
+
+    // 破棄すると答えると、残っている記録はすべて消え、何も戻さない
+    recorder.save_state_to(&saved).unwrap();
+    recorder.save_state_to(&saved).unwrap();
+    let writing = session::begin_saved_state(&saved).unwrap();
+    let mut app = make_test_app();
+    let before = app.buffers.len();
+    app.answer_saved_restore(&ctx, &saved, SavedRestoreAnswer::Discard);
+    assert_eq!(app.buffers.len(), before);
+    assert_eq!(session::saved_state_count(&saved), 0);
+    // 書き込み中のフォルダは消さない
+    assert!(writing.exists());
 
     let _ = fs::remove_dir_all(&dir);
 }

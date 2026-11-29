@@ -895,20 +895,30 @@ impl VzEditorApp {
                             || (keys_ok
                                 && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y)))
                         {
-                            answer = Some(true);
+                            answer = Some(SavedRestoreAnswer::Restore);
                         }
                         if ui.button("復元しない (ESC / N)").clicked()
                             || (keys_ok
                                 && ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::N)))
                         {
-                            answer = Some(false);
+                            answer = Some(SavedRestoreAnswer::Keep);
+                        }
+                        let discard = if *count > 1 {
+                            format!("{count} 件とも破棄 (D)")
+                        } else {
+                            "破棄 (D)".to_string()
+                        };
+                        if ui.button(discard).clicked()
+                            || (keys_ok && ui.input(|i| i.key_pressed(Key::D)))
+                        {
+                            answer = Some(SavedRestoreAnswer::Discard);
                         }
                     });
                 });
-                if let Some(restore) = answer {
+                if let Some(answer) = answer {
                     keep_modal = false;
                     if let Some(dir) = session::session_dir() {
-                        self.answer_saved_restore(ctx, &session::saved_dir(&dir), restore);
+                        self.answer_saved_restore(ctx, &session::saved_dir(&dir), answer);
                     }
                 }
             }

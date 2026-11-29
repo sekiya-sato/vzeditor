@@ -102,6 +102,20 @@ pub fn saved_state_count(saved: &Path) -> usize {
     published_states(saved).len()
 }
 
+/// 残っている記録をすべて削除する（書き込み中・復元中のフォルダは消さない）。消した数を返す。
+pub fn discard_saved_states(saved: &Path) -> io::Result<usize> {
+    let mut removed = 0;
+    for (_, path) in published_states(saved) {
+        match fs::remove_dir_all(&path) {
+            Ok(()) => removed += 1,
+            // 同時に起動した vz が先に受け取った
+            Err(_) if !path.exists() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(removed)
+}
+
 /// PID の小さい順に記録を 1 つ受け取る（改名に成功した 1 プロセスだけが受け取る）。無ければ None。
 pub fn take_saved_state(saved: &Path) -> Option<SavedState> {
     let mut candidates = published_states(saved);

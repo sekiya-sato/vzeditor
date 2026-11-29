@@ -34,6 +34,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, Event, FontId, ImeEvent, Key, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
 };
+use restore::SavedRestoreAnswer;
 use search::{highlight_ranges, SearchDialog, SearchState};
 use std::borrow::Cow;
 use std::fs;
