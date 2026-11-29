@@ -217,13 +217,9 @@ impl VzEditorApp {
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-            .frame(
-                egui::Frame::window(&ctx.style())
-                    .fill(STATUS_BG)
-                    .stroke(Stroke::new(1.5_f32, TEXT_CYAN))
-                    .inner_margin(egui::Margin::same(16)),
-            )
+            .frame(dialog_frame(&ctx.style(), TEXT_CYAN).inner_margin(egui::Margin::same(16)))
             .show(ctx, |ui| {
+                dialog_style(ui.style_mut());
                 ui.set_min_width(456.0);
 
                 // Logo & version header
@@ -670,7 +666,7 @@ impl VzEditorApp {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("保存 (Enter)").clicked()
+                        if ui.add(primary_button("保存 (Enter)")).clicked()
                             || ui.input(|i| i.key_pressed(Key::Enter))
                         {
                             do_save = true;
@@ -710,7 +706,7 @@ impl VzEditorApp {
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("保存 (Enter / Y)").clicked()
+                        if ui.add(primary_button("保存 (Enter / Y)")).clicked()
                             || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y))
                         {
                             answer = Some(true);
@@ -757,7 +753,7 @@ impl VzEditorApp {
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if ui.button("保存して終了 (Enter / Y)").clicked()
+                        if ui.add(primary_button("保存して終了 (Enter / Y)")).clicked()
                             || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y))
                         {
                             do_save_quit = true;
@@ -996,7 +992,7 @@ impl VzEditorApp {
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("実行 (Enter)").clicked()
+                    if ui.add(primary_button("実行 (Enter)")).clicked()
                         || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))
                     {
                         let trimmed = prompt.path_input.trim();
@@ -1069,7 +1065,7 @@ fn name_input_dialog(
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button(submit_label).clicked() {
+            if ui.add(primary_button(submit_label)).clicked() {
                 do_submit = true;
             }
             if ui.button("キャンセル (ESC)").clicked() || ui.input(|i| i.key_pressed(Key::Escape))

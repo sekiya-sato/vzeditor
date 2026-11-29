@@ -780,16 +780,30 @@ fn modal_window(
     ctx: &egui::Context,
     title: impl Into<egui::WidgetText>,
     stroke: Color32,
-) -> egui::Window<'static> {
-    egui::Window::new(title)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .frame(
-            egui::Frame::window(&ctx.style())
-                .fill(STATUS_BG)
-                .stroke(Stroke::new(1.5_f32, stroke)),
-        )
+) -> DialogWindow {
+    DialogWindow(
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(dialog_frame(&ctx.style(), stroke)),
+    )
+}
+
+/// 中身にダイアログ共通の見た目（`dialog_style`）を当てて表示するウィンドウ。
+struct DialogWindow(egui::Window<'static>);
+
+impl DialogWindow {
+    fn show<R>(
+        self,
+        ctx: &egui::Context,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Option<egui::InnerResponse<Option<R>>> {
+        self.0.show(ctx, |ui| {
+            dialog_style(ui.style_mut());
+            add_contents(ui)
+        })
+    }
 }
 
 /// 確認ダイアログのボタン行（Enter / Y で実行、ESC / N で取消）。(実行, 取消) を返す。
@@ -797,7 +811,7 @@ fn yes_no_row(ui: &mut egui::Ui, yes_label: &str) -> (bool, bool) {
     let mut yes = false;
     let mut no = false;
     ui.horizontal(|ui| {
-        if ui.button(yes_label).clicked()
+        if ui.add(primary_button(yes_label)).clicked()
             || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y))
         {
             yes = true;

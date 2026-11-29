@@ -207,10 +207,11 @@ impl SearchState {
             }
         };
         let modal = egui::Modal::new(egui::Id::new(("search_dialog", dialog.title())))
-            .frame(egui::Frame::popup(&ctx.style()).fill(STATUS_BG))
+            .frame(dialog_frame(&ctx.style(), TEXT_CYAN))
             .show(ctx, |ui| {
+                dialog_style(ui.style_mut());
                 let max_width = match dialog {
-                    SearchDialog::Jump => 320.0,
+                    SearchDialog::Jump => 240.0,
                     SearchDialog::Find | SearchDialog::Replace => 540.0,
                     SearchDialog::Grep => 650.0,
                 };
@@ -232,7 +233,7 @@ impl SearchState {
                             ui.radio_value(&mut self.display_row, false, "改行単位");
                             ui.radio_value(&mut self.display_row, true, "折り返し単位");
                             ui.horizontal(|ui| {
-                                if ui.button("ジャンプ").clicked() {
+                                if ui.add(primary_button("ジャンプ")).clicked() {
                                     action = Some(DialogAction::Jump);
                                 }
                                 if close_button(ui, "閉じる") {
@@ -314,7 +315,7 @@ impl SearchState {
                                         if ui.button("上検索").clicked() {
                                             action = Some(DialogAction::Find(true));
                                         }
-                                        if ui.button("下検索").clicked() {
+                                        if ui.add(primary_button("下検索")).clicked() {
                                             action = Some(DialogAction::Find(false));
                                         }
                                         if ui
@@ -346,7 +347,7 @@ impl SearchState {
                                     if running {
                                         ui.spinner();
                                         ui.label("検索中");
-                                    } else if ui.button("検索").clicked() {
+                                    } else if ui.add(primary_button("検索")).clicked() {
                                         action = Some(DialogAction::Grep);
                                     }
                                     let label = if running {

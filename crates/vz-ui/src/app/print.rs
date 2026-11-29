@@ -176,7 +176,7 @@ impl VzEditorApp {
             let can_print = pages.is_some();
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(can_print, egui::Button::new("印刷 (Enter / Y)"))
+                    .add_enabled(can_print, primary_button("印刷 (Enter / Y)"))
                     .clicked()
                     || (keys_ok
                         && !list_open

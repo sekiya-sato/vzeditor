@@ -32,9 +32,60 @@ pub(super) const FOCUS_STROKE: Stroke = Stroke {
     width: 1.0,
     color: FOCUS_BORDER,
 };
-const CHECKBOX_BG: Color32 = BUTTON_BG;
-const CHECKBOX_CHECKED: Color32 = FOCUS_BORDER;
-const CHECKBOX_MARK: Color32 = Color32::from_rgb(0x10, 0x23, 0x44);
+const CHECKBOX_BG: Color32 = DIALOG_INPUT_BG;
+const CHECKBOX_BORDER: Color32 = Color32::from_rgb(0x9C, 0xB8, 0xD6);
+const CHECKBOX_CHECKED: Color32 = DIALOG_ACCENT;
+const CHECKBOX_MARK: Color32 = Color32::WHITE;
+
+// --- ダイアログ（濃紺・黒い入力欄・水色アクセント） ---
+/// ダイアログの枠・見出し下線・強調ボタンの枠
+const DIALOG_ACCENT: Color32 = Color32::from_rgb(0x2C, 0xB8, 0xE8);
+/// 入力欄・チェックボックスの地
+const DIALOG_INPUT_BG: Color32 = Color32::from_rgb(2, 8, 20);
+/// 通常ボタン・入力欄の枠
+const DIALOG_BUTTON_BORDER: Color32 = Color32::from_rgb(0x4A, 0x8C, 0xBE);
+/// 強調ボタン（Enter で実行する操作）の地
+const DIALOG_PRIMARY_BG: Color32 = Color32::from_rgb(0x1C, 0x5E, 0x94);
+
+/// ダイアログの外枠（角丸・水色の枠と淡い光彩）。`stroke` は枠の色。
+pub(super) fn dialog_frame(style: &egui::Style, stroke: Color32) -> egui::Frame {
+    egui::Frame::window(style)
+        .fill(STATUS_BG)
+        .stroke(Stroke::new(1.5_f32, stroke))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(14))
+        .shadow(egui::Shadow {
+            offset: [0, 0],
+            blur: 16,
+            spread: 0,
+            color: stroke.gamma_multiply(0.35),
+        })
+}
+
+/// ダイアログ内の部品（入力欄・ボタン・区切り線・余白）の見た目。
+pub(super) fn dialog_style(style: &mut egui::Style) {
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.button_padding = egui::vec2(12.0, 4.0);
+    let visuals = &mut style.visuals;
+    visuals.extreme_bg_color = DIALOG_INPUT_BG;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, DIALOG_ACCENT);
+    for (widget, border) in [
+        (&mut visuals.widgets.inactive, DIALOG_BUTTON_BORDER),
+        (&mut visuals.widgets.hovered, FOCUS_BORDER),
+        (&mut visuals.widgets.active, FOCUS_BORDER),
+    ] {
+        widget.bg_fill = DIALOG_INPUT_BG;
+        widget.bg_stroke = Stroke::new(1.0_f32, border);
+        widget.corner_radius = CornerRadius::same(4);
+    }
+}
+
+/// Enter で実行する操作のボタン（地を明るくし、枠を水色にする）。
+pub(super) fn primary_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(label)
+        .fill(DIALOG_PRIMARY_BG)
+        .stroke(Stroke::new(1.0_f32, DIALOG_ACCENT))
+}
 
 pub(super) fn themed_checkbox<'a>(
     checked: &'a mut bool,
@@ -76,6 +127,14 @@ pub(super) fn themed_checkbox<'a>(
                 CHECKBOX_BG
             };
             painter.rect_filled(icon, CornerRadius::same(2), fill);
+            if !*checked {
+                painter.rect_stroke(
+                    icon,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0_f32, CHECKBOX_BORDER),
+                    StrokeKind::Inside,
+                );
+            }
             if *checked {
                 painter.add(egui::Shape::line(
                     vec![mark.left_center(), mark.center_bottom(), mark.right_top()],

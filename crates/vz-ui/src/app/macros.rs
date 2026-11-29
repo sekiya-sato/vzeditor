@@ -535,7 +535,7 @@ impl VzEditorApp {
                 });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("実行 (Enter)").clicked() {
+                if ui.add(primary_button("実行 (Enter)")).clicked() {
                     run = Some(*selected);
                 }
                 if ui.button("削除 (Delete)").clicked() {
