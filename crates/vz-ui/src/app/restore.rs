@@ -71,6 +71,9 @@ impl VzEditorApp {
         };
         if std::time::Instant::now() >= until {
             self.shift_restore_until = None;
+            if let Some(dir) = session::session_dir() {
+                self.ask_saved_restore(&session::saved_dir(&dir));
+            }
             return;
         }
         if ctx.input(|i| i.modifiers.shift) {
@@ -96,6 +99,35 @@ impl VzEditorApp {
             let _ = fs::remove_dir_all(&writing);
         }
         published
+    }
+
+    /// Shift を押さずに起動したとき: `saved` に記録が残っていれば復元するか尋ねる。
+    pub(super) fn ask_saved_restore(&mut self, saved: &Path) {
+        let count = session::saved_state_count(saved);
+        if count > 0 && self.filer_modal.is_none() {
+            self.filer_modal = Some(FilerModal::ConfirmSavedRestore {
+                count,
+                shown: std::time::Instant::now(),
+            });
+        }
+    }
+
+    /// 起動時の確認の答え。true なら記録を 1 つ戻し、false なら記録を残す。
+    pub(super) fn answer_saved_restore(
+        &mut self,
+        ctx: &egui::Context,
+        saved: &Path,
+        restore: bool,
+    ) {
+        if !restore {
+            self.status_message =
+                "記録した状態は残しています（Shift を押して起動しても復元できます）".into();
+            return;
+        }
+        self.restore_saved_state_from(saved);
+        self.sync_window_title(ctx);
+        // 位置の合わせ直しは次のフレームで行う
+        ctx.request_repaint();
     }
 
     /// Shift を押して起動したとき: `saved` の記録を PID の小さい順に 1 つ戻す。無ければ何もしない。

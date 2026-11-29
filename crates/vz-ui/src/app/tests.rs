@@ -2664,6 +2664,47 @@ fn test_save_state_keeps_files_and_restores_one_by_one() {
 }
 
 #[test]
+fn test_startup_asks_to_restore_remaining_saved_state() {
+    let dir = fresh_test_dir("vz_saved_ask");
+    let saved = dir.join("saved");
+    let ctx = egui::Context::default();
+
+    // 記録が無ければ尋ねない
+    let mut app = make_test_app();
+    app.ask_saved_restore(&saved);
+    assert!(app.filer_modal.is_none());
+
+    let mut recorder = make_test_app();
+    let mut u = TextBuffer::new();
+    u.insert_text("記録");
+    recorder.buffers = vec![BufferSlot::new(u)];
+    recorder.active_buf = 0;
+    recorder.save_state_to(&saved).unwrap();
+
+    // 復元しないと答えると記録は残る
+    let mut app = make_test_app();
+    app.ask_saved_restore(&saved);
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmSavedRestore { count: 1, .. })
+    ));
+    app.filer_modal = None;
+    app.answer_saved_restore(&ctx, &saved, false);
+    assert_eq!(session::saved_state_count(&saved), 1);
+
+    // 復元すると答えると戻り、記録は無くなる
+    let mut app = make_test_app();
+    app.answer_saved_restore(&ctx, &saved, true);
+    assert!(app
+        .buffers
+        .iter()
+        .any(|slot| slot.buffer.text_lines() == vec!["記録"]));
+    assert_eq!(session::saved_state_count(&saved), 0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_tab_indents_selected_lines_both_schemes() {
     let ctx = egui::Context::default();
     let (none, shift) = (mods(false, false), mods(false, true));

@@ -375,7 +375,11 @@ enum FilerModal {
         range: Option<(usize, usize)>,
         shown: std::time::Instant,
     },
-    /// 前回の保存して終了で外部の変更と衝突した。差分を見せて、どちらを採用するか確認する
+    /// 起動時に Alt+Shift+F4 の記録が残っている。復元するか確認する（count は残っている記録の数）
+    ConfirmSavedRestore {
+        count: usize,
+        shown: std::time::Instant,
+    },
     /// キーマクロの記録終了: 名前を付けて保存するか確認する
     SaveMacro {
         input: String,
@@ -385,6 +389,7 @@ enum FilerModal {
     LoadMacro {
         selected: usize,
     },
+    /// 前回の保存して終了で外部の変更と衝突した。差分を見せて、どちらを採用するか確認する
     ResolveConflict {
         path: PathBuf,
         diff: Vec<(DiffKind, String)>,
@@ -712,7 +717,12 @@ impl VzEditorApp {
                     app.restore_saved_state_from(&session::saved_dir(dir));
                 }
             }
-            StartupRestore::None | StartupRestore::SavedIfShift => {}
+            StartupRestore::None => {
+                if let Some(dir) = &session_dir {
+                    app.ask_saved_restore(&session::saved_dir(dir));
+                }
+            }
+            StartupRestore::SavedIfShift => {}
         }
         if !initial_paths.is_empty() {
             // 存在しないパスは新規ファイルとして開く（従来の `vz 新規.txt` と同じ）

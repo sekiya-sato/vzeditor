@@ -83,17 +83,28 @@ pub fn publish_saved_state(saved: &Path, from: &Path, pid: u32) -> io::Result<Pa
     Err(io::Error::other("記録の名前が足りません"))
 }
 
-/// PID の小さい順に記録を 1 つ受け取る（改名に成功した 1 プロセスだけが受け取る）。無ければ None。
-pub fn take_saved_state(saved: &Path) -> Option<SavedState> {
-    let mut candidates: Vec<((u32, u32), PathBuf)> = fs::read_dir(saved)
-        .ok()?
-        .flatten()
+/// 公開済みの記録（`session.ini` があるもの）を名前の (pid, k) と組にして返す。
+fn published_states(saved: &Path) -> Vec<((u32, u32), PathBuf)> {
+    let Ok(dir) = fs::read_dir(saved) else {
+        return Vec::new();
+    };
+    dir.flatten()
         .filter_map(|e| {
             let key = parse_saved_name(&e.file_name().to_string_lossy())?;
             let path = e.path();
             path.join(SESSION_FILE).is_file().then_some((key, path))
         })
-        .collect();
+        .collect()
+}
+
+/// 残っている記録の数（起動時に復元するか尋ねるのに使う）。
+pub fn saved_state_count(saved: &Path) -> usize {
+    published_states(saved).len()
+}
+
+/// PID の小さい順に記録を 1 つ受け取る（改名に成功した 1 プロセスだけが受け取る）。無ければ None。
+pub fn take_saved_state(saved: &Path) -> Option<SavedState> {
+    let mut candidates = published_states(saved);
     candidates.sort();
     let stamp = unix_nanos();
     for ((pid, _), path) in candidates {

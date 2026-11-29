@@ -339,8 +339,8 @@ pub mod release;
 mod saved_state;
 
 pub use saved_state::{
-    begin_saved_state, finish_saved_state, publish_saved_state, saved_dir, take_saved_state,
-    SavedState,
+    begin_saved_state, finish_saved_state, publish_saved_state, saved_dir, saved_state_count,
+    take_saved_state, SavedState,
 };
 #[cfg(test)]
 mod tests {
@@ -556,6 +556,7 @@ mod tests {
             "file\t0\t0\t0\t0\t0\t\tx\n",
         )
         .unwrap();
+        assert_eq!(saved_state_count(&saved), 3);
 
         let mut order = Vec::new();
         while let Some(state) = take_saved_state(&saved) {
@@ -577,6 +578,7 @@ mod tests {
                 (300, PathBuf::from("d")),
             ]
         );
+        assert_eq!(saved_state_count(&saved), 0);
         let _ = fs::remove_dir_all(&saved);
     }
 

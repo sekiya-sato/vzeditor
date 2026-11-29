@@ -874,6 +874,45 @@ impl VzEditorApp {
                 }
             }
 
+            FilerModal::ConfirmSavedRestore { count, shown } => {
+                let keys_ok = shown.elapsed() >= std::time::Duration::from_millis(400);
+                let mut answer = None;
+                modal_window(ctx, "記録した状態の復元", TEXT_CYAN).show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    let text = if *count > 1 {
+                        format!("Alt+Shift+F4 で記録した状態が {count} 件残っています。\n古いものから 1 件を復元しますか？")
+                    } else {
+                        "Alt+Shift+F4 で記録した状態が残っています。復元しますか？".to_string()
+                    };
+                    ui.label(
+                        egui::RichText::new(text)
+                            .font(FontId::monospace(13.5))
+                            .color(TEXT_WHITE),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(primary_button("復元する (Enter / Y)")).clicked()
+                            || (keys_ok
+                                && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y)))
+                        {
+                            answer = Some(true);
+                        }
+                        if ui.button("復元しない (ESC / N)").clicked()
+                            || (keys_ok
+                                && ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::N)))
+                        {
+                            answer = Some(false);
+                        }
+                    });
+                });
+                if let Some(restore) = answer {
+                    keep_modal = false;
+                    if let Some(dir) = session::session_dir() {
+                        self.answer_saved_restore(ctx, &session::saved_dir(&dir), restore);
+                    }
+                }
+            }
+
             FilerModal::ResolveConflict { path, diff, shown } => {
                 let keys_ok = shown.elapsed() >= std::time::Duration::from_millis(400);
                 let mut choice: Option<Option<bool>> = None;
