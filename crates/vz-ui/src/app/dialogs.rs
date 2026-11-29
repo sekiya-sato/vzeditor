@@ -276,7 +276,7 @@ impl VzEditorApp {
                 );
 
                 ui.add_space(10.0);
-                // 2つの表の1列目の幅をそろえる（License / Copyright と Based on / Repository）
+                // 2つの表の1列目の幅をそろえる（License / Copyright と Repository）
                 const LABEL_WIDTH: f32 = 90.0;
                 egui::Grid::new("about_meta_grid")
                     .num_columns(2)
@@ -301,17 +301,6 @@ impl VzEditorApp {
                     .min_col_width(LABEL_WIDTH)
                     .spacing([12.0, 4.0])
                     .show(ui, |ui| {
-                        ui.label(about_text("Based on:", TEXT_DIM_CYAN));
-                        link_clicked |= ui
-                            .hyperlink_to(
-                                egui::RichText::new(format!("LZ Editor  {BASE_REPO_URL}"))
-                                    .font(FontId::monospace(12.5))
-                                    .color(TEXT_CYAN),
-                                BASE_REPO_URL,
-                            )
-                            .clicked();
-                        ui.end_row();
-
                         ui.label(about_text("Repository:", TEXT_DIM_CYAN));
                         link_clicked |= ui
                             .hyperlink_to(

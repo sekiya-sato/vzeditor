@@ -139,8 +139,6 @@ enum FilerAction {
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// ビルド日時（build.rs が埋め込む。例: 2026/11/24 12:00）
 const BUILD_AT: &str = env!("VZ_BUILD_AT");
-/// 原作 LZ Editor (MIT License)
-const BASE_REPO_URL: &str = "https://github.com/TouryuTamane/lz-editor";
 /// このフォーク（VZ Editor）のリポジトリ。Cargo.toml の repository から取る。
 const FORK_REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
 
