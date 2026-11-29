@@ -1427,7 +1427,14 @@ fn test_filer_launch_history_records_successful_files_only() {
         assert_eq!(path.file_name(), Some(std::ffi::OsStr::new("sample.txt")));
         Ok(())
     });
-    assert_eq!(app.history.launched_files, [file]);
+    // 一時フォルダは 8.3 短縮名（Windows）やシンボリックリンク（macOS）を含むので、実体のパスで比較する。
+    let launched: Vec<_> = app
+        .history
+        .launched_files
+        .iter()
+        .map(|path| fs::canonicalize(path).unwrap())
+        .collect();
+    assert_eq!(launched, [fs::canonicalize(&file).unwrap()]);
 
     let pane = app.filer.active_pane_mut();
     pane.cursor = pane
