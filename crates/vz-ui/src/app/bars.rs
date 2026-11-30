@@ -434,23 +434,19 @@ impl VzEditorApp {
                         }
                     }
                     let many = self.browsers.len() > 1;
+                    let screen_w = ctx.screen_rect().width();
                     for (i, tab) in self.browsers.iter().enumerate() {
-                        // 複数あるときは番号を付ける。タイトルが無ければ URL
-                        let head = if many {
-                            format!("ブラウザ{}", i + 1)
-                        } else {
-                            "ブラウザ".to_string()
-                        };
                         let label = tab.label();
-                        let name = if label.is_empty() {
-                            head
-                        } else {
-                            format!("{head}:{}", truncate_display_right(label, 24))
-                        };
+                        let name = browser_tab_name(many.then_some(i + 1), label);
                         let active = self.mode == AppMode::Browser && i == self.active_browser;
                         let resp = strip_tab(ui, name, active, Sense::click());
+                        // タイトル全体を出す（長ければウィンドウ幅で切る）
+                        let hover = format!("Alt+B  {label}");
                         if resp
-                            .on_hover_text("Alt+B / Ctrl+Tab で切替、Ctrl+W で閉じる")
+                            .on_hover_ui(|ui| {
+                                ui.set_max_width((screen_w - 24.0).max(80.0));
+                                ui.add(egui::Label::new(hover).truncate());
+                            })
                             .clicked()
                         {
                             browser_clicked = Some(i);
@@ -680,6 +676,16 @@ fn status_badge(ui: &mut egui::Ui, text: &str, fill: Color32) {
 }
 
 /// バッファ帯のタブ 1 つ。
+/// バッファ帯のブラウザのタブ名: 「B:タイトル」（複数なら「B1:」「B2:」…）。タイトル（無ければ URL）は半角 12 文字まで。
+fn browser_tab_name(number: Option<usize>, label: &str) -> String {
+    let head = number.map_or_else(|| "B".to_string(), |n| format!("B{n}"));
+    if label.is_empty() {
+        head
+    } else {
+        format!("{head}:{}", truncate_display_right(label, 12))
+    }
+}
+
 fn strip_tab(ui: &mut egui::Ui, title: String, active: bool, sense: Sense) -> egui::Response {
     ui.add(
         egui::Button::new(
@@ -750,6 +756,18 @@ fn fkey_bar_layout(avail_w: f32) -> (usize, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_browser_tab_name_is_short() {
+        assert_eq!(browser_tab_name(None, "Example"), "B:Example");
+        assert_eq!(browser_tab_name(Some(2), "Example"), "B2:Example");
+        assert_eq!(browser_tab_name(None, ""), "B");
+        // タイトルは半角 12 文字まで（全角は 2 文字分）
+        let name = browser_tab_name(None, "アパレル向け在庫・販売管理");
+        assert!(display_cols(&name) <= "B:".len() + 12, "{name}");
+        assert!(name.ends_with('…'));
+        assert_eq!(browser_tab_name(None, "abcdefghijkl"), "B:abcdefghijkl");
+    }
 
     #[test]
     fn test_fkey_bar_layout_switches_to_f12_when_wide_enough() {
