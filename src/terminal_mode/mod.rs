@@ -10,7 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::cursor::{Hide, Show};
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::style::ResetColor;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
@@ -25,7 +28,7 @@ pub(super) fn paths(args: &[OsString]) -> Option<Vec<PathBuf>> {
     for arg in args {
         if options && arg == "--" {
             options = false;
-        } else if options && arg == "--tm" {
+        } else if options && (arg == "--tm" || arg == "--terminal") {
             enabled = true;
         } else {
             paths.push(PathBuf::from(arg));
@@ -34,24 +37,37 @@ pub(super) fn paths(args: &[OsString]) -> Option<Vec<PathBuf>> {
     enabled.then_some(paths)
 }
 
-struct Terminal;
+#[derive(Default)]
+struct Terminal {
+    enhanced_keys: bool,
+}
 
 impl Terminal {
     fn enter() -> io::Result<Self> {
         terminal::enable_raw_mode()?;
-        let terminal = Self;
+        let mut terminal = Self::default();
         execute!(
             io::stdout(),
             EnterAlternateScreen,
             EnableBracketedPaste,
             Hide
         )?;
+        if terminal::supports_keyboard_enhancement().unwrap_or(false) {
+            terminal.enhanced_keys = true;
+            execute!(
+                io::stdout(),
+                PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+            )?;
+        }
         Ok(terminal)
     }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
+        if self.enhanced_keys {
+            let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+        }
         let _ = execute!(
             io::stdout(),
             ResetColor,
@@ -114,11 +130,14 @@ mod tests {
 
     #[test]
     fn terminal_option_can_follow_paths_and_stops_at_separator() {
-        let args = ["a", "--tm", "--", "--tm", "b"].map(OsString::from);
-        assert_eq!(
-            paths(&args),
-            Some(["a", "--tm", "b"].map(PathBuf::from).to_vec())
-        );
-        assert_eq!(paths(&args[2..]), None);
+        for flag in ["--tm", "--terminal"] {
+            let args = ["a", flag, "--", "--tm", "--terminal", "b"].map(OsString::from);
+            assert_eq!(
+                paths(&args),
+                Some(["a", "--tm", "--terminal", "b"].map(PathBuf::from).to_vec())
+            );
+            assert_eq!(paths(&args[2..]), None);
+            assert_eq!(paths(&args[1..2]), Some(Vec::new()));
+        }
     }
 }

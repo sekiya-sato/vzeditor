@@ -1,9 +1,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use vz_core::buffer::{file_stamp, TextBuffer};
 use vz_core::huge::search::{self, Matcher};
 use vz_core::search::{SearchOptions, SearchPattern, TextRange};
@@ -50,6 +50,11 @@ impl Prompt {
     }
 }
 
+enum MacroStep {
+    Key(KeyEvent),
+    Paste(String),
+}
+
 pub(super) struct Editor {
     pub documents: Vec<Document>,
     pub current: usize,
@@ -58,8 +63,11 @@ pub(super) struct Editor {
     pub help: bool,
     pub help_top: usize,
     pub page_lines: usize,
+    auto_indent: bool,
     clipboard: Option<String>,
     search: Option<SearchPattern>,
+    recording: Option<Vec<MacroStep>>,
+    last_macro: Vec<MacroStep>,
 }
 
 impl Editor {
@@ -72,8 +80,11 @@ impl Editor {
             help: false,
             help_top: 0,
             page_lines: 1,
+            auto_indent: true,
             clipboard: None,
             search: None,
+            recording: None,
+            last_macro: Vec::new(),
         };
         let mut errors = Vec::new();
         for path in paths {
@@ -174,6 +185,15 @@ impl Editor {
     }
 
     pub fn paste(&mut self, text: &str) {
+        if self.records_editing_input() {
+            if let Some(steps) = &mut self.recording {
+                steps.push(MacroStep::Paste(text.into()));
+            }
+        }
+        self.apply_paste(text);
+    }
+
+    fn apply_paste(&mut self, text: &str) {
         self.message.clear();
         if let Some(prompt) = &mut self.prompt {
             if !prompt.is_confirm() {
@@ -187,6 +207,92 @@ impl Editor {
     }
 
     pub fn key(&mut self, key: KeyEvent, stop: &AtomicBool) -> bool {
+        use KeyCode::*;
+        use KeyModifiers as Mods;
+        let ctrl_shift = Mods::CONTROL | Mods::SHIFT;
+        if !self.help
+            && self.prompt.is_none()
+            && (key.modifiers == Mods::ALT || key.modifiers == ctrl_shift)
+        {
+            match key.code {
+                Char('m' | 'M') => {
+                    if key.kind == KeyEventKind::Press {
+                        self.toggle_recording();
+                    }
+                    return false;
+                }
+                Char('l' | 'L') => {
+                    if key.kind == KeyEventKind::Press {
+                        self.play_macro(stop);
+                    }
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        if self.records_editing_input() && (self.prompt.is_some() || is_macro_editing_key(key)) {
+            if let Some(steps) = &mut self.recording {
+                steps.push(MacroStep::Key(key));
+            }
+        }
+        self.apply_key(key, stop)
+    }
+
+    fn records_editing_input(&self) -> bool {
+        self.recording.is_some()
+            && !self.help
+            && self.prompt.as_ref().is_none_or(|prompt| {
+                matches!(
+                    prompt.action,
+                    Action::Search | Action::ReplaceSearch | Action::Replace | Action::GoTo
+                )
+            })
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    fn toggle_recording(&mut self) {
+        self.message = match self.recording.take() {
+            Some(steps) if steps.is_empty() => "記録した操作がありません",
+            Some(steps) => {
+                self.last_macro = steps;
+                "マクロの記録を終了しました（Alt+L で再生）"
+            }
+            None => {
+                self.recording = Some(Vec::new());
+                "マクロの記録を開始しました（Alt+M で終了）"
+            }
+        }
+        .into();
+    }
+
+    fn play_macro(&mut self, stop: &AtomicBool) {
+        if self.is_recording() {
+            self.message = "マクロの記録を終了してから再生してください".into();
+            return;
+        }
+        if self.last_macro.is_empty() {
+            self.message = "先にマクロを記録してください".into();
+            return;
+        }
+        let steps = std::mem::take(&mut self.last_macro);
+        for step in &steps {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            match step {
+                MacroStep::Key(key) => {
+                    self.apply_key(*key, stop);
+                }
+                MacroStep::Paste(text) => self.apply_paste(text),
+            }
+        }
+        self.last_macro = steps;
+    }
+
+    fn apply_key(&mut self, key: KeyEvent, stop: &AtomicBool) -> bool {
         if self.help {
             match key.code {
                 KeyCode::Esc | KeyCode::F(1) => self.help = false,
@@ -203,19 +309,29 @@ impl Editor {
         }
 
         self.message.clear();
+        if let Some(search) = search_action(key) {
+            match search {
+                SearchKey::Prompt(action) => self.start_prompt(action),
+                SearchKey::Find { up } => {
+                    self.find(up, stop);
+                }
+            }
+            return false;
+        }
         use KeyCode::*;
         use KeyModifiers as Mods;
+        let ctrl_shift = Mods::CONTROL | Mods::SHIFT;
         match (key.code, key.modifiers) {
             (F(1), _) => {
                 self.help = true;
                 self.help_top = 0;
             }
-            (Char('n'), Mods::CONTROL) => {
+            (Char('n'), Mods::CONTROL) | (F(2), Mods::NONE) => {
                 self.documents.push(Document::default());
                 self.current = self.documents.len() - 1;
             }
             (Char('o'), Mods::CONTROL) => self.start_prompt(Action::Open),
-            (Char('s'), Mods::CONTROL) => {
+            (Char('s'), Mods::CONTROL) | (F(10), Mods::NONE) => {
                 if let Some(path) = self.buffer_mut().file_path.clone() {
                     if let Err(err) = self.save(&path) {
                         self.message = format!("保存: {err}");
@@ -224,8 +340,9 @@ impl Editor {
                     self.start_prompt(Action::SaveAs);
                 }
             }
-            (F(8), _) => self.start_prompt(Action::SaveAs),
-            (Char('w'), Mods::CONTROL) => {
+            (Char('s' | 'S'), mods) if mods == ctrl_shift => self.start_prompt(Action::SaveAs),
+            (F(8), Mods::NONE) => self.start_prompt(Action::SaveAs),
+            (Char('w'), Mods::CONTROL) | (F(4), Mods::CONTROL) => {
                 if self.buffer_mut().dirty {
                     self.start_prompt(Action::Close);
                 } else {
@@ -239,16 +356,23 @@ impl Editor {
                     return true;
                 }
             }
-            (F(5), _) => {
+            (F(5), Mods::NONE) => {
                 self.current = (self.current + self.documents.len() - 1) % self.documents.len()
             }
-            (F(6), _) => self.current = (self.current + 1) % self.documents.len(),
-            (Char('f'), Mods::CONTROL) => self.start_prompt(Action::Search),
-            (Char('g'), Mods::CONTROL) => self.start_prompt(Action::GoTo),
-            (F(3), mods) => {
-                self.find(mods.contains(Mods::SHIFT), stop);
+            (Tab | BackTab, mods) if mods == ctrl_shift => {
+                self.current = (self.current + self.documents.len() - 1) % self.documents.len()
             }
-            (F(4), _) => self.start_prompt(Action::ReplaceSearch),
+            (F(6), Mods::NONE) | (Tab, Mods::CONTROL) => {
+                self.current = (self.current + 1) % self.documents.len()
+            }
+            (Char('i'), Mods::ALT) => {
+                self.auto_indent = !self.auto_indent;
+                self.message = if self.auto_indent {
+                    "自動インデント: オン".into()
+                } else {
+                    "自動インデント: オフ".into()
+                };
+            }
             (Char('a'), Mods::CONTROL) => self.buffer_mut().select_all(),
             (Char('c' | 'x'), Mods::CONTROL) => {
                 if let Some(text) = self.buffer_mut().selected_text() {
@@ -270,7 +394,13 @@ impl Editor {
             (Char('y'), Mods::CONTROL) => {
                 self.buffer_mut().redo();
             }
-            (Enter, Mods::NONE) => self.buffer_mut().insert_newline(),
+            (Enter, Mods::NONE | Mods::SHIFT) => {
+                if self.auto_indent {
+                    self.buffer_mut().insert_newline_with_indent();
+                } else {
+                    self.buffer_mut().insert_newline();
+                }
+            }
             (Tab, Mods::NONE) => self.buffer_mut().insert_text("\t"),
             (Backspace, Mods::NONE) => self.buffer_mut().backspace(),
             (Delete, Mods::NONE) => self.buffer_mut().delete_char_at_cursor(),
@@ -433,6 +563,45 @@ impl Editor {
     }
 }
 
+fn is_macro_editing_key(key: KeyEvent) -> bool {
+    if search_action(key).is_some() {
+        return true;
+    }
+    use KeyCode::*;
+    use KeyModifiers as Mods;
+    match (key.code, key.modifiers) {
+        (Char('a' | 'c' | 'v' | 'x' | 'y' | 'z'), Mods::CONTROL)
+        | (Enter, Mods::NONE | Mods::SHIFT)
+        | (Tab | Backspace | Delete, Mods::NONE)
+        | (Left | Right | Up | Down | Home | End | PageUp | PageDown | Esc, _) => true,
+        (Char(c), mods) => (mods - Mods::SHIFT).is_empty() && !c.is_control(),
+        _ => false,
+    }
+}
+
+enum SearchKey {
+    Prompt(Action),
+    Find { up: bool },
+}
+
+fn search_action(key: KeyEvent) -> Option<SearchKey> {
+    use KeyCode::*;
+    use KeyModifiers as Mods;
+    use SearchKey::*;
+    let alt_shift = Mods::ALT | Mods::SHIFT;
+    Some(match (key.code, key.modifiers) {
+        (Char('f'), Mods::CONTROL | Mods::ALT) => Prompt(Action::Search),
+        (Char('j'), Mods::CONTROL | Mods::ALT) | (Char('g'), Mods::CONTROL) => Prompt(Action::GoTo),
+        (Char('r'), Mods::CONTROL | Mods::ALT) | (F(4), Mods::NONE) => {
+            Prompt(Action::ReplaceSearch)
+        }
+        (F(3), Mods::NONE) | (Char('n'), Mods::ALT) => Find { up: false },
+        (F(3), Mods::SHIFT) => Find { up: true },
+        (Char('n' | 'N'), mods) if mods == alt_shift => Find { up: true },
+        _ => return None,
+    })
+}
+
 fn normalized_path(path: &Path) -> io::Result<PathBuf> {
     match path.canonicalize() {
         Ok(path) => Ok(path),
@@ -477,6 +646,96 @@ fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_inherits_indent_by_default_and_alt_i_toggles_it() {
+        let stop = AtomicBool::new(false);
+        let mut editor = Editor::new(Vec::new());
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let toggle = KeyEvent::new(KeyCode::Char('i'), KeyModifiers::ALT);
+
+        editor.paste(" \t本文");
+        editor.key(enter, &stop);
+        assert_eq!(editor.buffer_mut().line(1), " \t");
+
+        editor.key(toggle, &stop);
+        assert!(!editor.auto_indent);
+        editor.key(enter, &stop);
+        assert_eq!(editor.buffer_mut().line(2), "");
+
+        editor.key(toggle, &stop);
+        editor.paste("\t本文");
+        editor.key(enter, &stop);
+        assert_eq!(editor.buffer_mut().line(3), "\t");
+    }
+
+    #[test]
+    fn search_replace_and_go_to_work_through_their_keys() {
+        let stop = AtomicBool::new(false);
+        let mut editor = Editor::new(Vec::new());
+        editor.paste("先頭\n検索語\n末尾の検索語");
+        let press = |editor: &mut Editor, code, mods| {
+            editor.key(KeyEvent::new(code, mods), &stop);
+        };
+        use KeyCode::*;
+        use KeyModifiers as Mods;
+
+        press(&mut editor, Char('f'), Mods::CONTROL);
+        editor.paste("検索語");
+        press(&mut editor, Enter, Mods::NONE);
+        assert_eq!(
+            editor.buffer_mut().selection_range(),
+            Some(((1, 0), (1, 3)))
+        );
+        press(&mut editor, F(3), Mods::NONE);
+        assert_eq!(
+            editor.buffer_mut().selection_range(),
+            Some(((2, 3), (2, 6)))
+        );
+        press(&mut editor, F(3), Mods::SHIFT);
+        assert_eq!(
+            editor.buffer_mut().selection_range(),
+            Some(((1, 0), (1, 3)))
+        );
+
+        press(&mut editor, Char('r'), Mods::CONTROL);
+        editor.paste("検索語");
+        press(&mut editor, Enter, Mods::NONE);
+        editor.paste("置換後");
+        press(&mut editor, Enter, Mods::NONE);
+        assert_eq!(editor.buffer_mut().line(2), "末尾の置換後");
+
+        press(&mut editor, Char('j'), Mods::ALT);
+        editor.paste("2");
+        press(&mut editor, Enter, Mods::NONE);
+        assert_eq!(editor.buffer_mut().cursor_pos(), (1, 0));
+        assert_eq!(editor.buffer_mut().selection_range(), None);
+    }
+
+    #[test]
+    fn macro_keys_record_and_replay_editing_without_document_commands() {
+        let stop = AtomicBool::new(false);
+        let mut editor = Editor::new(Vec::new());
+        let ctrl_shift = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+        let record = KeyEvent::new(KeyCode::Char('M'), ctrl_shift);
+        let play = KeyEvent::new(KeyCode::Char('L'), ctrl_shift);
+        let alt_m = KeyEvent::new(KeyCode::Char('m'), KeyModifiers::ALT);
+        let alt_l = KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT);
+
+        editor.key(record, &stop);
+        assert!(editor.is_recording());
+        editor.paste("あ");
+        editor.key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE), &stop);
+        editor.key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE), &stop);
+        editor.key(alt_m, &stop);
+        assert!(!editor.is_recording());
+        assert_eq!(editor.documents.len(), 2);
+
+        editor.key(play, &stop);
+        editor.key(alt_l, &stop);
+        assert_eq!(editor.documents.len(), 2);
+        assert_eq!(editor.buffer_mut().line(0), "bあbあb");
+    }
 
     #[test]
     fn quitting_checks_inactive_documents_and_cancels_without_losing_edits() {

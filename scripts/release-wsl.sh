@@ -41,7 +41,7 @@ is_terminal_editor() {
         IFS= read -r -d '' arg || return 1 # argv[0]
         while IFS= read -r -d '' arg; do
             case "$arg" in
-                --tm) return 0 ;;
+                --tm|--terminal) return 0 ;;
                 --) return 1 ;;
             esac
         done

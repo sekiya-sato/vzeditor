@@ -12,17 +12,44 @@ pub(super) const HELP: &[&str] = &[
     "VZ Editor / Linux 端末モード",
     "Esc / F1  編集へ戻る    ↑/↓ ヘルプをスクロール",
     "",
-    "Ctrl+N 新規  Ctrl+O 開く   Ctrl+S 保存  F8 別名保存",
-    "F5 前の文書  F6 次の文書  Ctrl+W 閉じる  Ctrl+Q 終了",
+    "文書",
+    "F2 / Ctrl+N 新規  Ctrl+O 開く",
+    "Ctrl+S / F10 保存  Ctrl+Shift+S / F8 別名保存",
+    "Ctrl+Tab / F6 次の文書  Ctrl+Shift+Tab / F5 前の文書",
+    "Ctrl+F4 / Ctrl+W 閉じる  Ctrl+Q 終了",
+    "未保存の変更を破棄する確認では Y で実行、N / Enter / Esc で中止",
+    "",
+    "移動・選択",
     "矢印 / Home / End / PageUp / PageDown  移動",
     "Ctrl+←/→ 単語移動  Ctrl+Home/End 文書の先頭/末尾",
     "Shift+移動 選択  Ctrl+A 全選択  Esc 選択解除",
+    "",
+    "編集",
+    "文字キー 入力（選択中は選択範囲を置き換え）",
+    "Enter 改行  Tab タブ挿入",
+    "Backspace 左の文字を削除  Delete 右の文字を削除",
+    "範囲選択中は Backspace / Delete で選択範囲を削除",
+    "Alt+I 自動インデント切替（起動時はオン）",
+    "オンのとき Enter で行頭のタブ・半角スペースを引き継ぐ",
     "Ctrl+X/C/V 端末モード内で切り取り/コピー/貼り付け",
     "端末側の貼り付け操作で端末のクリップボードから入力",
     "Ctrl+Z 元に戻す  Ctrl+Y やり直す",
-    "Ctrl+F 検索  F3 次を検索  Shift+F3 前を検索",
-    "F4 次の一致を置換  Ctrl+G 行へ移動",
-    "入力欄は Enter で確定、Esc でキャンセル",
+    "",
+    "検索・置換・行ジャンプ",
+    "Ctrl+F / Alt+F 検索",
+    "F3 / Alt+N 次を検索  Shift+F3 / Alt+Shift+N 前を検索",
+    "Ctrl+R / Alt+R / F4 置換（次の一致を1件置換）",
+    "置換後の文字列を空にすると一致した文字列を削除",
+    "Ctrl+J / Alt+J / Ctrl+G 行ジャンプ（先頭行は 1）",
+    "入力欄は Backspace で文字を消す、Enter で確定、Esc で中止",
+    "",
+    "キーマクロ",
+    "Ctrl+Shift+M / Alt+M 記録開始・終了（記録中は REC）",
+    "Ctrl+Shift+L / Alt+L 再生",
+    "編集・移動・選択・検索・置換・行ジャンプを記録",
+    "端末からの貼り付けは入力文字列を記録",
+    "Ctrl+V は再生時の端末モード内クリップボードを使用",
+    "最後に記録したマクロを起動中に繰り返し再生できる",
 ];
 
 pub(super) fn draw(editor: &mut Editor) -> io::Result<usize> {
@@ -53,6 +80,7 @@ pub(super) fn draw(editor: &mut Editor) -> io::Result<usize> {
 
     let body = height - 2;
     let document_count = editor.documents.len();
+    let recording = if editor.is_recording() { "REC " } else { "" };
     let doc = &mut editor.documents[editor.current];
     let (line, col) = doc.buffer.cursor_pos();
     let rows = usize::from(body);
@@ -80,7 +108,7 @@ pub(super) fn draw(editor: &mut Editor) -> io::Result<usize> {
     };
     let dirty = if buf.dirty { "*" } else { "" };
     let status = format!(
-        " {}:{} [{}/{}] {} {} {dirty}{}{indexing}",
+        " {recording}{}:{} [{}/{}] {} {} {dirty}{}{indexing}",
         line + 1,
         col + 1,
         editor.current + 1,
