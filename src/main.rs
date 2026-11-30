@@ -3,6 +3,8 @@
 
 mod icon;
 mod release;
+#[cfg(target_os = "linux")]
+mod terminal_mode;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -12,6 +14,14 @@ use vz_ui::{StartupRestore, VzEditorApp};
 
 fn main() -> eframe::Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    if let Some(paths) = terminal_mode::paths(&args) {
+        if let Err(err) = terminal_mode::run(paths) {
+            eprintln!("端末モード: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let release_state = match release::run(&args) {
         Ok(release::Startup::Normal) => None,
         Ok(release::Startup::Handled) => return Ok(()),

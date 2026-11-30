@@ -35,11 +35,27 @@ install -m 0755 -- "$source" "$pending"
 cmp -- "$source" "$pending"
 
 installed=$(readlink -f -- "$dest")
+is_terminal_editor() {
+    local proc=$1 arg
+    {
+        IFS= read -r -d '' arg || return 1 # argv[0]
+        while IFS= read -r -d '' arg; do
+            case "$arg" in
+                --tm) return 0 ;;
+                --) return 1 ;;
+            esac
+        done
+    } 2>/dev/null <"$proc/cmdline"
+    return 1
+}
+
 installed_pids() {
     local proc path
     for proc in /proc/[0-9]*; do
         path=$(readlink "$proc/exe" 2>/dev/null || true)
         if [[ $path == "$installed" || $path == "$installed (deleted)" ]]; then
+            # 端末モードは起動元の TTY 上で編集を続ける。
+            is_terminal_editor "$proc" && continue
             printf '%s\n' "${proc##*/}"
         fi
     done
