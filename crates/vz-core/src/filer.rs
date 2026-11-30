@@ -24,7 +24,10 @@ impl ActivePane {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SortMode {
     NameAsc,
+    NameDesc,
+    ModifiedAsc,
     ModifiedDesc,
+    SizeAsc,
     SizeDesc,
     ExtAsc,
 }
@@ -32,19 +35,36 @@ pub enum SortMode {
 impl SortMode {
     pub fn next(self) -> Self {
         match self {
-            SortMode::NameAsc => SortMode::ModifiedDesc,
-            SortMode::ModifiedDesc => SortMode::SizeDesc,
-            SortMode::SizeDesc => SortMode::ExtAsc,
+            SortMode::NameAsc | SortMode::NameDesc => SortMode::ModifiedDesc,
+            SortMode::ModifiedAsc | SortMode::ModifiedDesc => SortMode::SizeDesc,
+            SortMode::SizeAsc | SortMode::SizeDesc => SortMode::ExtAsc,
             SortMode::ExtAsc => SortMode::NameAsc,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            SortMode::NameAsc => "名前順",
-            SortMode::ModifiedDesc => "更新順",
-            SortMode::SizeDesc => "サイズ順",
+            SortMode::NameAsc | SortMode::NameDesc => "名前順",
+            SortMode::ModifiedAsc | SortMode::ModifiedDesc => "更新順",
+            SortMode::SizeAsc | SortMode::SizeDesc => "サイズ順",
             SortMode::ExtAsc => "拡張子順",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum SortColumn {
+    Name,
+    Size,
+    Modified,
+}
+
+impl SortColumn {
+    fn modes(self) -> (SortMode, SortMode) {
+        match self {
+            Self::Name => (SortMode::NameAsc, SortMode::NameDesc),
+            Self::Size => (SortMode::SizeAsc, SortMode::SizeDesc),
+            Self::Modified => (SortMode::ModifiedAsc, SortMode::ModifiedDesc),
         }
     }
 }
@@ -68,6 +88,7 @@ pub struct FilerPane {
     pub need_scroll_to_cursor: bool,
     pub marked: HashSet<PathBuf>,
     pub sort_mode: SortMode,
+    header_sort_active: bool,
 }
 
 impl FilerPane {
@@ -81,6 +102,7 @@ impl FilerPane {
             need_scroll_to_cursor: false,
             marked: HashSet::new(),
             sort_mode: SortMode::NameAsc,
+            header_sort_active: false,
         };
         let _ = pane.refresh();
         pane
@@ -241,9 +263,43 @@ impl FilerPane {
     }
 
     pub fn cycle_sort(&mut self) -> SortMode {
+        self.header_sort_active = false;
         self.sort_mode = self.sort_mode.next();
         let _ = self.refresh();
         self.sort_mode
+    }
+
+    pub fn column_sort_descending(&self, column: SortColumn) -> Option<bool> {
+        let (ascending, descending) = column.modes();
+        if !self.header_sort_active {
+            None
+        } else if self.sort_mode == ascending {
+            Some(false)
+        } else if self.sort_mode == descending {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    pub fn sort_by_column(&mut self, column: SortColumn) {
+        let (ascending, descending) = column.modes();
+        self.sort_mode = if self.column_sort_descending(column) == Some(false) {
+            descending
+        } else {
+            ascending
+        };
+        self.header_sort_active = true;
+
+        let selected = self.selected_entry().map(|entry| entry.path.clone());
+        let first_child = usize::from(self.entries.first().is_some_and(|entry| entry.is_parent));
+        sort_entries(&mut self.entries[first_child..], self.sort_mode);
+        if let Some(path) = selected {
+            if let Some(cursor) = self.entries.iter().position(|entry| entry.path == path) {
+                self.cursor = cursor;
+                self.need_scroll_to_cursor = true;
+            }
+        }
     }
 
     /// Returns all marked entries, or if none are marked, the entry under the cursor (excluding `..`).
@@ -309,29 +365,29 @@ impl FilerState {
 fn sort_entries(entries: &mut [FileEntry], mode: SortMode) {
     // 比較ごとに小文字化しないよう、キーを 1 回だけ作って並べる（安定ソート）。
     // フォルダを常にファイルより前に置く（classic VZ / FDclone style）。
-    entries.sort_by_cached_key(|e| {
-        let (modified, size, ext) = match mode {
-            SortMode::NameAsc => (None, 0, String::new()),
-            SortMode::ModifiedDesc => (e.modified, 0, String::new()),
-            SortMode::SizeDesc => (None, e.size, String::new()),
-            SortMode::ExtAsc => (
-                None,
-                0,
-                Path::new(&e.name)
-                    .extension()
-                    .and_then(|x| x.to_str())
-                    .unwrap_or("")
-                    .to_lowercase(),
-            ),
-        };
-        (
-            Reverse(e.is_dir),
-            Reverse(modified),
-            Reverse(size),
-            ext,
-            e.name.to_lowercase(),
-        )
-    });
+    match mode {
+        SortMode::NameAsc => {
+            entries.sort_by_cached_key(|e| (Reverse(e.is_dir), e.name.to_lowercase()))
+        }
+        SortMode::NameDesc => {
+            entries.sort_by_cached_key(|e| (Reverse(e.is_dir), Reverse(e.name.to_lowercase())))
+        }
+        SortMode::ModifiedAsc => sort_entries_by(entries, |e| (e.modified.is_none(), e.modified)),
+        SortMode::ModifiedDesc => sort_entries_by(entries, |e| Reverse(e.modified)),
+        SortMode::SizeAsc => sort_entries_by(entries, |e| e.size),
+        SortMode::SizeDesc => sort_entries_by(entries, |e| Reverse(e.size)),
+        SortMode::ExtAsc => sort_entries_by(entries, |e| {
+            Path::new(&e.name)
+                .extension()
+                .and_then(|x| x.to_str())
+                .unwrap_or("")
+                .to_lowercase()
+        }),
+    }
+}
+
+fn sort_entries_by<K: Ord>(entries: &mut [FileEntry], key: impl Fn(&FileEntry) -> K) {
+    entries.sort_by_cached_key(|e| (Reverse(e.is_dir), key(e), e.name.to_lowercase()));
 }
 
 fn format_system_time(st: SystemTime) -> String {
@@ -520,8 +576,20 @@ mod tests {
             ["Adir", "zdir", "A.md", "a.TXT", "b.txt", "c.md"]
         );
         assert_eq!(
+            names(SortMode::NameDesc),
+            ["zdir", "Adir", "c.md", "b.txt", "a.TXT", "A.md"]
+        );
+        assert_eq!(
+            names(SortMode::ModifiedAsc),
+            ["zdir", "Adir", "A.md", "b.txt", "c.md", "a.TXT"]
+        );
+        assert_eq!(
             names(SortMode::ModifiedDesc),
             ["Adir", "zdir", "b.txt", "c.md", "A.md", "a.TXT"]
+        );
+        assert_eq!(
+            names(SortMode::SizeAsc),
+            ["Adir", "zdir", "a.TXT", "b.txt", "A.md", "c.md"]
         );
         assert_eq!(
             names(SortMode::SizeDesc),
@@ -569,6 +637,21 @@ mod tests {
         pane.toggle_mark_and_advance();
         assert_eq!(pane.marked.len(), 1);
         assert_eq!(pane.target_entries().len(), 1);
+
+        pane.sort_by_column(SortColumn::Name);
+        assert_eq!(pane.sort_mode, SortMode::NameAsc);
+        pane.sort_by_column(SortColumn::Name);
+        assert_eq!(pane.sort_mode, SortMode::NameDesc);
+        assert!(pane.entries[0].is_parent);
+        assert_eq!(pane.selected_entry().unwrap().name, "alpha.txt");
+        assert!(pane.marked.contains(&pane.selected_entry().unwrap().path));
+        pane.sort_by_column(SortColumn::Size);
+        assert_eq!(pane.sort_mode, SortMode::SizeAsc);
+        pane.sort_by_column(SortColumn::Name);
+        assert_eq!(pane.sort_mode, SortMode::NameAsc);
+        assert_eq!(pane.cycle_sort(), SortMode::ModifiedDesc);
+        pane.sort_by_column(SortColumn::Modified);
+        assert_eq!(pane.sort_mode, SortMode::ModifiedAsc);
 
         // Copy to right_dir
         let copied = copy_entry(&f1, &right_dir).unwrap();

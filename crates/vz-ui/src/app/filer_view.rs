@@ -1,6 +1,7 @@
 //! ファイラーの描画。
 
 use super::*;
+use vz_core::filer::SortColumn;
 
 impl VzEditorApp {
     pub(super) fn render_filer_canvas(&mut self, ctx: &egui::Context) {
@@ -224,29 +225,66 @@ impl VzEditorApp {
         };
         let name_max_w = (name_right_limit - name_x).max(60.0);
 
-        painter.text(
-            Pos2::new(name_x, col_rect.center().y),
-            Align2::LEFT_CENTER,
-            "名前",
-            FontId::monospace(col_font_size),
-            TEXT_DIM_CYAN,
-        );
-        if show_size {
-            painter.text(
-                Pos2::new(size_x, col_rect.center().y),
-                Align2::RIGHT_CENTER,
+        let overlay_open = self.show_help || self.show_about;
+        let size_left = name_right_limit;
+        let date_left = size_x + 4.0;
+        let columns = [
+            (
+                SortColumn::Name,
+                "名前",
+                col_rect.min.x,
+                if show_size { size_left } else { col_rect.max.x },
+                name_x,
+                Align2::LEFT_CENTER,
+            ),
+            (
+                SortColumn::Size,
                 "サイズ",
-                FontId::monospace(col_font_size),
-                TEXT_DIM_CYAN,
-            );
-        }
-        if show_date {
-            painter.text(
-                Pos2::new(date_x, col_rect.center().y),
+                size_left,
+                if show_date { date_left } else { col_rect.max.x },
+                size_x,
                 Align2::RIGHT_CENTER,
+            ),
+            (
+                SortColumn::Modified,
                 "更新日時",
+                date_left,
+                col_rect.max.x,
+                date_x,
+                Align2::RIGHT_CENTER,
+            ),
+        ];
+        let visible_columns = 1 + usize::from(show_size) + usize::from(show_date);
+        for (index, &(column, label, left, right, text_x, align)) in
+            columns[..visible_columns].iter().enumerate()
+        {
+            let hit_rect = Rect::from_min_max(
+                Pos2::new(left, col_rect.min.y),
+                Pos2::new(right, col_rect.max.y),
+            );
+            let response = ui.interact(
+                hit_rect,
+                pane_id.with(("sort_column", index)),
+                Sense::click(),
+            );
+            if !overlay_open && self.filer_modal.is_none() && response.clicked() {
+                pane.sort_by_column(column);
+            }
+            let label = match pane.column_sort_descending(column) {
+                Some(false) => std::borrow::Cow::Owned(format!("↑ {label}")),
+                Some(true) => std::borrow::Cow::Owned(format!("↓ {label}")),
+                None => std::borrow::Cow::Borrowed(label),
+            };
+            painter.text(
+                Pos2::new(text_x, col_rect.center().y),
+                align,
+                label,
                 FontId::monospace(col_font_size),
-                TEXT_DIM_CYAN,
+                if response.hovered() && !overlay_open {
+                    TEXT_CYAN
+                } else {
+                    TEXT_DIM_CYAN
+                },
             );
         }
 
@@ -258,10 +296,6 @@ impl VzEditorApp {
         }
 
         // Scroll handling
-        let pane = match side {
-            ActivePane::Left => &mut self.filer.left,
-            ActivePane::Right => &mut self.filer.right,
-        };
         if resp.hovered() {
             let delta = ctx.input(|i| i.smooth_scroll_delta);
             if delta.y.abs() > 0.0 {
@@ -286,7 +320,6 @@ impl VzEditorApp {
         // Mouse click / double-click on rows
         let mut double_clicked = false;
         // ヘルプ・About 表示中のクリックはそれを閉じるだけにする
-        let overlay_open = self.show_help || self.show_about;
         if !overlay_open && (resp.clicked() || resp.double_clicked()) {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let clicked_row = ((pos.y - list_rect.min.y + pane.scroll_y) / row_h)

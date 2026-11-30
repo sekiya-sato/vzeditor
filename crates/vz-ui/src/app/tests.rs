@@ -1404,6 +1404,57 @@ fn test_filer_shift_enter_does_not_open_in_editor() {
 }
 
 #[test]
+fn test_filer_column_headers_sort_clicked_pane() {
+    use vz_core::filer::SortMode;
+
+    let mut app = make_test_app();
+    let ctx = egui::Context::default();
+    let frame = |app: &mut VzEditorApp, events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 680.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.render_filer_canvas(ctx),
+        )
+    };
+    let output = frame(&mut app, vec![]);
+    let click = |app: &mut VzEditorApp, pos| {
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(app, vec![Event::PointerMoved(pos), button(true)]);
+        frame(app, vec![button(false)]);
+    };
+
+    for (label, ascending, descending) in [
+        ("名前", SortMode::NameAsc, SortMode::NameDesc),
+        ("サイズ", SortMode::SizeAsc, SortMode::SizeDesc),
+        ("更新日時", SortMode::ModifiedAsc, SortMode::ModifiedDesc),
+    ] {
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label && text.pos.x > 600.0 => {
+                    Some(text.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .unwrap();
+        click(&mut app, pos);
+        assert_eq!(app.filer.right.sort_mode, ascending);
+        click(&mut app, pos);
+        assert_eq!(app.filer.right.sort_mode, descending);
+        assert_eq!(app.filer.left.sort_mode, SortMode::NameAsc);
+    }
+}
+
+#[test]
 fn test_filer_launch_history_records_successful_files_only() {
     let dir = std::env::temp_dir().join(format!("vz_launch_history_{}", std::process::id()));
     let subdir = dir.join("sub");
