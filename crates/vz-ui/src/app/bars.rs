@@ -422,7 +422,7 @@ impl VzEditorApp {
                         // シェルが終了したターミナルは poll_terminal が閉じるので、ここに来るのは動作中だけ
                         let resp = strip_tab(
                             ui,
-                            "ターミナル".to_string(),
+                            "TERM".to_string(),
                             self.mode == AppMode::Terminal,
                             Sense::click(),
                         );
