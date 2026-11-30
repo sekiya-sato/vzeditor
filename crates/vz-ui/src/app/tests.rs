@@ -3334,3 +3334,206 @@ fn test_terminal_macro_keys_leave_ctrl_l_to_shell_and_record_input() {
         Some(FilerModal::SaveMacro { .. })
     ));
 }
+
+/// ターミナル表示中の 1 フレーム（キー処理とバッファ帯・ターミナルの描画）。
+fn run_terminal_frame(
+    ctx: &egui::Context,
+    app: &mut VzEditorApp,
+    m: egui::Modifiers,
+    events: Vec<Event>,
+) {
+    let input = egui::RawInput {
+        events,
+        modifiers: m,
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| {
+        app.handle_events(ctx);
+        app.render_buffer_strip(ctx, None);
+        app.render_terminal_canvas(ctx);
+    });
+}
+
+fn term_key_event(key: Key, m: egui::Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: m,
+    }
+}
+
+#[test]
+fn test_terminal_tab_and_space_do_not_switch_to_editor() {
+    for mut app in [make_test_app(), make_sakura_app("abc\n")] {
+        app.buffers.push(BufferSlot::new(TextBuffer::new()));
+        app.active_buf = 1;
+        app.return_mode = AppMode::Editor;
+        app.mode = AppMode::Terminal;
+        let ctx = egui::Context::default();
+        let none = egui::Modifiers::NONE;
+        run_terminal_frame(&ctx, &mut app, none, Vec::new());
+        // Tab でバッファ帯のタブへフォーカスが移り、Space / Enter で押されていた
+        for _ in 0..3 {
+            run_terminal_frame(&ctx, &mut app, none, vec![term_key_event(Key::Tab, none)]);
+            run_terminal_frame(
+                &ctx,
+                &mut app,
+                none,
+                vec![term_key_event(Key::Space, none), Event::Text(" ".into())],
+            );
+            run_terminal_frame(&ctx, &mut app, none, vec![term_key_event(Key::Enter, none)]);
+        }
+        assert_eq!(app.mode, AppMode::Terminal);
+        assert_eq!(app.active_buf, 1);
+        assert_eq!(ctx.memory(|m| m.focused()), None);
+    }
+}
+
+#[test]
+fn test_terminal_ctrl_tab_returns_to_previous_screen() {
+    let ctrl = egui::Modifiers::CTRL;
+    for back in [AppMode::Editor, AppMode::Filer] {
+        for mut app in [make_test_app(), make_sakura_app("abc\n")] {
+            app.buffers.push(BufferSlot::new(TextBuffer::new()));
+            app.return_mode = back;
+            app.mode = AppMode::Terminal;
+            let ctx = egui::Context::default();
+            run_terminal_frame(&ctx, &mut app, ctrl, vec![term_key_event(Key::Tab, ctrl)]);
+            assert_eq!(app.mode, back);
+            // 同じフレームでエディターのバッファ切替（Ctrl+Tab）は起きない
+            assert_eq!(app.active_buf, 0);
+        }
+    }
+    // Ctrl+Shift+Tab はシェルへ送る（戻らない）
+    let mut app = make_test_app();
+    app.mode = AppMode::Terminal;
+    let ctx = egui::Context::default();
+    let cs = egui::Modifiers::CTRL | egui::Modifiers::SHIFT;
+    run_terminal_frame(&ctx, &mut app, cs, vec![term_key_event(Key::Tab, cs)]);
+    assert_eq!(app.mode, AppMode::Terminal);
+}
+
+#[test]
+fn test_terminal_leaves_editor_only_alt_keys_to_shell() {
+    let alt = egui::Modifiers::ALT;
+    let mut app = make_test_app();
+    app.mode = AppMode::Terminal;
+    let wrap = app.word_wrap;
+    let ctx = egui::Context::default();
+    let mut left = Vec::new();
+    let _ = ctx.run(
+        egui::RawInput {
+            events: vec![
+                term_key_event(Key::W, alt),
+                term_key_event(Key::S, alt),
+                term_key_event(Key::O, alt),
+            ],
+            modifiers: alt,
+            ..Default::default()
+        },
+        |ctx| {
+            app.handle_window_style_keys(ctx);
+            left = ctx.input(|i| i.events.clone());
+        },
+    );
+    assert_eq!(left.len(), 3);
+    assert_eq!(app.word_wrap, wrap);
+    // エディターでは今まで通り VZ が取る
+    app.mode = AppMode::Editor;
+    let _ = ctx.run(
+        egui::RawInput {
+            events: vec![term_key_event(Key::W, alt)],
+            modifiers: alt,
+            ..Default::default()
+        },
+        |ctx| {
+            app.handle_window_style_keys(ctx);
+            left = ctx.input(|i| i.events.clone());
+        },
+    );
+    assert!(left.is_empty());
+    assert_ne!(app.word_wrap, wrap);
+}
+
+/// Tab・Space が実際にシェルへ届く: 「echo」Space「vztab」Tab Enter で、補完したファイル名が出力される。
+#[test]
+fn test_terminal_sends_tab_and_space_to_shell() {
+    let shell = if cfg!(windows) {
+        vz_terminal::ShellCommand {
+            program: "cmd.exe".into(),
+            args: vec!["/k".into()],
+        }
+    } else {
+        vz_terminal::ShellCommand {
+            program: "bash".into(),
+            args: vec!["--norc".into(), "--noprofile".into(), "-i".into()],
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("vz_term_tab_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("vztabfile.txt"), "x").unwrap();
+
+    let mut app = make_test_app();
+    app.terminal = Some(vz_terminal::Terminal::spawn(&shell, &dir, 24, 80, || {}).expect("spawn"));
+    app.mode = AppMode::Terminal;
+    let wait_for = |app: &mut VzEditorApp, pred: &dyn Fn(&str) -> bool| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            app.poll_terminal();
+            if app
+                .terminal
+                .as_ref()
+                .is_some_and(|t| pred(&t.visible_text()))
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        false
+    };
+    // プロンプトが出るまで待つ
+    assert!(wait_for(&mut app, &|s| !s.trim().is_empty()));
+
+    let ctx = egui::Context::default();
+    let none = egui::Modifiers::NONE;
+    let frames = vec![
+        vec![Event::Text("echo".into())],
+        vec![term_key_event(Key::Space, none), Event::Text(" ".into())],
+        vec![Event::Text("vztab".into())],
+        vec![term_key_event(Key::Tab, none)],
+    ];
+    for events in frames {
+        let _ = ctx.run(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ctx| app.handle_events(ctx),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    // 補完の結果が出てから Enter
+    assert!(wait_for(&mut app, &|s| s.contains("vztabfile.txt")));
+    let _ = ctx.run(
+        egui::RawInput {
+            events: vec![term_key_event(Key::Enter, none)],
+            ..Default::default()
+        },
+        |ctx| app.handle_events(ctx),
+    );
+    let ok = wait_for(&mut app, &|s| {
+        s.lines().any(|l| l.trim() == "vztabfile.txt")
+    });
+    let screen = app
+        .terminal
+        .as_ref()
+        .map(|t| t.visible_text())
+        .unwrap_or_default();
+    assert_eq!(app.mode, AppMode::Terminal);
+    app.terminal = None;
+    let _ = fs::remove_dir_all(&dir);
+    assert!(ok, "画面: {screen}");
+}

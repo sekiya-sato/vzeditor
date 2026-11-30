@@ -387,7 +387,11 @@ impl VzEditorApp {
                     } else {
                         "ターミナル"
                     },
-                    shortcut: "Alt+K",
+                    shortcut: if self.mode == AppMode::Terminal {
+                        "Alt+K / Ctrl+Tab"
+                    } else {
+                        "Alt+K"
+                    },
                     action: MenuAction::ToggleTerminal,
                     enabled: true,
                 },

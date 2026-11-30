@@ -245,6 +245,7 @@ impl VzEditorApp {
     pub(super) fn handle_window_style_keys(&mut self, ctx: &egui::Context) {
         let mut commands: Vec<MenuAction> = Vec::new();
         let in_editor = self.mode == AppMode::Editor && self.ime_preedit.is_empty();
+        let in_terminal = self.mode == AppMode::Terminal;
         ctx.input_mut(|i| {
             i.events.retain(|ev| {
                 if let Event::Key {
@@ -256,6 +257,17 @@ impl VzEditorApp {
                 } = ev
                 {
                     if let Some(action) = window_style_key_action(*key, *physical_key, *modifiers) {
+                        // 折り返し・分割はエディターの操作なので、ターミナルではシェルへ渡す
+                        if in_terminal
+                            && matches!(
+                                action,
+                                MenuAction::ToggleWordWrap
+                                    | MenuAction::ToggleSplit
+                                    | MenuAction::SwitchSplitPane
+                            )
+                        {
+                            return true;
+                        }
                         if !in_editor
                             && matches!(
                                 action,

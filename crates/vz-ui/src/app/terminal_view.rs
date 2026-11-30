@@ -57,7 +57,7 @@ impl VzEditorApp {
         self.mode = AppMode::Terminal;
         if let Some(term) = &self.terminal {
             self.status_message = format!(
-                "ターミナル: {}  （Alt+K で戻る / ドラッグで選択コピー / ホイールで履歴）",
+                "ターミナル: {}  （Ctrl+Tab / Alt+K で戻る / ドラッグで選択コピー / ホイールで履歴）",
                 term.program()
             );
         }
@@ -114,6 +114,13 @@ impl VzEditorApp {
     }
 
     pub(super) fn handle_terminal_events(&mut self, ctx: &egui::Context) {
+        // egui は Tab・矢印でボタンへフォーカスを移し、Space / Enter で押したことにする。
+        // ターミナルではキーをシェルへ送るので、バッファ帯のタブなどにフォーカスを残さない。
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
         let mut events = ctx.input(|i| i.events.clone());
         let modifiers_now = ctx.input(|i| i.modifiers);
         // キーマクロのキーを取り除き、記録中なら操作を記録する
@@ -124,11 +131,24 @@ impl VzEditorApp {
     }
 
     /// ターミナルの入力を処理する（キーマクロの再生も同じ処理を通る）。
+    /// Ctrl+Tab で元の画面へ戻り、それより後のキーはシェルへ送らない。
     pub(super) fn process_terminal_events(
         &mut self,
-        events: Vec<Event>,
+        mut events: Vec<Event>,
         modifiers_now: egui::Modifiers,
     ) {
+        let back = events.iter().position(is_terminal_back_key);
+        if let Some(i) = back {
+            events.truncate(i);
+        }
+        self.send_terminal_events(events, modifiers_now);
+        if back.is_some() {
+            self.leave_tool_mode();
+        }
+    }
+
+    /// キー入力・貼り付けなどをシェルへ送る。
+    fn send_terminal_events(&mut self, events: Vec<Event>, modifiers_now: egui::Modifiers) {
         let Some(term) = self.terminal.as_mut() else {
             return;
         };
@@ -478,6 +498,19 @@ impl CellStyle {
             underline: cell.underline(),
         }
     }
+}
+
+/// Ctrl+Tab: ターミナルから元の画面へ戻るキー（両方式共通）。
+fn is_terminal_back_key(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Key {
+            key: Key::Tab,
+            pressed: true,
+            modifiers,
+            ..
+        } if (modifiers.ctrl || modifiers.command) && !modifiers.shift && !modifiers.alt
+    )
 }
 
 /// 文字以外のキー。
