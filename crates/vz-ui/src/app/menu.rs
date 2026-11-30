@@ -1226,10 +1226,25 @@ impl VzEditorApp {
                                                 self.submenu_selected_idx = idx;
                                             }
                                             let is_selected = idx == self.submenu_selected_idx;
+                                            let text = elide_recent_row(
+                                                &recent_row_text(label),
+                                                sub_w - 20.0,
+                                                &|s: &str| {
+                                                    ui.fonts(|f| {
+                                                        f.layout_no_wrap(
+                                                            s.to_string(),
+                                                            FontId::monospace(12.5),
+                                                            TEXT_WHITE,
+                                                        )
+                                                        .size()
+                                                        .x
+                                                    })
+                                                },
+                                            );
                                             Self::paint_menu_row(
                                                 ui,
                                                 rect,
-                                                &recent_row_text(label),
+                                                &text,
                                                 "",
                                                 true,
                                                 is_selected,
@@ -1520,14 +1535,23 @@ fn submenu_placement(
     chrome: f32,
     edge: f32,
 ) -> (f32, f32) {
-    let w = want_w.max(326.0);
+    const MIN_W: f32 = 326.0;
+    let w = want_w.max(MIN_W);
     let right = parent.max.x - 2.0;
-    if right + w + chrome <= screen.max.x - edge {
+    let right_room = screen.max.x - edge - right - chrome;
+    if w <= right_room {
         return (w, right);
     }
-    let left = parent.min.x - w - chrome + 2.0;
-    if left >= screen.min.x + edge {
-        return (w, left);
+    let left_room = parent.min.x + 2.0 - chrome - (screen.min.x + edge);
+    if w <= left_room {
+        return (w, parent.min.x - w - chrome + 2.0);
+    }
+    // 全文が入らなくても最小幅が入れば隣に出す（長いパスは先頭を省略する）
+    if right_room >= MIN_W {
+        return (right_room, right);
+    }
+    if left_room >= MIN_W {
+        return (left_room, parent.min.x - left_room - chrome + 2.0);
     }
     let x = (parent.min.x + edge).max(screen.min.x + edge);
     let max_w = (screen.max.x - edge - x - chrome).max(40.0);
@@ -1537,6 +1561,36 @@ fn submenu_placement(
 /// 履歴の行の印の幅を空けた表示文字列。
 fn recent_row_text(label: &str) -> String {
     format!("  {label}")
+}
+
+/// 幅 `avail` に入らない履歴の行は、アクセスキーを残してパスの先頭側を「…」で省略する。
+/// できるだけパスの区切りで切り、ファイル名だけでも入らなければ文字単位で切る。
+fn elide_recent_row(text: &str, avail: f32, width: &dyn Fn(&str) -> f32) -> String {
+    if width(text) <= avail {
+        return text.to_string();
+    }
+    // "  0 " までを残す
+    let head_len = text
+        .char_indices()
+        .filter(|(_, c)| *c == ' ')
+        .nth(2)
+        .map_or(0, |(i, _)| i + 1);
+    let (head, rest) = text.split_at(head_len);
+    let candidate = |i: usize| format!("{head}…{}", &rest[i..]);
+    let separators = rest
+        .char_indices()
+        .filter(|(_, c)| matches!(c, '\\' | '/'))
+        .map(|(i, _)| i);
+    for i in separators {
+        let s = candidate(i);
+        if width(&s) <= avail {
+            return s;
+        }
+    }
+    let bounds: Vec<usize> = rest.char_indices().map(|(i, _)| i).collect();
+    // 省略位置が後ろほど短くなるので、入る最初の位置を二分探索する
+    let pos = bounds.partition_point(|&i| width(&candidate(i)) > avail);
+    candidate(bounds.get(pos).copied().unwrap_or(rest.len()))
 }
 
 /// 履歴の `idx` 番目のアクセスキー（0-9、続けて A-Z）。
@@ -1575,16 +1629,38 @@ mod tests {
             submenu_placement(200.0, parent, screen, 11.0, 8.0),
             (326.0, 298.0)
         );
-        // 画面より長いパスなら親メニューの左端から 1 文字分右に置き、右端も画面に収める
+        // 全文は入らなくても右に最小幅が入れば、右端まで使って親の隣に開く
         let parent = Rect::from_min_max(Pos2::new(4.0, 20.0), Pos2::new(300.0, 400.0));
-        let (w, x) = submenu_placement(5000.0, parent, screen, 11.0, 8.0);
+        assert_eq!(
+            submenu_placement(5000.0, parent, screen, 11.0, 8.0),
+            (483.0, 298.0)
+        );
+        // 隣に最小幅も入らなければ親メニューの左端から 1 文字分右に置き、右端も画面に収める
+        let narrow = Rect::from_min_max(Pos2::ZERO, Pos2::new(600.0, 600.0));
+        let (w, x) = submenu_placement(5000.0, parent, narrow, 11.0, 8.0);
         assert_eq!(x, 12.0);
-        assert_eq!(x + w + 11.0, 800.0 - 8.0);
+        assert_eq!(x + w + 11.0, 600.0 - 8.0);
         // 親メニューが右寄りで、左に開けば入るなら左に開く
         let parent = Rect::from_min_max(Pos2::new(500.0, 20.0), Pos2::new(700.0, 400.0));
         assert_eq!(
             submenu_placement(400.0, parent, screen, 11.0, 8.0),
             (400.0, 91.0)
         );
+    }
+
+    #[test]
+    fn test_elide_recent_row_keeps_key_and_file_name() {
+        let width = |s: &str| s.chars().count() as f32;
+        let text = recent_row_text(r"0 C:\a\bb\ccc\file.txt  [UTF-8]");
+        // 入るならそのまま
+        assert_eq!(elide_recent_row(&text, 100.0, &width), text);
+        // パスの区切りで先頭側を省略する
+        assert_eq!(
+            elide_recent_row(&text, 27.0, &width),
+            r"  0 …\ccc\file.txt  [UTF-8]"
+        );
+        // ファイル名も入らなければ文字単位で切る
+        assert_eq!(elide_recent_row(&text, 14.0, &width), "  0 …  [UTF-8]");
+        assert_eq!(elide_recent_row(&text, 17.0, &width), "  0 …txt  [UTF-8]");
     }
 }
