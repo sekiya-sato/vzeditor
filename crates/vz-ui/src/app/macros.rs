@@ -8,6 +8,9 @@
 use super::*;
 use vz_config::macros::{self, MacroEdit, MacroList, MacroRecord};
 
+/// 読み込みダイアログでマクロ名に使う幅（半角の桁数。全角は 2 桁）。
+const MACRO_NAME_COLS: usize = 48;
+
 /// 記録する 1 操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum MacroStep {
@@ -501,7 +504,13 @@ impl VzEditorApp {
             }
         });
         modal_window(ctx, "キーマクロの読み込み (Ctrl+L)", TEXT_CYAN).show(ctx, |ui| {
-            ui.set_min_width(440.0);
+            // 印・名前（半角 MACRO_NAME_COLS 桁、全角は 2 桁）・記録日時の位置をそろえる
+            let font = FontId::monospace(13.0);
+            let cell = cell_width(ui, &font);
+            let row_h = ui.fonts(|f| f.row_height(&font)) + 6.0;
+            let date_x = cell * (2 + MACRO_NAME_COLS + 2) as f32;
+            let row_w = date_x + cell * 16.0 + 8.0;
+            ui.set_min_width(row_w.max(440.0));
             ui.label(
                 egui::RichText::new("選んだマクロを読み込んで実行します")
                     .font(FontId::monospace(12.5))
@@ -513,18 +522,44 @@ impl VzEditorApp {
                 .show(ui, |ui| {
                     for (idx, m) in self.key_macro.list.macros.iter().enumerate() {
                         let current = self.key_macro.list.current.as_deref() == Some(&m.name);
-                        let text = format!(
-                            "{} {:<24} {}",
-                            if current { "*" } else { " " },
-                            m.name,
-                            m.recorded_at
-                        );
-                        let resp = ui.selectable_label(
-                            idx == *selected,
-                            egui::RichText::new(text)
-                                .font(FontId::monospace(13.0))
-                                .color(TEXT_WHITE),
-                        );
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
+                        let painter = ui.painter_at(rect);
+                        if idx == *selected {
+                            let sel = ui.visuals().selection;
+                            painter.rect(
+                                rect,
+                                CornerRadius::same(2),
+                                sel.bg_fill,
+                                sel.stroke,
+                                StrokeKind::Inside,
+                            );
+                        } else if resp.hovered() {
+                            let fill = ui.visuals().widgets.hovered.weak_bg_fill;
+                            painter.rect_filled(rect, CornerRadius::same(2), fill);
+                        }
+                        let x = rect.min.x + 4.0;
+                        let y = rect.center().y;
+                        let name = truncate_display_right(&m.name, MACRO_NAME_COLS);
+                        let mark = if current { "*" } else { " " };
+                        // 名前は日付の手前で切る（全角の字形が 2 桁より広いフォントでも重ねない）
+                        let mut name_clip = rect;
+                        name_clip.max.x = x + date_x - cell;
+                        let cols = [
+                            (0.0, mark, rect),
+                            (cell * 2.0, name.as_ref(), name_clip),
+                            (date_x, m.recorded_at.as_str(), rect),
+                        ];
+                        for (dx, text, clip) in cols {
+                            painter.with_clip_rect(clip).text(
+                                Pos2::new(x + dx, y),
+                                Align2::LEFT_CENTER,
+                                text,
+                                font.clone(),
+                                TEXT_WHITE,
+                            );
+                        }
+                        let resp = resp.on_hover_text(&m.name);
                         if resp.clicked() {
                             *selected = idx;
                         }
