@@ -4500,6 +4500,7 @@ dependencies = [
  "krilla",
  "raw-window-handle",
  "rfd",
+ "rustix 1.1.6",
  "skrifa",
  "vz-core",
  "windows 0.62.2",
@@ -4534,6 +4535,7 @@ dependencies = [
 name = "vzeditor"
 version = "1.0.7"
 dependencies = [
+ "chrono",
  "crossterm",
  "eframe",
  "signal-hook",

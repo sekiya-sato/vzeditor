@@ -24,6 +24,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Printing",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
+    "Win32_System_Console",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -50,6 +51,9 @@ x11rb = "0.13"
 [target.'cfg(not(windows))'.dependencies]
 krilla = { version = "0.8.2", default-features = false }
 skrifa = "0.42"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["stdio"] }
 
 # Windows でも PDF 生成（macOS / Linux 用）をテストで確かめる
 [target.'cfg(windows)'.dev-dependencies]

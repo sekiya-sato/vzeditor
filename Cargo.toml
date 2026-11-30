@@ -38,6 +38,7 @@ name = "vz"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 eframe.workspace = true
 vz-config.workspace = true
 vz-platform.workspace = true

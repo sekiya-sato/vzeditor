@@ -20,4 +20,5 @@ release.md
 untitled*.txt
 /graphify-out/
 /tmp/
+/vz_error.log
 .claude/

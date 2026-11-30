@@ -1,6 +1,7 @@
 // リリースビルドの Windows ではコンソールウィンドウを出さない
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod diagnostics;
 mod icon;
 mod release;
 #[cfg(target_os = "linux")]
@@ -13,7 +14,12 @@ use vz_config::settings::Settings;
 use vz_ui::{StartupRestore, VzEditorApp};
 
 fn main() -> eframe::Result<()> {
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if diagnostics::take_log_flag(&mut args) {
+        if let Err(err) = diagnostics::start() {
+            eprintln!("{} を開けません: {err}", diagnostics::LOG_FILE);
+        }
+    }
     #[cfg(target_os = "linux")]
     if let Some(paths) = terminal_mode::paths(&args) {
         if let Err(err) = terminal_mode::run(paths) {

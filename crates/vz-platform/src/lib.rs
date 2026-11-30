@@ -1,6 +1,7 @@
 //! OS 固有処理。OS ごとの違いはこのクレートの中で `#[cfg]` により吸収する。egui を使わない。
 
 pub mod clipboard;
+pub mod diagnostics;
 pub mod dialog;
 pub mod file_info;
 pub mod fonts;
