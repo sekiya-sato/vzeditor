@@ -151,6 +151,7 @@ impl VzEditorApp {
                     label: "最近使ったフォルダー",
                     items: recent_path_menu_items(
                         &self.history.folders,
+                        self.history.favorite_folders,
                         MenuAction::OpenRecentFolder,
                     ),
                 },
@@ -158,6 +159,7 @@ impl VzEditorApp {
                     label: "最近起動したファイル",
                     items: recent_path_menu_items(
                         &self.history.launched_files,
+                        0,
                         MenuAction::RunRecentFile,
                     ),
                 },
@@ -618,8 +620,9 @@ impl VzEditorApp {
                 .enumerate()
                 .map(|(i, f)| MenuEntry::Recent {
                     label: format!(
-                        "{} {}  [{}]",
+                        "{} {}{}  [{}]",
                         recent_access_key(i),
+                        favorite_mark(i < self.history.favorite_files),
                         f.path.display(),
                         f.encoding
                     ),
@@ -1500,19 +1503,37 @@ fn font_step_button(ui: &mut egui::Ui, label: &str, active: bool, hover: &str) -
 /// 履歴のサブメニューに出す件数（アクセスキー 0-9・A-Z の数）。
 const RECENT_MENU_MAX: usize = 36;
 
-fn recent_path_menu_items(paths: &[PathBuf], action: fn(usize) -> MenuAction) -> Vec<MenuEntry> {
+/// 先頭 `favorites` 件はお気に入りとして印を付ける。
+fn recent_path_menu_items(
+    paths: &[PathBuf],
+    favorites: usize,
+    action: fn(usize) -> MenuAction,
+) -> Vec<MenuEntry> {
     recent_items_or_placeholder(
         paths
             .iter()
             .take(RECENT_MENU_MAX)
             .enumerate()
             .map(|(i, path)| MenuEntry::Recent {
-                label: format!("{} {}", recent_access_key(i), path.display()),
+                label: format!(
+                    "{} {}{}",
+                    recent_access_key(i),
+                    favorite_mark(i < favorites),
+                    path.display()
+                ),
                 action: action(i),
                 checked: false,
             })
             .collect(),
     )
+}
+
+fn favorite_mark(favorite: bool) -> &'static str {
+    if favorite {
+        "★"
+    } else {
+        ""
+    }
 }
 
 fn recent_items_or_placeholder(items: Vec<MenuEntry>) -> Vec<MenuEntry> {

@@ -346,6 +346,8 @@ impl VzEditorApp {
         };
         let primary = egui::PointerButton::Primary;
         let released = ctx.input(|i| i.pointer.button_released(primary));
+        let shift_held = ctx.input(|i| i.modifiers.shift);
+        let mut favorite_tab = None;
 
         egui::TopBottomPanel::top("buffer_strip")
             .exact_height(24.0)
@@ -370,7 +372,12 @@ impl VzEditorApp {
                         let dirty_mark = if slot.buffer.dirty { "*" } else { "" };
                         let view_mark = if slot.markdown.visible { "[V]" } else { "" };
                         let name = slot.buffer.display_name();
-                        let title = format!("{}:{name}{dirty_mark}{view_mark}", idx + 1);
+                        let favorite_mark = match &slot.buffer.file_path {
+                            Some(path) if self.history.is_favorite_file(path) => "★",
+                            _ => "",
+                        };
+                        let title =
+                            format!("{}:{favorite_mark}{name}{dirty_mark}{view_mark}", idx + 1);
                         let response = ui
                             .push_id(slot.tab_id, |ui| {
                                 strip_tab(
@@ -381,7 +388,9 @@ impl VzEditorApp {
                                 )
                             })
                             .inner;
-                        if response.clicked() {
+                        if response.clicked() && shift_held {
+                            favorite_tab = Some(idx);
+                        } else if response.clicked() {
                             let copy_name = can_use_tab_gestures
                                 && response.double_clicked_by(primary)
                                 && slot.buffer.file_path.is_some();
@@ -487,6 +496,8 @@ impl VzEditorApp {
         if let Some((from, to)) = tab_move {
             self.move_buffer_tab(from, to);
             ctx.request_repaint();
+        } else if let Some(idx) = favorite_tab {
+            self.toggle_favorite_buffer(idx);
         } else if let Some((idx, copied_name)) = selected_tab {
             if self.mode != AppMode::Editor {
                 self.enter_editor();
@@ -503,6 +514,26 @@ impl VzEditorApp {
         if let Some(i) = browser_clicked {
             self.show_browser_tab(i);
         }
+    }
+
+    /// バッファのファイルをお気に入りにする・外す（Shift+クリック）。
+    pub(super) fn toggle_favorite_buffer(&mut self, idx: usize) {
+        let Some(buffer) = self.buffers.get(idx).map(|slot| &slot.buffer) else {
+            return;
+        };
+        let Some(path) = buffer.file_path.clone() else {
+            self.status_message = "無題のバッファはお気に入りにできません".to_string();
+            return;
+        };
+        let encoding = buffer.encoding.label();
+        self.record_history(&[Visit::ToggleFavoriteFile(&path, encoding)]);
+        self.status_message = favorite_message(self.history.is_favorite_file(&path), &path);
+    }
+
+    /// フォルダをお気に入りにする・外す（ファイラーのフォルダ名を Shift+クリック）。
+    pub(super) fn toggle_favorite_folder(&mut self, dir: PathBuf) {
+        self.record_history(&[Visit::ToggleFavoriteFolder(&dir)]);
+        self.status_message = favorite_message(self.history.is_favorite_folder(&dir), &dir);
     }
 
     fn move_buffer_tab(&mut self, from: usize, to: usize) {
@@ -673,6 +704,14 @@ fn status_badge(ui: &mut egui::Ui, text: &str, fill: Color32) {
                     .color(STATUS_BADGE_FG),
             );
         });
+}
+
+fn favorite_message(favorite: bool, path: &Path) -> String {
+    if favorite {
+        format!("お気に入りにしました: {}", path.display())
+    } else {
+        format!("お気に入りから外しました: {}", path.display())
+    }
 }
 
 /// バッファ帯のタブ 1 つ。

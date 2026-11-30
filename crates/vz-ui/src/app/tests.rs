@@ -2991,6 +2991,51 @@ fn test_recent_menus_open_history_entries() {
 }
 
 #[test]
+fn test_favorite_buffer_and_folder_are_marked_in_recent_menus() {
+    let dir = fresh_test_dir("vz_history_favorite");
+    let a = dir.join("a.txt");
+    fs::write(&a, "a").unwrap();
+    let mut app = make_test_app();
+    app.open_file_in_buffer(a.clone());
+    app.history.apply(Visit::File(&dir.join("b.txt"), "UTF-8"));
+    app.toggle_favorite_buffer(app.active_buf);
+    assert!(app.status_message.starts_with("お気に入りにしました"));
+    app.toggle_favorite_folder(dir.clone());
+    let labels = |app: &VzEditorApp, name: &str| -> Vec<String> {
+        app.build_menu_entries(TopMenu::File)
+            .into_iter()
+            .find_map(|e| match e {
+                MenuEntry::Submenu { label, items } if label == name => Some(items),
+                _ => None,
+            })
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                MenuEntry::Recent { label, .. } => Some(label),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        labels(&app, "最近使ったファイル")[0],
+        format!("0 ★{}  [UTF-8]", a.display())
+    );
+    assert_eq!(
+        labels(&app, "最近使ったフォルダー")[0],
+        format!("0 ★{}", dir.display())
+    );
+
+    // もう一度で外れる。無題のバッファはお気に入りにできない
+    app.toggle_favorite_buffer(app.active_buf);
+    assert!(app.status_message.starts_with("お気に入りから外しました"));
+    assert_eq!(app.history.favorite_files, 0);
+    app.new_empty_buffer();
+    app.toggle_favorite_buffer(app.active_buf);
+    assert_eq!(app.status_message, "無題のバッファはお気に入りにできません");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn test_delete_removes_selected_recent_entries_and_saves_history() {
     let dir = std::env::temp_dir().join(format!("vz_history_delete_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

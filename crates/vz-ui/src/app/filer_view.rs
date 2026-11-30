@@ -151,11 +151,23 @@ impl VzEditorApp {
             .max(8.0) as usize;
         let dir_full = filer_dir_label(&pane.current_dir);
         let dir_str = truncate_path_left(&dir_full, max_dir_cols);
+        let favorite_mark = if self.history.is_favorite_folder(&pane.current_dir) {
+            "★"
+        } else {
+            ""
+        };
+        // フォルダ名の Shift+クリックでお気に入りにする・外す
+        let hdr_resp = ui.interact(hdr_rect, pane_id.with("header"), Sense::click());
+        let favorite_dir = (hdr_resp.clicked()
+            && ctx.input(|i| i.modifiers.shift)
+            && !self.show_help
+            && !self.show_about)
+            .then(|| pane.current_dir.clone());
 
         painter.text(
             Pos2::new(hdr_rect.min.x + 8.0, hdr_rect.center().y),
             Align2::LEFT_CENTER,
-            format!("{side_tag} {dir_str}"),
+            format!("{side_tag} {favorite_mark}{dir_str}"),
             FontId::monospace(hdr_font_size),
             if is_active { TEXT_CYAN } else { TEXT_WHITE },
         );
@@ -429,6 +441,10 @@ impl VzEditorApp {
             );
         }
 
+        if let Some(dir) = favorite_dir {
+            self.filer.active = side;
+            self.toggle_favorite_folder(dir);
+        }
         double_clicked
     }
 }

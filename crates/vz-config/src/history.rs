@@ -2,8 +2,13 @@
 //!
 //! 全プロセスで 1 つのファイルを共有する。記録のたびにファイルを読み直して追加し、すぐ書き戻すので、
 //! 他のプロセスが書いた履歴は消えない。新しいものが先頭で、上限を超えたら古いものから消す。
+//! お気に入りのファイル・フォルダは登録順に各履歴の先頭に並び、上限を超えても消さない。
 //!
 //! ```text
+//! [favorite_files]
+//! UTF-8<TAB>C:\work\fav.txt
+//! [favorite_folders]
+//! C:\fav
 //! [files]
 //! UTF-8<TAB>C:\work\a.txt
 //! [folders]
@@ -46,6 +51,10 @@ pub enum Visit<'a> {
     Folder(&'a Path),
     LaunchFile(&'a Path),
     RemoveFile(&'a Path),
+    /// ファイルをお気に入りにする・外す（パス、履歴に無いときの文字コードの表示名）
+    ToggleFavoriteFile(&'a Path, &'a str),
+    /// フォルダをお気に入りにする・外す
+    ToggleFavoriteFolder(&'a Path),
     RemoveFolder(&'a Path),
     RemoveLaunchedFile(&'a Path),
     Search(&'a str),
@@ -55,10 +64,12 @@ pub enum Visit<'a> {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct History {
-    /// 新しい順
+    /// 先頭 `favorite_files` 件がお気に入り（登録順）、続けてそれ以外を新しい順
     pub files: Vec<FileRecord>,
-    /// 新しい順
+    pub favorite_files: usize,
+    /// 先頭 `favorite_folders` 件がお気に入り（登録順）、続けてそれ以外を新しい順
     pub folders: Vec<PathBuf>,
+    pub favorite_folders: usize,
     /// OS の関連付けで起動したファイル。新しい順。
     pub launched_files: Vec<PathBuf>,
     pub queries: Vec<String>,
@@ -69,6 +80,8 @@ pub struct History {
 impl History {
     pub fn parse(text: &str) -> Self {
         let mut history = Self::default();
+        let mut favorite_files: Vec<FileRecord> = Vec::new();
+        let mut favorite_folders: Vec<PathBuf> = Vec::new();
         let mut section = "";
         for line in text.lines() {
             let line = line.trim_end_matches('\r');
@@ -79,28 +92,34 @@ impl History {
                 section = line;
                 continue;
             }
-            if section == "[files]" && history.files.len() < MAX_ENTRIES {
+            if matches!(section, "[files]" | "[favorite_files]") {
+                let (entries, limit) = if section == "[files]" {
+                    (&mut history.files, MAX_ENTRIES)
+                } else {
+                    (&mut favorite_files, usize::MAX)
+                };
                 if let Some((encoding, path)) = line.split_once('\t') {
-                    if !path.is_empty()
-                        && !history
-                            .files
-                            .iter()
-                            .any(|f| same_path(&f.path, Path::new(path)))
+                    if entries.len() < limit
+                        && !path.is_empty()
+                        && !entries.iter().any(|f| same_path(&f.path, Path::new(path)))
                     {
-                        history.files.push(FileRecord {
+                        entries.push(FileRecord {
                             path: PathBuf::from(path),
                             encoding: encoding.to_string(),
                         });
                     }
                 }
-            } else if matches!(section, "[folders]" | "[launched_files]") {
-                let entries = if section == "[folders]" {
-                    &mut history.folders
-                } else {
-                    &mut history.launched_files
+            } else if matches!(
+                section,
+                "[folders]" | "[launched_files]" | "[favorite_folders]"
+            ) {
+                let (entries, limit) = match section {
+                    "[folders]" => (&mut history.folders, MAX_ENTRIES),
+                    "[launched_files]" => (&mut history.launched_files, MAX_ENTRIES),
+                    _ => (&mut favorite_folders, usize::MAX),
                 };
                 let path = Path::new(line);
-                if entries.len() < MAX_ENTRIES && !entries.iter().any(|p| same_path(p, path)) {
+                if entries.len() < limit && !entries.iter().any(|p| same_path(p, path)) {
                     entries.push(path.to_path_buf());
                 }
             } else {
@@ -119,18 +138,38 @@ impl History {
                 }
             }
         }
+        // お気に入りを先頭に置き、通常の履歴からは重複を除く
+        history.favorite_files = favorite_files.len();
+        history
+            .files
+            .retain(|f| !favorite_files.iter().any(|g| same_path(&g.path, &f.path)));
+        favorite_files.append(&mut history.files);
+        history.files = favorite_files;
+        history.favorite_folders = favorite_folders.len();
+        history
+            .folders
+            .retain(|d| !favorite_folders.iter().any(|g| same_path(g, d)));
+        favorite_folders.append(&mut history.folders);
+        history.folders = favorite_folders;
         history
     }
 
     pub fn serialize(&self) -> String {
-        let mut text = String::from("[files]\n");
-        for f in &self.files {
-            text.push_str(&format!("{}\t{}\n", f.encoding, f.path.display()));
+        let mut text = String::new();
+        let (favorite_files, files) = self.files.split_at(self.favorite_files);
+        let (favorite_folders, folders) = self.folders.split_at(self.favorite_folders);
+        if !favorite_files.is_empty() {
+            text.push_str("[favorite_files]\n");
+            push_files(&mut text, favorite_files);
         }
+        if !favorite_folders.is_empty() {
+            text.push_str("[favorite_folders]\n");
+            push_paths(&mut text, favorite_folders);
+        }
+        text.push_str("[files]\n");
+        push_files(&mut text, files);
         text.push_str("[folders]\n");
-        for d in &self.folders {
-            text.push_str(&format!("{}\n", d.display()));
-        }
+        push_paths(&mut text, folders);
         if !self.launched_files.is_empty() {
             text.push_str("[launched_files]\n");
             for path in &self.launched_files {
@@ -168,25 +207,72 @@ impl History {
                 let Some(path) = normalize(path) else {
                     return;
                 };
-                self.files.retain(|f| !same_path(&f.path, &path));
-                self.files.insert(
-                    0,
-                    FileRecord {
-                        path,
-                        encoding: encoding.to_string(),
-                    },
-                );
-                self.files.truncate(MAX_ENTRIES);
+                let same = |f: &FileRecord| same_path(&f.path, &path);
+                let record = FileRecord {
+                    encoding: encoding.to_string(),
+                    path: path.clone(),
+                };
+                remember_entry(&mut self.files, self.favorite_files, record, same);
             }
-            Visit::Folder(path) => remember_path(&mut self.folders, path),
+            Visit::Folder(path) => {
+                if let Some(path) = normalize(path) {
+                    let same = |d: &PathBuf| same_path(d, &path);
+                    let dir = path.clone();
+                    remember_entry(&mut self.folders, self.favorite_folders, dir, same);
+                }
+            }
+            Visit::ToggleFavoriteFile(path, encoding) => {
+                let Some(path) = normalize(path) else {
+                    return;
+                };
+                let same = |f: &FileRecord| same_path(&f.path, &path);
+                let record = FileRecord {
+                    encoding: encoding.to_string(),
+                    path: path.clone(),
+                };
+                toggle_favorite(&mut self.files, &mut self.favorite_files, record, same);
+            }
+            Visit::ToggleFavoriteFolder(path) => {
+                if let Some(path) = normalize(path) {
+                    let same = |d: &PathBuf| same_path(d, &path);
+                    let dir = path.clone();
+                    toggle_favorite(&mut self.folders, &mut self.favorite_folders, dir, same);
+                }
+            }
             Visit::LaunchFile(path) => remember_path(&mut self.launched_files, path),
-            Visit::RemoveFile(path) => self.files.retain(|f| !same_path(&f.path, path)),
-            Visit::RemoveFolder(path) => self.folders.retain(|d| !same_path(d, path)),
+            Visit::RemoveFile(path) => {
+                remove_entry(&mut self.files, &mut self.favorite_files, |f| {
+                    same_path(&f.path, path)
+                })
+            }
+            Visit::RemoveFolder(path) => {
+                remove_entry(&mut self.folders, &mut self.favorite_folders, |d| {
+                    same_path(d, path)
+                })
+            }
             Visit::RemoveLaunchedFile(path) => self.launched_files.retain(|p| !same_path(p, path)),
             Visit::Search(value) => remember_input(&mut self.queries, value),
             Visit::Replace(value) => remember_input(&mut self.replacements, value),
             Visit::GrepRoot(value) => remember_input(&mut self.grep_roots, value),
         }
+    }
+
+    /// お気に入りのファイルか。
+    pub fn is_favorite_file(&self, path: &Path) -> bool {
+        normalize(path).is_some_and(|path| {
+            self.files[..self.favorite_files]
+                .iter()
+                .any(|f| same_path(&f.path, &path))
+        })
+    }
+
+    /// お気に入りのフォルダか。
+    pub fn is_favorite_folder(&self, path: &Path) -> bool {
+        normalize(path).is_some_and(|path| {
+            self.folders[..self.favorite_folders]
+                .iter()
+                .any(|d| same_path(d, &path))
+        })
     }
 
     /// 読めなければ空の履歴。
@@ -234,6 +320,65 @@ fn remember_path(entries: &mut Vec<PathBuf>, path: &Path) {
     entries.retain(|entry| !same_path(entry, &path));
     entries.insert(0, path);
     entries.truncate(MAX_ENTRIES);
+}
+
+/// 先頭 `favorites` 件がお気に入りの履歴に `item` を記録する。お気に入りなら位置を変えずに
+/// 置き換え、それ以外は通常の履歴の先頭へ置いて、通常の履歴を上限までにする。
+fn remember_entry<T>(entries: &mut Vec<T>, favorites: usize, item: T, same: impl Fn(&T) -> bool) {
+    match entries.iter().position(same) {
+        Some(i) if i < favorites => entries[i] = item,
+        found => {
+            if let Some(i) = found {
+                entries.remove(i);
+            }
+            entries.insert(favorites, item);
+            entries.truncate(favorites + MAX_ENTRIES);
+        }
+    }
+}
+
+/// お気に入りなら外して通常の履歴の先頭へ、そうでなければお気に入りの末尾へ移す。
+/// 履歴にあれば `item` ではなく記録済みのものを使う。
+fn toggle_favorite<T>(
+    entries: &mut Vec<T>,
+    favorites: &mut usize,
+    item: T,
+    same: impl Fn(&T) -> bool,
+) {
+    let found = entries.iter().position(same);
+    let item = match found {
+        Some(i) => entries.remove(i),
+        None => item,
+    };
+    if found.is_some_and(|i| i < *favorites) {
+        *favorites -= 1;
+        entries.insert(*favorites, item);
+    } else {
+        entries.insert(*favorites, item);
+        *favorites += 1;
+    }
+    entries.truncate(*favorites + MAX_ENTRIES);
+}
+
+fn remove_entry<T>(entries: &mut Vec<T>, favorites: &mut usize, same: impl Fn(&T) -> bool) {
+    if let Some(i) = entries.iter().position(same) {
+        entries.remove(i);
+        if i < *favorites {
+            *favorites -= 1;
+        }
+    }
+}
+
+fn push_files(text: &mut String, files: &[FileRecord]) {
+    for f in files {
+        text.push_str(&format!("{}\t{}\n", f.encoding, f.path.display()));
+    }
+}
+
+fn push_paths(text: &mut String, paths: &[PathBuf]) {
+    for path in paths {
+        text.push_str(&format!("{}\n", path.display()));
+    }
 }
 
 fn remember_input(entries: &mut Vec<String>, value: &str) {
@@ -328,6 +473,52 @@ mod tests {
         assert_eq!(h.folders[MAX_ENTRIES - 1], abs("d5"));
         assert_eq!(h.launched_files.len(), MAX_ENTRIES);
         assert_eq!(h.launched_files[MAX_ENTRIES - 1], abs("app5.exe"));
+    }
+
+    #[test]
+    fn test_favorites_stay_on_top_in_order_and_survive_limit() {
+        let mut h = History::default();
+        h.apply(Visit::File(&abs("a.txt"), "UTF-8"));
+        h.apply(Visit::File(&abs("b.txt"), "Shift_JIS"));
+        h.apply(Visit::ToggleFavoriteFile(&abs("a.txt"), "Shift_JIS"));
+        h.apply(Visit::ToggleFavoriteFile(&abs("new.txt"), "UTF-16LE"));
+        h.apply(Visit::Folder(&abs("d1")));
+        h.apply(Visit::ToggleFavoriteFolder(&abs("fav")));
+        let paths = |h: &History| h.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(&h), [abs("a.txt"), abs("new.txt"), abs("b.txt")]);
+        assert_eq!(h.files[0].encoding, "UTF-8");
+        assert_eq!(h.files[1].encoding, "UTF-16LE");
+        assert!(h.is_favorite_file(&abs("new.txt")));
+        assert!(!h.is_favorite_file(&abs("b.txt")));
+        assert_eq!(h.folders, [abs("fav"), abs("d1")]);
+        assert!(h.is_favorite_folder(&abs("fav")));
+
+        // 開き直してもお気に入りは動かず、上限を超えても消えない
+        for i in 0..MAX_ENTRIES + 5 {
+            h.apply(Visit::File(&abs(&format!("f{i}.txt")), "UTF-8"));
+            h.apply(Visit::Folder(&abs(&format!("d{i}"))));
+        }
+        h.apply(Visit::File(&abs("new.txt"), "UTF-8"));
+        h.apply(Visit::Folder(&abs("fav")));
+        assert_eq!(h.files.len(), MAX_ENTRIES + 2);
+        assert_eq!(paths(&h)[..2], [abs("a.txt"), abs("new.txt")]);
+        assert_eq!(h.files[1].encoding, "UTF-8");
+        assert_eq!(h.folders.len(), MAX_ENTRIES + 1);
+        assert_eq!(h.folders[0], abs("fav"));
+        assert_eq!(History::parse(&h.serialize()), h);
+
+        // 外すと通常の履歴の先頭へ
+        h.apply(Visit::ToggleFavoriteFile(&abs("a.txt"), "UTF-8"));
+        assert!(!h.is_favorite_file(&abs("a.txt")));
+        assert_eq!(paths(&h)[..2], [abs("new.txt"), abs("a.txt")]);
+        assert_eq!(h.files.len(), MAX_ENTRIES + 1);
+        h.apply(Visit::ToggleFavoriteFolder(&abs("fav")));
+        assert_eq!(h.favorite_folders, 0);
+        assert_eq!(h.folders[0], abs("fav"));
+        // 削除はお気に入りでもできる
+        h.apply(Visit::RemoveFile(&abs("new.txt")));
+        assert_eq!(h.favorite_files, 0);
+        assert_eq!(History::parse(&h.serialize()), h);
     }
 
     #[test]
