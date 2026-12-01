@@ -708,13 +708,7 @@ impl VzEditorApp {
             if self.cur_buf().is_huge() {
                 return Err("巨大ファイルでは行マークは使えません".into());
             }
-            let buf = self.cur_buf();
-            let rows: Vec<_> = buf
-                .text_lines()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, line)| pattern.is_match(line).then_some(i))
-                .collect();
+            let rows = pattern.matching_lines(self.cur_buf().text_lines());
             self.status_message = format!("{}行をマークしました", rows.len());
             let revision = self.cur_buf().revision;
             self.cur_slot_mut().search_marks = Some((revision, rows));

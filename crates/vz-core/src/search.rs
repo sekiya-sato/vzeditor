@@ -65,6 +65,15 @@ impl SearchPattern {
         self.regex.is_match(line)
     }
 
+    /// 一致する行の番号（昇順）。
+    pub fn matching_lines(&self, lines: &[String]) -> Vec<usize> {
+        lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| self.regex.is_match(line).then_some(i))
+            .collect()
+    }
+
     pub fn find(&self, buf: &TextBuffer, up: bool, wrap: bool) -> Option<TextRange> {
         let cursor = buf.cursor_pos();
         let (start, end) = buf.selection_range().unwrap_or((cursor, cursor));
@@ -153,11 +162,13 @@ impl SearchPattern {
         }
         let last = buf.lines.len() - 1;
         let (start, end) = scope.unwrap_or(((0, 0), (last, buf.line_char_len(last))));
+        // regex クレートの replacen と同じく、$ を含まない置換文字列は captures を使わない速い経路にする
+        let expand = self.expand_captures && replacement.contains('$');
         let mut count = 0;
-        let mut output = Vec::with_capacity(buf.lines.len());
+        // 変わった行だけを（行番号, 置換後）として集め、1 件もなければ文書に触れない
+        let mut changed: Vec<(usize, String)> = Vec::new();
         for (i, line) in buf.lines.iter().enumerate() {
             if i < start.0 || i > end.0 || (i == end.0 && end.1 == 0 && start.0 != end.0) {
-                output.push(line.clone());
                 continue;
             }
             let from = if i == start.0 {
@@ -170,35 +181,63 @@ impl SearchPattern {
             } else {
                 line.len()
             };
+            let before = count;
             let mut replaced = String::new();
             let mut copied = 0;
-            for captures in self.regex.captures_iter(line) {
-                let Some(hit) = captures.get(0) else { continue };
-                if hit.start() < from {
-                    continue;
-                }
-                if hit.end() > to {
-                    break;
-                }
-                replaced.push_str(&line[copied..hit.start()]);
-                if self.expand_captures {
+            let mut push = |start: usize, end: usize, replaced: &mut String| {
+                replaced.push_str(&line[copied..start]);
+                copied = end;
+                count += 1;
+            };
+            if expand {
+                for captures in self.regex.captures_iter(line) {
+                    let Some(hit) = captures.get(0) else { continue };
+                    if hit.start() < from {
+                        continue;
+                    }
+                    if hit.end() > to {
+                        break;
+                    }
+                    push(hit.start(), hit.end(), &mut replaced);
                     captures.expand(&replacement, &mut replaced);
-                } else {
+                }
+            } else {
+                for hit in self.regex.find_iter(line) {
+                    if hit.start() < from {
+                        continue;
+                    }
+                    if hit.end() > to {
+                        break;
+                    }
+                    push(hit.start(), hit.end(), &mut replaced);
                     replaced.push_str(&replacement);
                 }
-                copied = hit.end();
-                count += 1;
+            }
+            if count == before {
+                continue;
             }
             replaced.push_str(&line[copied..]);
+            if replaced != *line {
+                changed.push((i, replaced));
+            }
+        }
+        if changed.is_empty() {
+            return count;
+        }
+        // 変わらない行は 1 回だけ複製する（元の行は Undo の履歴へ移る）
+        let mut output = Vec::with_capacity(buf.lines.len() + changed.len());
+        let mut next = 0;
+        for (i, replaced) in changed {
+            output.extend_from_slice(&buf.lines[next..i]);
             if replaced.contains('\n') {
                 output.extend(replaced.split('\n').map(str::to_owned));
             } else {
                 output.push(replaced);
             }
+            next = i + 1;
         }
-        if output != buf.lines {
-            buf.replace_all(output);
-        }
+        output.extend_from_slice(&buf.lines[next..]);
+        buf.replace_all(output);
         count
     }
 }
@@ -249,6 +288,25 @@ mod tests {
         assert_eq!(buf.lines, ["abc", "bc", "a", "abc"]);
         assert!(buf.undo());
         assert_eq!(buf.lines, ["abc", "abc", "abc"]);
+    }
+
+    #[test]
+    fn replace_all_fast_path_keeps_untouched_lines_and_undo() {
+        let mut buf = TextBuffer::new();
+        buf.insert_text("a1 a2\nb\na3");
+        let regex = SearchOptions {
+            regex: true,
+            ..Default::default()
+        };
+        // $ を含まない置換文字列（captures を使わない経路）
+        let digit = SearchPattern::new(r"a(\d)", &regex).unwrap();
+        assert_eq!(digit.replace_all(&mut buf, None, "x\ny"), 3);
+        assert_eq!(buf.lines, ["x", "y x", "y", "b", "x", "y"]);
+        // 一致しても内容が変わらなければ Undo の履歴を積まない
+        let anchor = SearchPattern::new("^", &regex).unwrap();
+        assert_eq!(anchor.replace_all(&mut buf, None, ""), 6);
+        assert!(buf.undo());
+        assert_eq!(buf.lines, ["a1 a2", "b", "a3"]);
     }
 
     #[test]

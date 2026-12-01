@@ -402,12 +402,19 @@ impl TextBuffer {
             self.error = Some("巨大ファイルでは内容を丸ごと置き換えられません".into());
             return;
         }
-        self.push_undo_snapshot();
-        self.lines = if lines.is_empty() {
+        // 元の行は複製せず、そのまま Undo の履歴へ移す
+        let lines = if lines.is_empty() {
             vec![String::new()]
         } else {
             lines
         };
+        let old = std::mem::replace(&mut self.lines, lines);
+        self.push_undo(UndoSnapshot {
+            lines: old,
+            cursor_line: self.cursor_line,
+            cursor_col: self.cursor_col,
+            dirty: self.dirty,
+        });
         self.dirty = true;
         self.after_replace_all();
     }
