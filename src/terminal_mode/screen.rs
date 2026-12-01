@@ -16,7 +16,7 @@ pub(super) const HELP: &[&str] = &[
     "F2 / Ctrl+N 新規  Ctrl+O 開く",
     "Ctrl+S / F10 保存  Ctrl+Shift+S / F8 別名保存",
     "Ctrl+Tab / F6 次の文書  Ctrl+Shift+Tab / F5 前の文書",
-    "Ctrl+F4 / Ctrl+W 閉じる  Ctrl+Q 終了",
+    "Shift+F4 / Ctrl+W 閉じる  Ctrl+Q 終了",
     "未保存の変更を破棄する確認では Y で実行、N / Enter / Esc で中止",
     "",
     "移動・選択",

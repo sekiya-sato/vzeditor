@@ -342,7 +342,7 @@ impl Editor {
             }
             (Char('s' | 'S'), mods) if mods == ctrl_shift => self.start_prompt(Action::SaveAs),
             (F(8), Mods::NONE) => self.start_prompt(Action::SaveAs),
-            (Char('w'), Mods::CONTROL) | (F(4), Mods::CONTROL) => {
+            (Char('w'), Mods::CONTROL) | (F(4), Mods::SHIFT) => {
                 if self.buffer_mut().dirty {
                     self.start_prompt(Action::Close);
                 } else {
@@ -646,6 +646,26 @@ fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_f4_closes_the_current_document() {
+        let stop = AtomicBool::new(false);
+        let mut editor = Editor::new(Vec::new());
+        let close = KeyEvent::new(KeyCode::F(4), KeyModifiers::SHIFT);
+
+        editor.key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE), &stop);
+        editor.key(KeyEvent::new(KeyCode::F(4), KeyModifiers::CONTROL), &stop);
+        assert_eq!(editor.documents.len(), 2);
+
+        editor.paste("未保存");
+        editor.key(close, &stop);
+        assert!(matches!(
+            editor.prompt.as_ref().map(|prompt| &prompt.action),
+            Some(Action::Close)
+        ));
+        editor.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), &stop);
+        assert_eq!(editor.documents.len(), 1);
+    }
 
     #[test]
     fn enter_inherits_indent_by_default_and_alt_i_toggles_it() {

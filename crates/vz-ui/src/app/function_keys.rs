@@ -53,13 +53,12 @@ impl VzEditorApp {
                 }
                 FKeyLayer::Shift => {
                     keys[2] = ("前検索", RepeatSearch(true));
+                    keys[3] = ("閉じる", CloseBuffer);
+                    keys[4] = ("強調切替", ToggleSearchHighlight);
                     keys[7] = ("コピー", Copy);
                     keys[9] = ("行複製", DuplicateLine);
                 }
-                FKeyLayer::Ctrl => {
-                    keys[2] = ("強調切替", ToggleSearchHighlight);
-                    keys[3] = ("閉じる", CloseBuffer);
-                }
+                FKeyLayer::Ctrl => {}
                 FKeyLayer::Alt => keys[3] = ("終了", Quit),
             }
             return keys;
@@ -86,12 +85,12 @@ impl VzEditorApp {
         match layer {
             FKeyLayer::Shift => {
                 keys[2] = ("前検索", RepeatSearch(true));
-                // F4 は修飾キーなしのときだけ分割する
-                keys[3] = NONE;
+                keys[3] = ("閉じる", CloseBuffer);
+                keys[4] = ("強調切替", ToggleSearchHighlight);
             }
             FKeyLayer::Ctrl => {
-                keys[2] = ("強調切替", ToggleSearchHighlight);
-                keys[3] = ("閉じる", CloseBuffer);
+                keys[2] = NONE;
+                keys[3] = NONE;
             }
             FKeyLayer::Alt => {
                 keys[2] = NONE;

@@ -789,9 +789,9 @@ fn test_close_buffer_clean_and_dirty() {
 }
 
 #[test]
-fn test_ctrl_f4_closes_buffer_in_both_schemes() {
+fn test_shift_f4_closes_buffer_in_both_schemes() {
+    let shift = mods(false, true);
     for sakura in [false, true] {
-        let ctx = egui::Context::default();
         let mut app = if sakura {
             make_sakura_app("a")
         } else {
@@ -802,14 +802,15 @@ fn test_ctrl_f4_closes_buffer_in_both_schemes() {
         second.dirty = false;
         app.buffers.push(BufferSlot::new(second));
         app.active_buf = 1;
-        let ctrl = mods(true, false);
-        run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::F4, ctrl)]);
+        press(&mut app, Key::F4, mods(true, false));
+        assert_eq!(app.buffers.len(), 2, "sakura={sakura}");
+        press(&mut app, Key::F4, shift);
         assert_eq!(app.buffers.len(), 1, "sakura={sakura}");
         assert!(app.filer_modal.is_none());
 
         // 未保存なら確認ダイアログを出す
         app.cur_buf_mut().dirty = true;
-        run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::F4, ctrl)]);
+        press(&mut app, Key::F4, shift);
         assert!(matches!(
             app.filer_modal,
             Some(FilerModal::ConfirmCloseBuffer { .. })
@@ -2008,9 +2009,9 @@ fn test_sakura_new_close_and_unassigned_f5() {
     assert_eq!(app.buffers.len(), 2);
     assert_eq!(app.active_buf, 1);
 
-    // Ctrl+F4: 現在のバッファを閉じる
-    let ctrl = mods(true, false);
-    run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::F4, ctrl)]);
+    // Shift+F4: ファイルを閉じる
+    let shift = mods(false, true);
+    run_editor(&ctx, &mut app, shift, vec![key_with(Key::F4, shift)]);
     assert_eq!(app.buffers.len(), 1);
     assert_eq!(app.cur_buf().text_lines(), vec!["abcdef", "ghi"]);
 }
@@ -3300,35 +3301,37 @@ fn test_split_ruler_ticks_and_visible_cols() {
 #[test]
 fn test_f4_toggles_split_in_both_schemes() {
     let none = egui::Modifiers::default();
-    let shift = egui::Modifiers {
-        shift: true,
-        ..Default::default()
-    };
-    // 同じ Context で押し続けると 2 回目は押しっぱなし（repeat）になるので、毎回新しくする
     for mut app in [make_test_app(), make_sakura_app("abc\ndef\n")] {
-        run_editor(
-            &egui::Context::default(),
-            &mut app,
-            none,
-            vec![key_with(Key::F4, none)],
-        );
+        press(&mut app, Key::F4, none);
         assert!(app.cur_slot().split.is_some());
-        // Shift+F4 は分割しない（解除もしない）
-        run_editor(
-            &egui::Context::default(),
-            &mut app,
-            shift,
-            vec![key_with(Key::F4, shift)],
-        );
+        press(&mut app, Key::F4, mods(true, false));
         assert!(app.cur_slot().split.is_some());
-        run_editor(
-            &egui::Context::default(),
-            &mut app,
-            none,
-            vec![key_with(Key::F4, none)],
-        );
+        press(&mut app, Key::F4, none);
         assert!(app.cur_slot().split.is_none());
         assert_eq!(app.buffers.len(), 1);
+    }
+}
+
+#[test]
+fn test_shift_f5_toggles_search_highlight_in_both_schemes() {
+    let shift = mods(false, true);
+    for scheme in [KeyScheme::Vz, KeyScheme::Sakura] {
+        let mut app = make_sakura_app("abc\ndef\n");
+        app.key_scheme = scheme;
+        app.cur_buf_mut().select_range((0, 0), (0, 2));
+
+        press(&mut app, Key::F3, mods(true, false));
+        assert!(app.search.highlight_enabled());
+        let ctx = egui::Context::default();
+        run_editor(&ctx, &mut app, shift, vec![key_with(Key::F5, shift)]);
+        assert!(!app.search.highlight_enabled());
+        assert_eq!(app.cur_buf().selection_range(), Some(((0, 0), (0, 2))));
+        // 押しっぱなしでは反転しない。
+        run_editor(&ctx, &mut app, shift, vec![key_with(Key::F5, shift)]);
+        assert!(!app.search.highlight_enabled());
+
+        press(&mut app, Key::F5, shift);
+        assert!(app.search.highlight_enabled());
     }
 }
 

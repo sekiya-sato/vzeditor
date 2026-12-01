@@ -1316,7 +1316,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_f3_preserves_highlight_setting_until_a_new_search_in_both_schemes() {
+    fn shift_f5_preserves_highlight_setting_until_a_new_search_in_both_schemes() {
         for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
             let ctx = egui::Context::default();
             let mut app = app_with_text("猫 犬\n猫");
@@ -1333,12 +1333,12 @@ mod tests {
             let selection = app.cur_buf().selection_range();
 
             let toggle = || {
-                let modifiers = egui::Modifiers::CTRL;
+                let modifiers = egui::Modifiers::SHIFT;
                 vec![
-                    key_event(Key::F3, modifiers),
+                    key_event(Key::F5, modifiers),
                     Event::Key {
-                        key: Key::F3,
-                        physical_key: Some(Key::F3),
+                        key: Key::F5,
+                        physical_key: Some(Key::F5),
                         pressed: false,
                         repeat: false,
                         modifiers,

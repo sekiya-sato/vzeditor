@@ -112,7 +112,7 @@ enum EditorAction {
     /// 行の複製（Shift+F10）
     DuplicateLine,
     CopySpecialLine,
-    /// 検索ハイライトの切替（Ctrl+F3）
+    /// 検索ハイライトの切替（Shift+F5）
     ToggleSearchHighlight,
     /// 「ファイル」メニューを開く（F12。両方式共通）
     OpenMenu,

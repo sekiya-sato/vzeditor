@@ -402,11 +402,9 @@ impl VzEditorApp {
                         repeat,
                     });
 
+                    // F3 / Shift+F3: 次／前を検索（両方式共通）。
                     if key == Key::F3 && !modifiers.alt && !(ctrl && modifiers.shift) {
                         suppress_text_this_frame = true;
-                        if ctrl && repeat {
-                            continue;
-                        }
                         let layer = FKeyLayer::from_modifiers(modifiers);
                         if let Some(action) =
                             Self::editor_fkey_action(key, self.is_sakura(), in_md_view, layer)
@@ -415,16 +413,22 @@ impl VzEditorApp {
                         }
                         continue;
                     }
-                    // F4: 上下分割の切替（両方式共通。修飾キーなしのときだけ）
-                    if key == Key::F4 && !ctrl && !modifiers.alt && !modifiers.shift {
+                    // F4 / Shift+F4 / Shift+F5: 上下分割、閉じる、検索ハイライト切替。
+                    let shift_only = modifiers.shift && !ctrl && !modifiers.alt;
+                    if key == Key::F4 || (key == Key::F5 && shift_only) {
                         suppress_text_this_frame = true;
-                        if !repeat {
-                            self.execute_editor_action(EditorAction::ToggleSplit);
+                        if !repeat && (shift_only || (!ctrl && !modifiers.alt && !modifiers.shift))
+                        {
+                            let layer = FKeyLayer::from_modifiers(modifiers);
+                            if let Some(action) =
+                                Self::editor_fkey_action(key, self.is_sakura(), in_md_view, layer)
+                            {
+                                self.execute_editor_action(action);
+                                if self.filer_modal.is_some() {
+                                    return;
+                                }
+                            }
                         }
-                        continue;
-                    }
-                    // Ctrl+F4 以外はエディターの選択・カーソルを動かさない。
-                    if key == Key::F4 && (!ctrl || modifiers.alt || modifiers.shift) {
                         continue;
                     }
 
@@ -539,16 +543,11 @@ impl VzEditorApp {
                         PrefixKey::None => {}
                     }
 
-                    // F3 と Ctrl+F4 以外の VZ のファンクションキーは修飾キーを区別しない。
-                    let layer = if key == Key::F4 {
-                        FKeyLayer::Ctrl
-                    } else {
-                        FKeyLayer::Normal
-                    };
+                    // 上で扱った組み合わせ以外の VZ の F キーは修飾キーを区別しない。
                     let fkey_action = if key == Key::F3 {
                         None
                     } else {
-                        Self::editor_fkey_action(key, false, in_md_view, layer)
+                        Self::editor_fkey_action(key, false, in_md_view, FKeyLayer::Normal)
                     };
                     if let Some(action) = fkey_action {
                         suppress_text_this_frame = true;

@@ -137,8 +137,8 @@ impl VzEditorApp {
                     enabled: in_editor,
                 },
                 MenuEntry::Item {
-                    label: "現在のバッファを閉じる",
-                    shortcut: "Ctrl+F4",
+                    label: "ファイルを閉じる",
+                    shortcut: "Shift+F4",
                     action: MenuAction::CloseBuffer,
                     enabled: true,
                 },
@@ -316,7 +316,7 @@ impl VzEditorApp {
                     } else {
                         "検索ハイライトをオン"
                     },
-                    shortcut: "Ctrl+F3",
+                    shortcut: "Shift+F5",
                     action: MenuAction::ToggleSearchHighlight,
                     enabled: in_editor,
                 },
