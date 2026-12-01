@@ -17,3 +17,8 @@ rayon = "1"
 regex = "1"
 unicode-width.workspace = true
 walkdir = "2"
+
+[[bench]]
+name = "grep"
+harness = false
+

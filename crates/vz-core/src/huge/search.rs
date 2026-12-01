@@ -48,6 +48,16 @@ impl Matcher {
         })
     }
 
+    /// 1 行（改行を含まない）に一致があるか。
+    pub fn is_match(&self, line: &[u8]) -> bool {
+        let mut found = false;
+        self.for_each(line, |_, _| {
+            found = true;
+            false
+        });
+        found
+    }
+
     /// チャンク内の一致（バイト位置）を順に f へ渡す。f が false を返したら止める。改行をまたぐ一致は飛ばす。
     fn for_each(&self, chunk: &[u8], mut f: impl FnMut(usize, usize) -> bool) {
         match self {
@@ -336,6 +346,8 @@ pub struct LineHit {
     pub line: usize,
     pub col: usize,
     pub text: String,
+    /// 行に NUL があるか（Grep のバイナリ判定に使う）
+    pub nul: bool,
 }
 
 /// 文書を先頭から調べ、一致した行を順に f へ渡す（f が false を返したら止める）。
@@ -381,6 +393,7 @@ pub fn scan_lines(
                         line,
                         col: 0,
                         text: snippet(enc, text),
+                        nul: memchr::memchr(0, text).is_some(),
                     })
                 {
                     return;
@@ -405,6 +418,7 @@ pub fn scan_lines(
                     text = &text[..text.len() - 1];
                 }
                 let col = super::count_chars(enc, &chunk[ls..a]);
+                let nul = memchr::memchr(0, text).is_some();
                 // 一致ごとの出力では一致した文字列、行ごとの出力では行を返す（通常の Grep と同じ）
                 if each_match {
                     text = &chunk[a..b];
@@ -413,6 +427,7 @@ pub fn scan_lines(
                     line: scan_line,
                     col,
                     text: snippet(enc, text),
+                    nul,
                 }) {
                     stop = true;
                     return false;
