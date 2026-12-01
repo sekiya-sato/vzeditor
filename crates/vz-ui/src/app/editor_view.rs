@@ -114,8 +114,26 @@ impl VzEditorApp {
             });
 
         if let Some(url) = clicked_url {
-            ctx.open_url(egui::OpenUrl::new_tab(&url));
+            self.open_markdown_link(ctx, &url);
+        }
+    }
+
+    /// Markdown ビューのリンクを開く。別の Markdown ファイルなら VZ で開き、それ以外はブラウザで開く。
+    pub(super) fn open_markdown_link(&mut self, ctx: &egui::Context, url: &str) {
+        let base = self.cur_buf().file_path.as_deref();
+        let Some(path) = markdown_link_path(base, url) else {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
             self.status_message = format!("リンクを開きました: {url}");
+            return;
+        };
+        if !path.is_file() {
+            self.status_message = format!("リンク先が見つかりません: {}", path.display());
+            return;
+        }
+        if self.open_file_in_buffer(path) {
+            // リンク元と同じくビューで表示する
+            self.cur_slot_mut().markdown.visible = true;
+            self.mark_md_scroll_dirty();
         }
     }
 
@@ -1085,9 +1103,105 @@ impl VzEditorApp {
     }
 }
 
+/// Markdown のリンク先が Markdown ファイル（`.md` / `.markdown`）ならそのパスを返す。
+/// 相対パスは `base`（リンク元のファイル）のフォルダから解決し、`#見出し`・`?…` と `%XX` を外す。
+/// `http:` などファイル以外のスキームや、ページ内リンク（`#…` だけ）は None。
+fn markdown_link_path(base: Option<&Path>, url: &str) -> Option<PathBuf> {
+    let url = url.trim();
+    let end = url.find(['#', '?']).unwrap_or(url.len());
+    let mut target = &url[..end];
+    if let Some(rest) = target
+        .get(..7)
+        .filter(|s| s.eq_ignore_ascii_case("file://"))
+        .map(|_| &target[7..])
+    {
+        // file:///C:/x.md → C:/x.md、file:///home/x.md → /home/x.md
+        let drive = rest.as_bytes().get(2) == Some(&b':') && rest.starts_with('/');
+        target = if drive { &rest[1..] } else { rest };
+    } else if let Some((scheme, _)) = target.split_once(':') {
+        // C:\x.md のドライブ名（1 文字）はスキームではない
+        let is_scheme = scheme.len() > 1
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        if is_scheme {
+            return None;
+        }
+    }
+    if target.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(percent_decode(target));
+    let is_md = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+    if !is_md {
+        return None;
+    }
+    match base.and_then(Path::parent) {
+        Some(dir) if path.is_relative() => Some(dir.join(path)),
+        _ => Some(path),
+    }
+}
+
+/// `%XX` を元のバイトに戻す（UTF-8 として解釈し、不正なら置換文字）。
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .filter(|_| bytes[i] == b'%')
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        if let Some(b) = hex {
+            out.push(b);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn markdown_link_path_resolves_md_files_only() {
+        let base = Path::new("/doc/README.md");
+        assert_eq!(
+            markdown_link_path(Some(base), "docs/基本設計.md#キー"),
+            Some(PathBuf::from("/doc").join("docs/基本設計.md"))
+        );
+        assert_eq!(
+            markdown_link_path(Some(base), "a%20b.MARKDOWN"),
+            Some(PathBuf::from("/doc").join("a b.MARKDOWN"))
+        );
+        assert_eq!(
+            markdown_link_path(None, "file:///C:/x/y.md"),
+            Some(PathBuf::from("C:/x/y.md"))
+        );
+        assert_eq!(
+            markdown_link_path(None, "file:///home/u/y.md"),
+            Some(PathBuf::from("/home/u/y.md"))
+        );
+        assert_eq!(
+            markdown_link_path(Some(base), "https://example.com/a.md"),
+            None
+        );
+        assert_eq!(markdown_link_path(Some(base), "mailto:a@example.com"), None);
+        assert_eq!(markdown_link_path(Some(base), "#見出し"), None);
+        assert_eq!(markdown_link_path(Some(base), "image.png"), None);
+        assert_eq!(
+            markdown_link_path(None, "rel.md"),
+            Some(PathBuf::from("rel.md"))
+        );
+    }
 
     #[test]
     fn search_hit_text_keeps_selected_characters_white() {

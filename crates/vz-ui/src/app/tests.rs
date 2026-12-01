@@ -1679,6 +1679,69 @@ fn test_f11_copies_current_line_up_to_last_dot() {
 }
 
 #[test]
+fn test_f12_opens_file_menu_in_both_schemes_and_filer() {
+    let none = mods(false, false);
+    for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+        let mut app = make_sakura_app("abc");
+        app.key_scheme = scheme;
+        let ctx = egui::Context::default();
+        run_editor(&ctx, &mut app, none, vec![key_with(Key::F12, none)]);
+        assert_eq!(app.open_menu, Some(TopMenu::File));
+        assert_eq!(app.cur_buf().cursor_pos(), (0, 0));
+        // 開いている間の F12 は閉じる（同じ Context だと押したままの repeat になる）
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![key_with(Key::F12, none)],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.handle_menu_events(ctx));
+        assert_eq!(app.open_menu, None);
+    }
+    let mut app = make_test_app();
+    app.mode = AppMode::Filer;
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        events: vec![key_with(Key::F12, none)],
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| app.handle_filer_events(ctx));
+    assert_eq!(app.open_menu, Some(TopMenu::File));
+    assert_eq!(app.mode, AppMode::Filer);
+}
+
+#[test]
+fn test_markdown_link_to_md_opens_in_vz() {
+    let dir = fresh_test_dir("vz_md_link");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let from = dir.join("a.md");
+    fs::write(&from, "[b](sub/b%20c.md#x)").unwrap();
+    fs::write(dir.join("sub").join("b c.md"), "# B").unwrap();
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_file(&from).unwrap())];
+    app.cur_slot_mut().markdown.visible = true;
+    let ctx = egui::Context::default();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.open_markdown_link(ctx, "sub/b%20c.md#x");
+    });
+    assert_eq!(app.buffers.len(), 2);
+    assert_eq!(app.active_buf, 1);
+    assert!(app
+        .cur_buf()
+        .file_path
+        .as_ref()
+        .unwrap()
+        .ends_with("b c.md"));
+    assert!(app.cur_slot().markdown.visible);
+    // 見つからない Markdown はブラウザへ渡さず知らせる
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.open_markdown_link(ctx, "none.md");
+    });
+    assert_eq!(app.buffers.len(), 2);
+    assert!(app.status_message.contains("見つかりません"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_huge_wrap_cache_matches_full_wrap() {
     let dir = std::env::temp_dir().join(format!("vz_app_hugewrap_{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();

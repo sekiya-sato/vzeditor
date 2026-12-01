@@ -49,6 +49,7 @@ impl VzEditorApp {
                         ("貼付", Paste),
                     ]);
                     keys[10] = ("特殊", CopySpecialLine);
+                    keys[11] = ("メニュー", OpenMenu);
                 }
                 FKeyLayer::Shift => {
                     keys[2] = ("前検索", RepeatSearch(true));
@@ -96,7 +97,10 @@ impl VzEditorApp {
                 keys[2] = NONE;
                 keys[3] = ("終了", Quit);
             }
-            FKeyLayer::Normal => keys[10] = ("特殊", CopySpecialLine),
+            FKeyLayer::Normal => {
+                keys[10] = ("特殊", CopySpecialLine);
+                keys[11] = ("メニュー", OpenMenu);
+            }
         }
         keys
     }
@@ -116,7 +120,7 @@ impl VzEditorApp {
             ("編集戻", BackToEditor),
             ("終了", Quit),
             ("", Nop),
-            ("", Nop),
+            ("メニュー", OpenMenu),
         ];
         if layer == FKeyLayer::Alt {
             keys[3] = ("終了", Quit);

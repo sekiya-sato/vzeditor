@@ -34,6 +34,7 @@ impl VzEditorApp {
                                     .font(FontId::monospace(13.0))
                                     .strong(),
                             )
+                            .sense(Sense::CLICK)
                             .corner_radius(CornerRadius::same(2)),
                         );
                         if badge_resp.clicked() {
@@ -73,6 +74,7 @@ impl VzEditorApp {
                                         .font(FontId::monospace(12.5))
                                         .strong(),
                                     )
+                                    .sense(Sense::CLICK)
                                     .corner_radius(CornerRadius::same(2)),
                                 )
                                 .on_hover_text(
@@ -725,7 +727,9 @@ fn browser_tab_name(number: Option<usize>, label: &str) -> String {
     }
 }
 
+/// バッファ帯のタブ。キーボードのフォーカスを受けない（クリック後もエディターのキー操作を止めない）。
 fn strip_tab(ui: &mut egui::Ui, title: String, active: bool, sense: Sense) -> egui::Response {
+    let sense = sense - Sense::FOCUSABLE;
     ui.add(
         egui::Button::new(
             egui::RichText::new(title)

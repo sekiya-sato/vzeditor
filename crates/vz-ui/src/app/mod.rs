@@ -114,6 +114,8 @@ enum EditorAction {
     CopySpecialLine,
     /// 検索ハイライトの切替（Ctrl+F3）
     ToggleSearchHighlight,
+    /// 「ファイル」メニューを開く（F12。両方式共通）
+    OpenMenu,
     /// 終了（Alt+F4。ctx が要るので F キー欄の側で request_quit を呼ぶ）
     Quit,
     /// 割り当てなし（F キー欄の空欄）
@@ -132,6 +134,8 @@ enum FilerAction {
     CycleSort,
     BackToEditor,
     Quit,
+    /// 「ファイル」メニューを開く（F12）
+    OpenMenu,
     /// 割り当てなし（F キー欄の空欄）
     Nop,
 }

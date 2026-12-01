@@ -73,6 +73,7 @@ impl VzEditorApp {
             EditorAction::RepeatSearch(up) => self.repeat_search(up),
             EditorAction::DuplicateLine => self.sakura_duplicate_line(),
             EditorAction::ToggleSearchHighlight => self.toggle_search_highlight(),
+            EditorAction::OpenMenu => self.open_top_menu(TopMenu::File),
             EditorAction::Quit | EditorAction::Nop => {}
         }
     }
@@ -202,6 +203,7 @@ impl VzEditorApp {
             FilerAction::Quit => {
                 self.request_quit(ctx);
             }
+            FilerAction::OpenMenu => self.open_top_menu(TopMenu::File),
             FilerAction::Nop => {}
         }
     }
@@ -382,6 +384,14 @@ impl VzEditorApp {
                             self.run_macro_command(command);
                         }
                         if self.mode != AppMode::Editor || self.filer_modal.is_some() {
+                            return;
+                        }
+                        continue;
+                    }
+                    // F12: 「ファイル」メニューへ（両方式共通。キーマクロには記録しない）
+                    if key == Key::F12 && !ctrl && !modifiers.alt && !modifiers.shift {
+                        if !repeat {
+                            self.execute_editor_action(EditorAction::OpenMenu);
                             return;
                         }
                         continue;
@@ -776,7 +786,10 @@ impl VzEditorApp {
                     // Function keys F1..F10
                     if let Some(action) = Self::filer_fkey_action(key) {
                         self.execute_filer_action(ctx, action);
-                        if self.mode == AppMode::Editor || self.filer_modal.is_some() {
+                        if self.mode == AppMode::Editor
+                            || self.filer_modal.is_some()
+                            || self.open_menu.is_some()
+                        {
                             return;
                         }
                         continue;

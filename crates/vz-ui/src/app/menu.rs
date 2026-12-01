@@ -818,6 +818,15 @@ impl VzEditorApp {
                 if ctrl || modifiers.alt {
                     continue;
                 }
+                // F12 はメニューを開くキー。開いている間に押すとメニューを閉じる
+                if key == Key::F12 {
+                    if !repeat {
+                        self.open_menu = None;
+                        self.open_submenu = None;
+                        return;
+                    }
+                    continue;
+                }
                 let entries = self.build_menu_entries(active_menu);
                 if let Some(items) = self.open_submenu_items(&entries) {
                     // サブメニューを開いている間: 上下で移動、← / Esc で閉じる、→ で次のメニュー
