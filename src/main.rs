@@ -78,6 +78,7 @@ fn main() -> eframe::Result<()> {
 
     let native_options = eframe::NativeOptions {
         viewport,
+        event_loop_builder: event_loop_builder(),
         ..Default::default()
     };
 
@@ -93,6 +94,20 @@ fn main() -> eframe::Result<()> {
             )))
         }),
     )
+}
+
+/// Windows: IME が処理したキーを操作キーとして受け取らないよう、メッセージを先に振り分ける。
+#[cfg(windows)]
+fn event_loop_builder() -> Option<eframe::EventLoopBuilderHook> {
+    Some(Box::new(|builder| {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        builder.with_msg_hook(vz_platform::keyboard::filter_ime_processed_key);
+    }))
+}
+
+#[cfg(not(windows))]
+fn event_loop_builder() -> Option<eframe::EventLoopBuilderHook> {
+    None
 }
 
 fn regular_startup(args: Vec<std::ffi::OsString>) -> (StartupRestore, Vec<PathBuf>) {

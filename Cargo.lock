@@ -4544,6 +4544,7 @@ dependencies = [
  "vz-core",
  "vz-platform",
  "vz-ui",
+ "winit",
  "winresource",
 ]
 

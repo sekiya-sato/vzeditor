@@ -44,6 +44,10 @@ vz-config.workspace = true
 vz-platform.workspace = true
 vz-ui.workspace = true
 
+# Windows: IME 処理済みキーを振り分けるメッセージフック（eframe が使う winit と同じ版）
+[target.'cfg(windows)'.dependencies]
+winit = { version = "0.30", default-features = false }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
 signal-hook = "0.3"
