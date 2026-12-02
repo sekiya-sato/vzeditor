@@ -35,7 +35,7 @@ use eframe::egui::{
     StrokeKind, Vec2,
 };
 use restore::SavedRestoreAnswer;
-use search::{highlight_ranges, SearchDialog, SearchState};
+use search::{highlight_ranges, SearchDialog, SearchDirection, SearchState};
 use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -107,8 +107,8 @@ enum EditorAction {
     Paste,
     BeginSelect,
     CloseBuffer,
-    /// 次を検索（F3）または前を検索（Shift+F3）
-    RepeatSearch(bool),
+    /// F3 または Shift+F3 で検索する。
+    RepeatSearch(SearchDirection),
     /// 行の複製（Shift+F10）
     DuplicateLine,
     CopySpecialLine,

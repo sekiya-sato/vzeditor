@@ -2,6 +2,7 @@
 
 use super::*;
 use std::sync::mpsc::{self, TryRecvError};
+use std::time::{Duration, Instant};
 use vz_core::grep::{self, GrepOptions, GrepOutput, GrepResults};
 use vz_core::search::{SearchOptions, SearchPattern};
 
@@ -26,8 +27,37 @@ impl SearchDialog {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SearchDirection {
+    Down,
+    Up,
+    DownThenUp,
+}
+
+impl SearchDirection {
+    fn retry_up(self, elapsed: Duration) -> bool {
+        self == Self::DownThenUp && elapsed < Duration::from_secs(2)
+    }
+
+    pub(super) fn find<T>(self, mut find: impl FnMut(bool) -> Option<T>) -> Option<(T, bool)> {
+        if self != Self::DownThenUp {
+            let up = self == Self::Up;
+            return find(up).map(|hit| (hit, up));
+        }
+
+        let started = Instant::now();
+        find(false).map(|hit| (hit, false)).or_else(|| {
+            if self.retry_up(started.elapsed()) {
+                find(true).map(|hit| (hit, true))
+            } else {
+                None
+            }
+        })
+    }
+}
+
 enum DialogAction {
-    Find(bool),
+    Find(SearchDirection),
     Mark,
     Replace,
     ReplaceAll,
@@ -184,24 +214,27 @@ impl SearchState {
         } else {
             let can_find = matches!(dialog, SearchDialog::Find | SearchDialog::Replace);
             // consume_key は余分な Shift を無視するので、Shift 付きのキーを先に判定する。
-            let (forward, backward) = ctx.input_mut(|i| {
+            let (forward, backward, f3) = ctx.input_mut(|i| {
                 let backward = i.consume_key(egui::Modifiers::SHIFT, Key::Enter)
                     || (can_find && i.consume_key(egui::Modifiers::SHIFT, Key::F3));
-                let forward = !backward
-                    && (i.consume_key(egui::Modifiers::NONE, Key::Enter)
-                        || (can_find && i.consume_key(egui::Modifiers::NONE, Key::F3)));
-                (forward, backward)
+                let forward = !backward && i.consume_key(egui::Modifiers::NONE, Key::Enter);
+                let f3 = can_find
+                    && !backward
+                    && !forward
+                    && i.consume_key(egui::Modifiers::NONE, Key::F3);
+                (forward, backward, f3)
             });
-            match (dialog, forward, backward) {
-                (SearchDialog::Jump, true, _) => Some(DialogAction::Jump),
-                (SearchDialog::Grep, true, _) if self.grep_job.is_none() => {
+            match (dialog, forward, backward, f3) {
+                (_, _, _, true) => Some(DialogAction::Find(SearchDirection::DownThenUp)),
+                (SearchDialog::Jump, true, _, _) => Some(DialogAction::Jump),
+                (SearchDialog::Grep, true, _, _) if self.grep_job.is_none() => {
                     Some(DialogAction::Grep)
                 }
-                (SearchDialog::Find | SearchDialog::Replace, true, _) => {
-                    Some(DialogAction::Find(false))
+                (SearchDialog::Find | SearchDialog::Replace, true, _, _) => {
+                    Some(DialogAction::Find(SearchDirection::Down))
                 }
-                (SearchDialog::Find | SearchDialog::Replace, _, true) => {
-                    Some(DialogAction::Find(true))
+                (SearchDialog::Find | SearchDialog::Replace, _, true, _) => {
+                    Some(DialogAction::Find(SearchDirection::Up))
                 }
                 _ => None,
             }
@@ -313,10 +346,11 @@ impl SearchState {
                                     });
                                     ui.horizontal_wrapped(|ui| {
                                         if ui.button("上検索").clicked() {
-                                            action = Some(DialogAction::Find(true));
+                                            action = Some(DialogAction::Find(SearchDirection::Up));
                                         }
                                         if ui.add(primary_button("下検索")).clicked() {
-                                            action = Some(DialogAction::Find(false));
+                                            action =
+                                                Some(DialogAction::Find(SearchDirection::Down));
                                         }
                                         if ui
                                             .button(if can_mark {
@@ -642,14 +676,16 @@ impl VzEditorApp {
         }
     }
 
-    fn find_match(&mut self, pattern: &SearchPattern, up: bool) -> bool {
+    fn find_match(&mut self, pattern: &SearchPattern, direction: SearchDirection) -> bool {
         self.search.highlight = Some(pattern.clone());
         if self.cur_buf().is_huge() {
             // 巨大ファイルは裏のスレッドで探し、見つかったら選択する
-            self.start_huge_find(pattern, up, self.search.wrap);
+            self.start_huge_find(pattern, direction, self.search.wrap);
             return true;
         }
-        if let Some((start, end)) = pattern.find(self.cur_buf(), up, self.search.wrap) {
+        if let Some(((start, end), _)) =
+            direction.find(|up| pattern.find(self.cur_buf(), up, self.search.wrap))
+        {
             self.cur_slot_mut().markdown.visible = false;
             self.apply_search_hit(start, end, false);
             true
@@ -674,12 +710,12 @@ impl VzEditorApp {
         self.status_message = format!("検索結果　{}行 {}桁", start.0 + 1, start.1 + 1);
     }
 
-    pub(super) fn repeat_search(&mut self, up: bool) {
+    pub(super) fn repeat_search(&mut self, direction: SearchDirection) {
         self.search.message.clear();
         match self.search.pattern() {
             Ok(pattern) => {
                 self.remember_query();
-                self.find_match(&pattern, up);
+                self.find_match(&pattern, direction);
             }
             Err(message) => self.status_message = message,
         }
@@ -749,7 +785,7 @@ impl VzEditorApp {
                 None
             };
             let Some(output) = output else {
-                self.find_match(pattern, false);
+                self.find_match(pattern, SearchDirection::Down);
                 return Ok(());
             };
             if output.is_empty() && start != end {
@@ -762,7 +798,7 @@ impl VzEditorApp {
             if self.cur_buf().is_huge() {
                 let cursor = self.cur_buf().cursor_pos();
                 self.cur_buf_mut().select_range(cursor, cursor);
-                self.start_huge_find(pattern, false, wrap);
+                self.start_huge_find(pattern, SearchDirection::Down, wrap);
                 self.status_message = "1件を置換しました（次を検索中）".into();
                 self.search.message = self.status_message.clone();
                 return Ok(());
@@ -916,11 +952,11 @@ impl VzEditorApp {
         action: DialogAction,
     ) -> Result<(), String> {
         match action {
-            DialogAction::Find(up) => {
+            DialogAction::Find(direction) => {
                 let pattern = self.search.pattern()?;
                 self.remember_query();
                 self.search.highlight_enabled = true;
-                if self.find_match(&pattern, up) && self.search.auto_close {
+                if self.find_match(&pattern, direction) && self.search.auto_close {
                     self.search.close();
                 }
             }
@@ -1081,7 +1117,7 @@ mod tests {
         app.open_search_dialog(SearchDialog::Find);
         for word in ["猫", "犬", "猫"] {
             app.search.query = word.into();
-            app.perform_search_action(&ctx, DialogAction::Find(false))
+            app.perform_search_action(&ctx, DialogAction::Find(SearchDirection::Down))
                 .unwrap();
         }
         input_frame(&ctx, &mut app, vec![]);
@@ -1142,7 +1178,7 @@ mod tests {
         for query in ["猫", "犬"] {
             first.search.query = query.into();
             first
-                .perform_search_action(&first_ctx, DialogAction::Find(false))
+                .perform_search_action(&first_ctx, DialogAction::Find(SearchDirection::Down))
                 .unwrap();
         }
         for expected in ["犬", "猫"] {
@@ -1258,6 +1294,36 @@ mod tests {
     }
 
     #[test]
+    fn f3_retries_up_after_a_quick_downward_miss_in_both_schemes() {
+        for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+            let ctx = egui::Context::default();
+            let mut app = app_with_text("猫\n猫\n末尾");
+            app.key_scheme = scheme;
+            app.search.query = "猫".into();
+            app.cur_buf_mut().set_cursor(2, 0);
+
+            input_frame(
+                &ctx,
+                &mut app,
+                vec![key_event(Key::F3, egui::Modifiers::NONE)],
+            );
+            assert_eq!(app.cur_buf().selection_range(), Some(((1, 0), (1, 1))));
+            assert!(app.search.message.is_empty());
+            assert_eq!(app.status_message, "検索結果　2行 1桁");
+        }
+    }
+
+    #[test]
+    fn f3_retry_requires_a_downward_search_under_two_seconds() {
+        let two_seconds = Duration::from_secs(2);
+        assert!(SearchDirection::DownThenUp.retry_up(two_seconds - Duration::from_nanos(1)));
+        assert!(!SearchDirection::DownThenUp.retry_up(two_seconds));
+        assert!(!SearchDirection::DownThenUp.retry_up(two_seconds + Duration::from_nanos(1)));
+        assert!(!SearchDirection::Down.retry_up(Duration::ZERO));
+        assert!(!SearchDirection::Up.retry_up(Duration::ZERO));
+    }
+
+    #[test]
     fn f3_searches_in_both_find_and_replace_dialogs() {
         for dialog in [SearchDialog::Find, SearchDialog::Replace] {
             let ctx = egui::Context::default();
@@ -1279,6 +1345,34 @@ mod tests {
                 vec![key_event(Key::F3, egui::Modifiers::SHIFT)],
             );
             assert_eq!(app.cur_buf().selection_range(), Some(((0, 0), (0, 1))));
+        }
+    }
+
+    #[test]
+    fn f3_retries_up_in_both_search_dialogs() {
+        for dialog in [SearchDialog::Find, SearchDialog::Replace] {
+            let ctx = egui::Context::default();
+            let mut app = app_with_text("猫\n末尾");
+            app.cur_buf_mut().set_cursor(1, 0);
+            app.search.query = "猫".into();
+            app.open_search_dialog(dialog);
+            input_frame(&ctx, &mut app, vec![]);
+
+            input_frame(
+                &ctx,
+                &mut app,
+                vec![key_event(Key::Enter, egui::Modifiers::NONE)],
+            );
+            assert!(app.cur_buf().selection_range().is_none());
+            assert!(app.search.is_open());
+
+            input_frame(
+                &ctx,
+                &mut app,
+                vec![key_event(Key::F3, egui::Modifiers::NONE)],
+            );
+            assert_eq!(app.cur_buf().selection_range(), Some(((0, 0), (0, 1))));
+            assert!(!app.search.is_open());
         }
     }
 
@@ -1305,7 +1399,7 @@ mod tests {
         let mut app = app_with_text("a12 b3");
         app.search.query = r"\d+".into();
         app.search.options.regex = true;
-        app.repeat_search(false);
+        app.repeat_search(SearchDirection::Down);
         assert_eq!(app.cur_buf().selection_range(), Some(((0, 1), (0, 3))));
         app.open_search_dialog(SearchDialog::Find);
         assert_eq!(app.search.query, r"\d+");
@@ -1391,7 +1485,7 @@ mod tests {
         let mut app = app_with_text("猫a猫\n犬");
         assert!(app.search.highlight().is_none());
         app.search.query = "猫".into();
-        app.repeat_search(false);
+        app.repeat_search(SearchDirection::Down);
         let pattern = app.search.highlight().expect("検索後はハイライトする");
         assert_eq!(highlight_ranges(pattern, "猫a猫", 0, 3), [(0, 1), (2, 3)]);
         // 折り返した 2 行目（桁 2..3）では、その行の先頭からの位置になる
@@ -1476,7 +1570,7 @@ mod tests {
         fs::write(&path, "first\r\n字 猫").unwrap();
         app.open_search_dialog(SearchDialog::Find);
         app.search.query = "猫".into();
-        app.perform_search_action(&ctx, DialogAction::Find(false))
+        app.perform_search_action(&ctx, DialogAction::Find(SearchDirection::Down))
             .unwrap();
         app.search.close();
         app.open_search_dialog(SearchDialog::Grep);
