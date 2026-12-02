@@ -2017,6 +2017,62 @@ fn test_sakura_new_close_and_unassigned_f5() {
 }
 
 #[test]
+fn test_ctrl_w_closes_file_and_ctrl_tab_switches_in_both_schemes() {
+    for sakura in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = make_sakura_app("abc");
+        if !sakura {
+            app.key_scheme = KeyScheme::Vz;
+        }
+        let (none, ctrl, cs) = (mods(false, false), mods(true, false), mods(true, true));
+        run_editor(&ctx, &mut app, none, vec![key_with(Key::F2, none)]);
+        assert_eq!((app.buffers.len(), app.active_buf), (2, 1));
+
+        // Ctrl+Tab / Ctrl+Shift+Tab: バッファ切替
+        run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::Tab, ctrl)]);
+        assert_eq!(app.active_buf, 0, "sakura={sakura}");
+        run_editor(&ctx, &mut app, cs, vec![key_with(Key::Tab, cs)]);
+        assert_eq!(app.active_buf, 1, "sakura={sakura}");
+
+        // Ctrl+Shift+W は割り当てなし（離さないと次の W がリピート扱いになる）
+        let release_w = Event::Key {
+            key: Key::W,
+            physical_key: Some(Key::W),
+            pressed: false,
+            repeat: false,
+            modifiers: cs,
+        };
+        run_editor(
+            &ctx,
+            &mut app,
+            cs,
+            vec![key_with(Key::W, cs), release_w.clone()],
+        );
+        assert_eq!(
+            (app.buffers.len(), app.active_buf),
+            (2, 1),
+            "sakura={sakura}"
+        );
+
+        // Ctrl+W: ファイルを閉じる（未保存なら確認）
+        run_editor(
+            &ctx,
+            &mut app,
+            ctrl,
+            vec![key_with(Key::W, ctrl), release_w],
+        );
+        assert_eq!(app.buffers.len(), 1, "sakura={sakura}");
+        assert_eq!(app.cur_buf().text_lines(), vec!["abc"]);
+        app.cur_buf_mut().insert_text("x");
+        run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::W, ctrl)]);
+        assert!(
+            matches!(app.filer_modal, Some(FilerModal::ConfirmCloseBuffer { .. })),
+            "sakura={sakura}"
+        );
+    }
+}
+
+#[test]
 fn test_insert_key_toggles_overwrite_in_both_schemes() {
     for sakura in [false, true] {
         let ctx = egui::Context::default();
@@ -2076,7 +2132,13 @@ fn test_sakura_select_all_cut_undo_and_escape() {
 
     // Esc: 選択中は解除、選択が無ければファイラーへ
     let none = mods(false, false);
-    run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::W, ctrl)]);
+    let shift = mods(false, true);
+    run_editor(
+        &ctx,
+        &mut app,
+        shift,
+        vec![key_with(Key::ArrowRight, shift)],
+    );
     assert!(app.cur_buf().has_selection());
     run_editor(&ctx, &mut app, none, vec![key_with(Key::Escape, none)]);
     assert!(!app.cur_buf().has_selection());

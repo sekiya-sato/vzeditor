@@ -138,7 +138,7 @@ impl VzEditorApp {
                 },
                 MenuEntry::Item {
                     label: "ファイルを閉じる",
-                    shortcut: "Shift+F4",
+                    shortcut: "Ctrl+W / Shift+F4",
                     action: MenuAction::CloseBuffer,
                     enabled: true,
                 },
@@ -454,7 +454,7 @@ impl VzEditorApp {
                 MenuEntry::Separator,
                 MenuEntry::Item {
                     label: "次のバッファへ切替",
-                    shortcut: sc("Ctrl+Tab", "Ctrl+W"),
+                    shortcut: "Ctrl+Tab",
                     action: MenuAction::NextBuffer,
                     enabled: self.buffers.len() > 1,
                 },

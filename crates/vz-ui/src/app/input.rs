@@ -431,6 +431,23 @@ impl VzEditorApp {
                         }
                         continue;
                     }
+                    // Ctrl+W: ファイルを閉じる、Ctrl+Tab / Ctrl+Shift+Tab: バッファ切替（両方式共通）
+                    if ctrl
+                        && !modifiers.alt
+                        && (key == Key::Tab || (key == Key::W && !modifiers.shift))
+                    {
+                        suppress_text_this_frame = true;
+                        self.prefix = PrefixKey::None;
+                        if key == Key::Tab {
+                            self.switch_buffer_step(if modifiers.shift { -1 } else { 1 });
+                        } else if !repeat {
+                            self.execute_editor_action(EditorAction::CloseBuffer);
+                            if self.filer_modal.is_some() {
+                                return;
+                            }
+                        }
+                        continue;
+                    }
 
                     if key == Key::F11 {
                         if !ctrl && !modifiers.alt && !modifiers.shift && !repeat {
@@ -632,11 +649,6 @@ impl VzEditorApp {
                                     self.cur_buf_mut().move_word_right();
                                     self.need_scroll_to_cursor = true;
                                 }
-                                true
-                            }
-                            // Multi-buffer switch (裏画面切替): Ctrl+W / Ctrl+Shift+W
-                            Key::W => {
-                                self.switch_buffer_step(if modifiers.shift { -1 } else { 1 });
                                 true
                             }
                             // Delete current line: Ctrl+Y

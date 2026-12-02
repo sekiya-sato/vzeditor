@@ -305,12 +305,6 @@ impl VzEditorApp {
             return true;
         }
 
-        // バッファ切替は Markdown ビューでも使えるよう、ビューのキー処理より先に扱う
-        if ctrl && key == Key::Tab {
-            self.switch_buffer_step(if shift { -1 } else { 1 });
-            return true;
-        }
-
         if in_md_view {
             return self.md_view_key(key, ctrl);
         }
@@ -400,7 +394,6 @@ impl VzEditorApp {
                     self.cur_buf_mut().select_all();
                     self.status_message = "すべて選択しました".to_string();
                 }
-                Key::W => self.cur_buf_mut().select_word_at_cursor(),
                 Key::P if !shift => self.open_print_dialog(),
                 Key::E if shift => {
                     if !self.view_mode_guard() {

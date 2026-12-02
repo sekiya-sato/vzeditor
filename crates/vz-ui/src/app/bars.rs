@@ -40,7 +40,7 @@ impl VzEditorApp {
                         if badge_resp.clicked() {
                             switch_next_clicked = true;
                         }
-                        badge_resp.on_hover_text("Ctrl+W またはクリックでバッファ切替");
+                        badge_resp.on_hover_text("Ctrl+Tab またはクリックでバッファ切替");
 
                         ui.add_space(6.0);
 

@@ -91,15 +91,15 @@ vz [オプション] [ファイル...]
 | :--- | :--- | :--- |
 | 新規 / 開く | `Ctrl+N`・`F2` / `Ctrl+O` | `F2` / メニュー |
 | 上書き保存 / 名前を付けて保存 | `Ctrl+S` / `Ctrl+Shift+S` | `F10`・`Ctrl+K` → `D` / メニュー |
-| ファイルを閉じる | `Shift+F4`（未保存なら確認） | 同左 |
+| ファイルを閉じる | `Ctrl+W`・`Shift+F4`（未保存なら確認） | 同左 |
 | 挿入 / 上書きの切替 | `Ins` | 同左 |
 | 元に戻す / やり直し | `Ctrl+Z` / `Ctrl+Y` | メニュー |
 | 切り取り / コピー / 貼り付け | `Ctrl+X`・`F7` / `Ctrl+C`・`F8` / `Ctrl+V`・`F9`（選択なしは現在行） | なし / なし / `Ctrl+V` |
-| 範囲選択 | `Shift`+移動、`F6`、`Ctrl+A`、`Ctrl+W`、マウス | ダブルクリック（単語）・トリプルクリック（行） |
+| 範囲選択 | `Shift`+移動、`F6`、`Ctrl+A`、マウス | ダブルクリック（単語）・トリプルクリック（行） |
 | インデント / 逆インデント | 選択中の `Tab` / `Shift+Tab` | 同左 |
 | 行の切り取り / 削除 | `Ctrl+E` / `Ctrl+Shift+E` | なし / `Ctrl+Y`・`F6` |
 | カーソル移動 | 矢印、`Ctrl+←→` 単語、`Home` / `End`、`Ctrl+Home` / `End` | `Ctrl+E/S/D/X`、`Ctrl+A` / `Ctrl+F`・`F7` / `F8` 単語、`Ctrl+R` 前ページ、`F5` 行末、`Ctrl+Q` → `S/D/R/C` |
-| バッファ切替 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+W` / `Ctrl+Shift+W` |
+| バッファ切替 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 同左 |
 | 2画面ファイラー | `Esc`（選択中は選択解除） | `Esc`・`F9`・`Ctrl+K` → `Q` |
 | Markdown 編集 / ビュー | `Ctrl+Shift+V`・`Alt+P` | `Alt+P`・`Ctrl+K` → `V` |
 | 検索 / 置換 / Grep / 行ジャンプ | `Ctrl+F` / `Ctrl+R` / `Ctrl+G` / `Ctrl+J` | `Alt+F` / `Alt+R` / `Alt+G` / `Alt+J` |
