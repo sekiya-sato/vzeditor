@@ -1,6 +1,7 @@
 //! 編集中のテキストを Claude Code / Codex のデスクトップアプリへ送る（Alt+C → C / X）。
 //! GitHub Desktop には、表示中（カレント）のリポジトリの Push を指示する（Alt+C → P。Ctrl+P / Cmd+P を押す）。
 //! Claude Code / Codex には新規セッションを指示できる（Alt+C → N / M。Ctrl+N / Cmd+N を押す）。
+//! 送信キーを押さず貼り付けだけにもできる（Alt+C → V / B）。
 //!
 //! どちらのアプリにも外部から入力欄へ文字を渡す API が無いため、次の手順で送る。
 //! 1. 修飾キー（Alt など）が離されるのを待つ（押したままだと Ctrl+V が Ctrl+Alt+V になる）
@@ -12,6 +13,7 @@
 //! アプリ内のフォーカスが入力欄にあることが前提（Electron は前面化時に直前のフォーカスへ戻る）。
 //! 処理は待ち時間を含むため別スレッドで行い、結果をチャネルで返す。
 
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
@@ -88,9 +90,8 @@ impl SendTarget {
 /// 送信結果（成功時は案内文、失敗時は理由）。
 pub type SendResult = Result<String, String>;
 
-/// 送る本文を作る。空白だけなら None。
-pub fn prepare_text(lines: &[String]) -> Option<String> {
-    let mut text = lines.join("\n");
+/// 送る本文を作る（末尾の空白・改行を除く）。空白だけなら None。
+pub fn prepare_text(mut text: String) -> Option<String> {
     let trimmed = text.trim_end_matches(['\n', '\r', ' ', '\t']);
     if trimmed.trim().is_empty() {
         return None;
@@ -101,11 +102,46 @@ pub fn prepare_text(lines: &[String]) -> Option<String> {
     Some(text)
 }
 
-/// 別スレッドで送信する。
-pub fn spawn_send(target: SendTarget, text: String) -> Receiver<SendResult> {
+/// 本文の前にファイルの場所（`絶対パス:開始行-終了行`）を置き、本文をコードブロックで囲む。
+/// `path` が None（無題）なら `(無題)`、`lines`（1 始まり、両端を含む）が None なら行番号を付けない。
+pub fn format_with_location(
+    path: Option<&Path>,
+    lines: Option<(usize, usize)>,
+    text: &str,
+) -> String {
+    let mut out = match path {
+        // Windows の正規化パス（\\?\C:\...）は普通の形へ戻す
+        Some(p) => {
+            let shown = p.to_string_lossy();
+            shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_string()
+        }
+        None => "(無題)".to_string(),
+    };
+    match lines {
+        Some((start, end)) if start == end => out.push_str(&format!(":{start}")),
+        Some((start, end)) => out.push_str(&format!(":{start}-{end}")),
+        None => {}
+    }
+    // 本文中の ``` より長い囲みにする
+    let longest = text
+        .lines()
+        .map(|l| l.trim_start().chars().take_while(|&c| c == '`').count())
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    let lang = path
+        .and_then(|p| p.extension())
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    out.push_str(&format!("\n{fence}{lang}\n{text}\n{fence}"));
+    out
+}
+
+/// 別スレッドで送信する。`submit` が false なら貼り付けだけで送信キーは押さない。
+pub fn spawn_send(target: SendTarget, text: String, submit: bool) -> Receiver<SendResult> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let _ = tx.send(platform::send(target, &text));
+        let _ = tx.send(platform::send(target, &text, submit));
     });
     rx
 }
@@ -121,13 +157,15 @@ fn command_sent(target: SendTarget) -> String {
     format!("{label} へ {name} を指示しました（結果は {label} で確認してください）")
 }
 
-/// 本文を送れたときの案内。
-fn text_sent(target: SendTarget, text: &str) -> String {
-    format!(
-        "{} へ送信しました（{} 文字）",
-        target.label(),
-        text.chars().count()
-    )
+/// 本文を送れた（`submit` が false なら貼り付けた）ときの案内。
+fn text_sent(target: SendTarget, text: &str, submit: bool) -> String {
+    let label = target.label();
+    let count = text.chars().count();
+    if submit {
+        format!("{label} へ送信しました（{count} 文字）")
+    } else {
+        format!("{label} へ貼り付けました（{count} 文字。送信は {label} で行ってください）")
+    }
 }
 
 // ---------------------------------------------------------------- Windows
@@ -318,7 +356,7 @@ mod platform {
         }
     }
 
-    pub fn send(target: SendTarget, text: &str) -> SendResult {
+    pub fn send(target: SendTarget, text: &str, submit: bool) -> SendResult {
         if !target.sends_text() {
             return press_command(target);
         }
@@ -357,14 +395,16 @@ mod platform {
         let ok_paste = send_keys(&ctrl_chord(VK_V));
         // 貼り付けの反映を待ってから送信
         sleep_ms(400);
+        // 貼り付けだけ（submit = false）なら送信キーは押さない
         let ok_enter = ok_paste
-            && unsafe { GetForegroundWindow() } == hwnd
-            && if target.submit_needs_modifier() {
-                // Codex: Ctrl+Enter
-                send_keys(&ctrl_chord(VK_RETURN))
-            } else {
-                send_keys(&[key_input(VK_RETURN, false), key_input(VK_RETURN, true)])
-            };
+            && (!submit
+                || unsafe { GetForegroundWindow() } == hwnd
+                    && if target.submit_needs_modifier() {
+                        // Codex: Ctrl+Enter
+                        send_keys(&ctrl_chord(VK_RETURN))
+                    } else {
+                        send_keys(&[key_input(VK_RETURN, false), key_input(VK_RETURN, true)])
+                    });
         sleep_ms(300);
 
         restore(&mut clipboard);
@@ -380,7 +420,7 @@ mod platform {
                 "{label} へ貼り付けましたが、途中でウィンドウが切り替わったため送信していません"
             ));
         }
-        Ok(text_sent(target, text))
+        Ok(text_sent(target, text, submit))
     }
 }
 
@@ -411,7 +451,7 @@ mod platform {
         }
     }
 
-    pub fn send(target: SendTarget, text: &str) -> SendResult {
+    pub fn send(target: SendTarget, text: &str, submit: bool) -> SendResult {
         let label = target.label();
         let app = target.app_name();
         // Option キーなどが離されるのを少し待つ
@@ -443,7 +483,9 @@ mod platform {
             .map_err(|e| format!("クリップボードに書き込めません: {e}"))?;
 
         // 貼り付けと Enter には「アクセシビリティ」の許可が必要。Codex は Cmd+Enter で送信する
-        let submit = if target.submit_needs_modifier() {
+        let submit_key = if !submit {
+            ""
+        } else if target.submit_needs_modifier() {
             "key code 36 using command down"
         } else {
             "key code 36"
@@ -454,7 +496,7 @@ mod platform {
              tell application \"System Events\"\n\
              keystroke \"v\" using command down\n\
              delay 0.4\n\
-             {submit}\n\
+             {submit_key}\n\
              end tell"
         );
         let result = osascript(&script);
@@ -464,7 +506,7 @@ mod platform {
         }
         activate_self();
         match result {
-            Ok(()) => Ok(text_sent(target, text)),
+            Ok(()) => Ok(text_sent(target, text, submit)),
             Err(e) => Err(format!(
                 "{label} へ送信できませんでした（アプリの起動と、システム設定のアクセシビリティ許可を確認してください）: {e}"
             )),
@@ -508,7 +550,7 @@ mod platform {
         Ok(())
     }
 
-    pub fn send(target: SendTarget, text: &str) -> SendResult {
+    pub fn send(target: SendTarget, text: &str, submit: bool) -> SendResult {
         let label = target.label();
         if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_none() {
             return Err(
@@ -545,12 +587,14 @@ mod platform {
         sleep_ms(250);
         run("xdotool", &["key", "--clearmodifiers", "ctrl+v"])?;
         sleep_ms(400);
-        let submit = if target.submit_needs_modifier() {
-            "ctrl+Return" // Codex
-        } else {
-            "Return"
-        };
-        run("xdotool", &["key", "--clearmodifiers", submit])?;
+        if submit {
+            let submit_key = if target.submit_needs_modifier() {
+                "ctrl+Return" // Codex
+            } else {
+                "Return"
+            };
+            run("xdotool", &["key", "--clearmodifiers", submit_key])?;
+        }
         sleep_ms(300);
         if let Some(old) = saved {
             let _ = set_clipboard(&old);
@@ -558,7 +602,7 @@ mod platform {
         if let Some(me) = me {
             let _ = run("xdotool", &["windowactivate", &me]);
         }
-        Ok(text_sent(target, text))
+        Ok(text_sent(target, text, submit))
     }
 }
 
@@ -603,11 +647,31 @@ mod tests {
 
     #[test]
     fn test_prepare_text() {
-        let lines = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(prepare_text(&lines(&["", "  "])), None);
+        assert_eq!(prepare_text("\n  ".to_string()), None);
         assert_eq!(
-            prepare_text(&lines(&["一行目", "二行目", "", ""])),
+            prepare_text("一行目\n二行目\n\n".to_string()),
             Some("一行目\n二行目".to_string())
+        );
+    }
+
+    #[test]
+    fn test_format_with_location() {
+        assert_eq!(
+            format_with_location(
+                Some(Path::new(r"\\?\C:\src\Main.RS")),
+                Some((10, 20)),
+                "fn a() {}"
+            ),
+            "C:\\src\\Main.RS:10-20\n```rs\nfn a() {}\n```"
+        );
+        assert_eq!(
+            format_with_location(Some(Path::new("/tmp/a")), Some((3, 3)), "x"),
+            "/tmp/a:3\n```\nx\n```"
+        );
+        // 本文に ``` があれば囲みを長くする。無題で行番号なし
+        assert_eq!(
+            format_with_location(None, None, "```md\nok\n```"),
+            "(無題)\n````\n```md\nok\n```\n````"
         );
     }
 }

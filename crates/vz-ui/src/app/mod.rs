@@ -57,7 +57,9 @@ use vz_core::huge::HugeDoc;
 use vz_core::print::{Orientation, PageSetup};
 use vz_platform::dialog::{spawn_open_dialog, spawn_save_dialog, DialogResult};
 use vz_platform::print::PrintResult;
-use vz_platform::send_to_app::{prepare_text, spawn_send, SendResult, SendTarget};
+use vz_platform::send_to_app::{
+    format_with_location, prepare_text, spawn_send, SendResult, SendTarget,
+};
 use vz_platform::virtual_desktop::{NativeWindow, VirtualDesktop, VirtualDesktopManager};
 use vz_platform::{clipboard, monitor};
 use wrap::WrapLayout;
@@ -276,8 +278,8 @@ enum MenuAction {
     TextOpacityUp,
     TextOpacityDown,
     TextOpacityReset,
-    SendToClaudeCode,
-    SendToCodex,
+    /// Claude Code / Codex へ本文を送る
+    SendText(SendTarget, SendOptions),
     PushGitHubDesktop,
     NewSessionClaudeCode,
     NewSessionCodex,
@@ -877,15 +879,40 @@ fn cell_width(ui: &egui::Ui, font_id: &FontId) -> f32 {
     })
 }
 
-/// Alt+C の2打目 → 送信先。C: Claude Code、X: Codex、P: GitHub Desktop の Push、
-/// N / M: Claude Code / Codex の新規セッション。Ctrl 付きは取り消し。
-fn send_target_for_key(key: Key, ctrl: bool) -> Option<SendTarget> {
-    match (key, ctrl) {
-        (Key::C, false) => Some(SendTarget::ClaudeCode),
-        (Key::X, false) => Some(SendTarget::Codex),
-        (Key::P, false) => Some(SendTarget::GitHubDesktop),
-        (Key::N, false) => Some(SendTarget::ClaudeCodeNewSession),
-        (Key::M, false) => Some(SendTarget::CodexNewSession),
+/// Claude Code / Codex へ本文を送るときの送り方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct SendOptions {
+    /// 本文の前にファイルの場所（絶対パス:行）を付け、本文をコードブロックで囲む
+    with_location: bool,
+    /// 貼り付けだけで送信キーを押さない
+    paste_only: bool,
+}
+
+/// Alt+C の2打目 → 送信先と送り方。C / X: Claude Code / Codex へ送信、V / B: 貼り付けのみ
+/// （Shift 付きはどちらも場所付き）、P: GitHub Desktop の Push、N / M: Claude Code / Codex の新規セッション。
+/// Ctrl 付きは取り消し。
+fn send_target_for_key(key: Key, ctrl: bool, shift: bool) -> Option<(SendTarget, SendOptions)> {
+    if ctrl {
+        return None;
+    }
+    let text = |target, paste_only| {
+        Some((
+            target,
+            SendOptions {
+                with_location: shift,
+                paste_only,
+            },
+        ))
+    };
+    let command = |target| Some((target, SendOptions::default()));
+    match key {
+        Key::C => text(SendTarget::ClaudeCode, false),
+        Key::X => text(SendTarget::Codex, false),
+        Key::V => text(SendTarget::ClaudeCode, true),
+        Key::B => text(SendTarget::Codex, true),
+        Key::P => command(SendTarget::GitHubDesktop),
+        Key::N => command(SendTarget::ClaudeCodeNewSession),
+        Key::M => command(SendTarget::CodexNewSession),
         _ => None,
     }
 }

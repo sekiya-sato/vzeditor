@@ -221,7 +221,9 @@ vz [オプション] [ファイル...]
 
 | キー | 機能 |
 | :--- | :--- |
-| `Alt+C` → `C` / `X` | バッファ全体を Claude Code / Codex のデスクトップアプリへ送信 |
+| `Alt+C` → `C` / `X` | Claude Code / Codex のデスクトップアプリへ送信（範囲を選んでいれば選択部分、無ければバッファ全体） |
+| `Alt+C` → `V` / `B` | Claude Code / Codex へ貼り付けだけ行う（送信キーは押さないので、指示を書き足してから送れる） |
+| `Alt+C` → `Shift+C` / `Shift+X` / `Shift+V` / `Shift+B` | 上の操作を、ファイルの場所（`絶対パス:開始行-終了行`）を前に付け、本文をコードブロックで囲んで行う |
 | `Alt+C` → `N` / `M` | Claude Code / Codex で新規セッション（アプリを前面にして `Ctrl+N`） |
 | `Alt+C` → `P` | GitHub Desktop で Push（前面にして `Ctrl+P`） |
 

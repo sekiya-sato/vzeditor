@@ -89,6 +89,22 @@ impl VzEditorApp {
         let sakura = self.is_sakura();
         let split_on = in_editor && self.cur_slot().split.is_some();
         let can_send = self.pending_send.is_none();
+        let send_item = |label: &'static str,
+                         shortcut: &'static str,
+                         target: SendTarget,
+                         with_location: bool,
+                         paste_only: bool| MenuEntry::Item {
+            label,
+            shortcut,
+            action: MenuAction::SendText(
+                target,
+                SendOptions {
+                    with_location,
+                    paste_only,
+                },
+            ),
+            enabled: can_send,
+        };
         let macro_ok = macros::macro_mode(self.mode);
         let sc = |sakura_key: &'static str, vz_key: &'static str| {
             if sakura {
@@ -553,18 +569,42 @@ impl VzEditorApp {
                 MenuEntry::Submenu {
                     label: "他アプリ連携",
                     items: vec![
-                        MenuEntry::Item {
-                            label: "Claude Code へ送信",
-                            shortcut: "Alt+C → C",
-                            action: MenuAction::SendToClaudeCode,
-                            enabled: can_send,
-                        },
-                        MenuEntry::Item {
-                            label: "Codex へ送信",
-                            shortcut: "Alt+C → X",
-                            action: MenuAction::SendToCodex,
-                            enabled: can_send,
-                        },
+                        send_item(
+                            "Claude Code へ送信",
+                            "Alt+C → C",
+                            SendTarget::ClaudeCode,
+                            false,
+                            false,
+                        ),
+                        send_item(
+                            "Claude Code へ場所付きで送信",
+                            "Alt+C → Shift+C",
+                            SendTarget::ClaudeCode,
+                            true,
+                            false,
+                        ),
+                        send_item(
+                            "Claude Code へ貼り付けのみ",
+                            "Alt+C → V",
+                            SendTarget::ClaudeCode,
+                            false,
+                            true,
+                        ),
+                        send_item("Codex へ送信", "Alt+C → X", SendTarget::Codex, false, false),
+                        send_item(
+                            "Codex へ場所付きで送信",
+                            "Alt+C → Shift+X",
+                            SendTarget::Codex,
+                            true,
+                            false,
+                        ),
+                        send_item(
+                            "Codex へ貼り付けのみ",
+                            "Alt+C → B",
+                            SendTarget::Codex,
+                            false,
+                            true,
+                        ),
                         MenuEntry::Item {
                             label: "Claude Code で新規セッション",
                             shortcut: "Alt+C → N",
@@ -769,11 +809,16 @@ impl VzEditorApp {
                 self.change_text_opacity(-(window_style::OPACITY_STEP as i16))
             }
             MenuAction::TextOpacityReset => self.set_text_opacity(window_style::MAX_OPACITY),
-            MenuAction::SendToClaudeCode => self.start_send(SendTarget::ClaudeCode),
-            MenuAction::SendToCodex => self.start_send(SendTarget::Codex),
-            MenuAction::PushGitHubDesktop => self.start_send(SendTarget::GitHubDesktop),
-            MenuAction::NewSessionClaudeCode => self.start_send(SendTarget::ClaudeCodeNewSession),
-            MenuAction::NewSessionCodex => self.start_send(SendTarget::CodexNewSession),
+            MenuAction::SendText(target, opts) => self.start_send(target, opts),
+            MenuAction::PushGitHubDesktop => {
+                self.start_send(SendTarget::GitHubDesktop, SendOptions::default())
+            }
+            MenuAction::NewSessionClaudeCode => {
+                self.start_send(SendTarget::ClaudeCodeNewSession, SendOptions::default())
+            }
+            MenuAction::NewSessionCodex => {
+                self.start_send(SendTarget::CodexNewSession, SendOptions::default())
+            }
             MenuAction::ToggleKeyScheme => self.toggle_key_scheme(),
             MenuAction::ToggleWordWrap => self.toggle_word_wrap(),
             MenuAction::ToggleSplit => self.toggle_split(),

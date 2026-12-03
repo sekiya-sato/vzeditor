@@ -1,10 +1,42 @@
-//! Claude Code / Codex / GitHub Desktop への送信（Alt+C → C / X / N / M / P）。
+//! Claude Code / Codex / GitHub Desktop への送信（Alt+C → C / X / V / B / N / M / P）。
 
 use super::*;
 
 impl VzEditorApp {
-    /// 現在のバッファ全体を送信先アプリへ送る（別スレッド）。送信後も内容は残す。
-    pub(super) fn start_send(&mut self, target: SendTarget) {
+    /// 送る本文。選択範囲があれば選択部分、無ければバッファ全体（巨大ファイルは送らない）。
+    /// 場所付きなら前に `絶対パス:行` を置き、本文をコードブロックで囲む。空白だけなら None。
+    pub(super) fn send_text(&self, with_location: bool) -> Option<String> {
+        let buf = self.cur_buf();
+        let selection = buf
+            .selection_range()
+            .filter(|_| !buf.is_huge())
+            .map(|(start, end)| {
+                // 次の行の先頭までの選択は、その行を含めない
+                let end_line = if end.1 == 0 && end.0 > start.0 {
+                    end.0 - 1
+                } else {
+                    end.0
+                };
+                (start.0 + 1, end_line + 1)
+            });
+        let text = match selection {
+            Some(_) => buf.selected_text()?,
+            None => buf.text_lines().join("\n"),
+        };
+        let text = prepare_text(text)?;
+        if !with_location {
+            return Some(text);
+        }
+        Some(format_with_location(
+            buf.file_path.as_deref(),
+            selection,
+            &text,
+        ))
+    }
+
+    /// 本文（選択範囲かバッファ全体）を送信先アプリへ送る（別スレッド）。送信後も内容は残す。
+    /// 本文を送らない相手（新規セッション・Push）では `opts` を使わない。
+    pub(super) fn start_send(&mut self, target: SendTarget, opts: SendOptions) {
         self.send_prefix = false;
         if self.pending_send.is_some() {
             self.status_message = "送信中です。完了までお待ちください".to_string();
@@ -17,18 +49,23 @@ impl VzEditorApp {
                 "{} へ {name} を指示中... (Alt などのキーを離してください)",
                 target.label()
             );
-            self.pending_send = Some(spawn_send(target, String::new()));
+            self.pending_send = Some(spawn_send(target, String::new(), false));
             return;
         }
-        let Some(text) = prepare_text(self.cur_buf().text_lines()) else {
+        let Some(text) = self.send_text(opts.with_location) else {
             self.status_message = format!("{} へ送る文字がありません", target.label());
             return;
         };
         self.status_message = format!(
-            "{} へ送信中... (Alt などのキーを離してください)",
-            target.label()
+            "{} へ{}中... (Alt などのキーを離してください)",
+            target.label(),
+            if opts.paste_only {
+                "貼り付け"
+            } else {
+                "送信"
+            }
         );
-        self.pending_send = Some(spawn_send(target, text));
+        self.pending_send = Some(spawn_send(target, text, !opts.paste_only));
     }
 
     pub(super) fn poll_send(&mut self, ctx: &egui::Context) {
@@ -54,10 +91,11 @@ impl VzEditorApp {
         }
     }
 
-    /// Alt+C → C（Claude Code）/ X（Codex）/ P（GitHub Desktop の Push）/ N・M（Claude Code・Codex の新規セッション）
+    /// Alt+C → C / X（Claude Code / Codex へ送信）/ V / B（貼り付けのみ。Shift 付きは場所付き）/
+    /// P（GitHub Desktop の Push）/ N・M（Claude Code・Codex の新規セッション）
     /// の2打鍵を処理し、使ったキーは入力から取り除く。2打目は Alt を押したままでも離してもよい。それ以外のキーなら取り消す。
     pub(super) fn handle_send_keys(&mut self, ctx: &egui::Context) {
-        let mut action: Option<Option<SendTarget>> = None; // Some(None) = 取り消し
+        let mut action: Option<Option<(SendTarget, SendOptions)>> = None; // Some(None) = 取り消し
         let mut consumed = false;
         let mut prefix = self.send_prefix;
         ctx.input_mut(|i| {
@@ -85,14 +123,17 @@ impl VzEditorApp {
                 if prefix {
                     if !*pressed {
                         // 2打目の離し
-                        if matches!(key, Key::C | Key::X | Key::P | Key::N | Key::M) {
+                        if matches!(
+                            key,
+                            Key::C | Key::X | Key::V | Key::B | Key::P | Key::N | Key::M
+                        ) {
                             consumed = true;
                             return false;
                         }
                         return true;
                     }
                     if action.is_none() {
-                        action = Some(send_target_for_key(*key, ctrl));
+                        action = Some(send_target_for_key(*key, ctrl, modifiers.shift));
                         prefix = false;
                         consumed = true;
                         return false;
@@ -122,11 +163,11 @@ impl VzEditorApp {
         self.send_prefix = prefix;
         if started_prefix {
             self.status_message =
-                "Alt+C: 続けて C で Claude Code へ / X で Codex へ送信、N / M で Claude Code / Codex の新規セッション、P で GitHub Desktop の Push（他のキーで取り消し）"
+                "Alt+C: 続けて C / X で Claude Code / Codex へ送信、V / B で貼り付けのみ（Shift 付きは場所付き）、N / M で新規セッション、P で GitHub Desktop の Push（他のキーで取り消し）"
                     .to_string();
         }
         match action {
-            Some(Some(target)) => self.start_send(target),
+            Some(Some((target, opts))) => self.start_send(target, opts),
             Some(None) => self.status_message = "送信を取り消しました".to_string(),
             None => {}
         }
