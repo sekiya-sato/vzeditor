@@ -43,6 +43,7 @@ impl TextBuffer {
         // 新しいグループを作らず inserted だけ伸ばす。
         // HugeDoc の last_insert と同じ考え方。
         if coalesce && self.typing_at == Some(before_cursor) {
+            let after_cursor = self.cursor_pos();
             if let Some(last) = self.undo_stack.back_mut() {
                 if last.can_coalesce
                     && last.edit.start_line == start_line
@@ -51,7 +52,7 @@ impl TextBuffer {
                     && removed == last.edit.inserted
                 {
                     last.edit.inserted = inserted;
-                    last.after_cursor = self.cursor_pos();
+                    last.after_cursor = after_cursor;
                     last.dirty_after = self.dirty;
                     return;
                 }
@@ -107,11 +108,7 @@ impl TextBuffer {
     /// 全グループの dirty を true にする。従来の save_to_path_as
     /// が全スナップショットを dirty = true にしていたのと同じ。
     pub(super) fn mark_saved(&mut self) {
-        for g in self
-            .undo_stack
-            .iter_mut()
-            .chain(self.redo_stack.iter_mut())
-        {
+        for g in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
             g.dirty_before = true;
             g.dirty_after = true;
         }
@@ -210,7 +207,6 @@ impl TextBuffer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::buffer::TextBuffer;
 
     #[test]
@@ -247,7 +243,7 @@ mod tests {
         commit(&buf, &mut oracle, &mut oracle_pos);
 
         // 全部 Undo して、全部 Redo して、オラクルと一致すること
-        for _ in 0..oracle_pos {
+        while oracle_pos > 0 {
             assert!(buf.undo());
             oracle_pos -= 1;
             assert_eq!(buf.text_lines(), oracle[oracle_pos].as_slice());
@@ -280,7 +276,7 @@ mod tests {
             "ccc".to_string(),
         ]);
         buf.delete_range((0, 2), (2, 1));
-        assert_eq!(buf.text_lines(), ["aac"]);
+        assert_eq!(buf.text_lines(), ["aacc"]);
         assert!(buf.undo());
         assert_eq!(buf.text_lines(), ["aaa", "bbb", "ccc"]);
     }

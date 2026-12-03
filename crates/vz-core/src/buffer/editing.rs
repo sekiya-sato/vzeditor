@@ -75,18 +75,21 @@ impl TextBuffer {
         // 1 文字のキー入力だけを連続入力としてまとめる。
         // "hello" のような複数文字の挿入は 1 回の Undo 単位にしない。
         let coalesce = text.chars().count() == 1 && start == end;
-        let edit_end = if start == end {
-            start.0 + 1
-        } else {
-            end.0 + 1
-        };
+        let edit_end = if start == end { start.0 + 1 } else { end.0 + 1 };
         let (removed, before, dirty_before) = self.begin_line_edit(start.0, edit_end);
         // 選択中なら選択範囲を置き換える（アンドゥは1回）
         self.delete_selection_internal();
         self.insert_text_internal(text);
         // 挿入後の行数: 開始行からカーソル行まで
         let inserted_len = self.cursor_line - start.0 + 1;
-        self.finish_line_edit(start.0, removed, inserted_len, before, dirty_before, coalesce);
+        self.finish_line_edit(
+            start.0,
+            removed,
+            inserted_len,
+            before,
+            dirty_before,
+            coalesce,
+        );
         if coalesce {
             self.typing_at = Some(self.cursor_pos());
         } else {
@@ -109,11 +112,7 @@ impl TextBuffer {
             return;
         }
         let (start, end) = self.selection_or_cursor();
-        let edit_end = if start == end {
-            start.0 + 1
-        } else {
-            end.0 + 1
-        };
+        let edit_end = if start == end { start.0 + 1 } else { end.0 + 1 };
         let (removed, before, dirty_before) = self.begin_line_edit(start.0, edit_end);
         if !self.delete_selection_internal() {
             let first_len = first_line_chars(text);
@@ -157,8 +156,7 @@ impl TextBuffer {
             return;
         }
         let (start, end) = self.selection_or_cursor();
-        let (removed, before, dirty_before) =
-            self.begin_line_edit(start.0, end.0 + 1);
+        let (removed, before, dirty_before) = self.begin_line_edit(start.0, end.0 + 1);
         self.delete_selection_internal();
         self.preferred_visual_col = None;
         self.insert_newline_internal();
@@ -182,8 +180,7 @@ impl TextBuffer {
             return;
         }
         let (start, end) = self.selection_or_cursor();
-        let (removed, before, dirty_before) =
-            self.begin_line_edit(start.0, end.0 + 1);
+        let (removed, before, dirty_before) = self.begin_line_edit(start.0, end.0 + 1);
         self.delete_selection_internal();
         self.preferred_visual_col = None;
         let indent: String = self.lines[self.cursor_line]
@@ -488,7 +485,14 @@ impl TextBuffer {
                 self.lines[i] = s;
             }
             self.mark_edited();
-            self.finish_line_edit(first, removed, last - first + 1, before, dirty_before, false);
+            self.finish_line_edit(
+                first,
+                removed,
+                last - first + 1,
+                before,
+                dirty_before,
+                false,
+            );
         }
         self.typing_at = None;
         let new_end = keep_end.unwrap_or((last, self.line_char_len(last)));
