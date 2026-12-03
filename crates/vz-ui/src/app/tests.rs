@@ -56,6 +56,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         shift_restore_until: None,
         send_prefix: false,
         pending_send: None,
+        external_app_enabled: true,
         key_scheme: KeyScheme::Vz,
         select_mode: false,
         overwrite_mode: false,
@@ -1732,6 +1733,56 @@ fn test_send_text_selection_and_location() {
     ]))];
     app.cur_buf_mut().select_range((0, 0), (0, 2));
     assert_eq!(app.send_text(false), None);
+}
+
+#[test]
+fn test_external_app_disabled_blocks_send() {
+    let ctx = egui::Context::default();
+    let mut app = make_test_app();
+    let run = |app: &mut VzEditorApp, events: Vec<Event>| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.handle_send_keys(ctx));
+    };
+    // オフの場合は Alt+C でも 2打目待ちに入らない
+    app.external_app_enabled = false;
+    run(&mut app, vec![key_event(Key::C, true)]);
+    assert!(!app.send_prefix);
+    assert!(app.pending_send.is_none());
+    assert!(app.status_message.contains("他アプリ連携はオフです"));
+    // メニューからの送信も受け付けない
+    app.start_send(SendTarget::ClaudeCode, SendOptions::default());
+    assert!(app.pending_send.is_none());
+    assert!(app.status_message.contains("他アプリ連携はオフです"));
+    // オンにすれば 2打目待ちに入る
+    app.toggle_external_app();
+    assert!(app.external_app_enabled);
+    assert!(app.status_message.contains("他アプリ連携: オン"));
+    run(&mut app, vec![key_event(Key::C, true)]);
+    assert!(app.send_prefix);
+    // オフへの切替で 2打目待ちも取り消される
+    app.toggle_external_app();
+    assert!(!app.external_app_enabled);
+    assert!(!app.send_prefix);
+}
+
+#[test]
+fn test_send_in_progress_rejects_resend() {
+    let mut app = make_test_app();
+    // 送信中は再送信を受け付けない（メニューの項目も無効化される）
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(tx);
+    app.pending_send = Some(rx);
+    app.start_send(SendTarget::ClaudeCode, SendOptions::default());
+    assert!(app.status_message.contains("送信中です"));
+    // 送信中でない場合は空のバッファでも「送る文字がありません」になる（送信スレッドは作らない）
+    app.pending_send = None;
+    app.buffers = vec![BufferSlot::new(TextBuffer::new())];
+    app.start_send(SendTarget::Codex, SendOptions::default());
+    assert!(app.pending_send.is_none());
+    assert!(app.status_message.contains("Codex へ送る文字がありません"));
 }
 
 fn mods(ctrl: bool, shift: bool) -> egui::Modifiers {

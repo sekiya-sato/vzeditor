@@ -58,7 +58,8 @@ use vz_core::print::{Orientation, PageSetup};
 use vz_platform::dialog::{spawn_open_dialog, spawn_save_dialog, DialogResult};
 use vz_platform::print::PrintResult;
 use vz_platform::send_to_app::{
-    format_with_location, prepare_text, spawn_send, SendResult, SendTarget,
+    clipboard_has_non_text_content, format_with_location, prepare_text, spawn_send, SendResult,
+    SendTarget,
 };
 use vz_platform::virtual_desktop::{NativeWindow, VirtualDesktop, VirtualDesktopManager};
 use vz_platform::{clipboard, monitor};
@@ -283,6 +284,8 @@ enum MenuAction {
     PushGitHubDesktop,
     NewSessionClaudeCode,
     NewSessionCodex,
+    /// 他アプリ連携のオン・オフ切替（設定に保存）
+    ToggleExternalApp,
     ToggleKeyScheme,
     SelectAll,
     ToggleTerminal,
@@ -513,6 +516,9 @@ pub struct VzEditorApp {
     send_prefix: bool,
     /// 送信中の処理（別スレッド）
     pending_send: Option<Receiver<SendResult>>,
+    /// 他アプリ連携が有効か（settings.ini の external_app_enabled、既定オン）。
+    /// オフの場合は Alt+C の2打目待ちに入らず、メニューの送信項目も無効化する
+    external_app_enabled: bool,
 
     // キー割り当て（サクラ互換 / VZ 互換）
     key_scheme: KeyScheme,
@@ -676,6 +682,7 @@ impl VzEditorApp {
                 .then(|| std::time::Instant::now() + std::time::Duration::from_secs(1)),
             send_prefix: false,
             pending_send: None,
+            external_app_enabled: settings.external_app_enabled,
             key_scheme: settings.key_scheme,
             select_mode: false,
             overwrite_mode: false,

@@ -103,7 +103,7 @@ impl VzEditorApp {
                     paste_only,
                 },
             ),
-            enabled: can_send,
+            enabled: can_send && self.external_app_enabled,
         };
         let macro_ok = macros::macro_mode(self.mode);
         let sc = |sakura_key: &'static str, vz_key: &'static str| {
@@ -609,19 +609,30 @@ impl VzEditorApp {
                             label: "Claude Code で新規セッション",
                             shortcut: "Alt+C → N",
                             action: MenuAction::NewSessionClaudeCode,
-                            enabled: can_send,
+                            enabled: can_send && self.external_app_enabled,
                         },
                         MenuEntry::Item {
                             label: "Codex で新規セッション",
                             shortcut: "Alt+C → M",
                             action: MenuAction::NewSessionCodex,
-                            enabled: can_send,
+                            enabled: can_send && self.external_app_enabled,
                         },
                         MenuEntry::Item {
                             label: "GitHub Desktop で Push",
                             shortcut: "Alt+C → P",
                             action: MenuAction::PushGitHubDesktop,
-                            enabled: can_send,
+                            enabled: can_send && self.external_app_enabled,
+                        },
+                        MenuEntry::Separator,
+                        MenuEntry::Item {
+                            label: if self.external_app_enabled {
+                                "他アプリ連携: オン → オフにする"
+                            } else {
+                                "他アプリ連携: オフ → オンにする"
+                            },
+                            shortcut: "",
+                            action: MenuAction::ToggleExternalApp,
+                            enabled: true,
                         },
                     ],
                 },
@@ -819,6 +830,7 @@ impl VzEditorApp {
             MenuAction::NewSessionCodex => {
                 self.start_send(SendTarget::CodexNewSession, SendOptions::default())
             }
+            MenuAction::ToggleExternalApp => self.toggle_external_app(),
             MenuAction::ToggleKeyScheme => self.toggle_key_scheme(),
             MenuAction::ToggleWordWrap => self.toggle_word_wrap(),
             MenuAction::ToggleSplit => self.toggle_split(),

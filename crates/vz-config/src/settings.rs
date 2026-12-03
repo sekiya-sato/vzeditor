@@ -64,6 +64,8 @@ pub struct Settings {
     pub print_font_size: u8,
     /// 印刷のヘッダーにページ番号を出す
     pub print_page_numbers: bool,
+    /// 他アプリ連携（Alt+C での Claude Code / Codex への送信、GitHub Desktop の Push）を有効にする（既定オン）
+    pub external_app_enabled: bool,
     /// 前回のウィンドウの位置とサイズ（未保存なら None = OS の既定位置）
     pub window: Option<WindowGeometry>,
 }
@@ -81,6 +83,7 @@ impl Default for Settings {
             print_landscape: false,
             print_font_size: 10,
             print_page_numbers: true,
+            external_app_enabled: true,
             window: None,
         }
     }
@@ -115,6 +118,7 @@ impl Settings {
                 "print_orientation" => s.print_landscape = value == "landscape",
                 "print_font_size" => s.print_font_size = value.parse().unwrap_or(s.print_font_size),
                 "print_page_numbers" => s.print_page_numbers = value != "false",
+                "external_app_enabled" => s.external_app_enabled = value != "false",
                 "window_x" => wx = value.parse::<i32>().ok(),
                 "window_y" => wy = value.parse::<i32>().ok(),
                 "window_width" => ww = finite(value).filter(|v| *v > 0.0),
@@ -149,14 +153,15 @@ impl Settings {
             self.auto_indent
         );
         text.push_str(&format!(
-            "print_orientation={}\nprint_font_size={}\nprint_page_numbers={}\n",
+            "print_orientation={}\nprint_font_size={}\nprint_page_numbers={}\nexternal_app_enabled={}\n",
             if self.print_landscape {
                 "landscape"
             } else {
                 "portrait"
             },
             self.print_font_size,
-            self.print_page_numbers
+            self.print_page_numbers,
+            self.external_app_enabled
         ));
         if let Some(w) = &self.window {
             text.push_str(&format!(
@@ -236,6 +241,7 @@ mod tests {
             print_landscape: true,
             print_font_size: 12,
             print_page_numbers: false,
+            external_app_enabled: false,
             window: Some(WindowGeometry {
                 x: -1920,
                 y: 120,
@@ -296,6 +302,19 @@ window_height=500
         assert!(!s.print_landscape);
         assert_eq!(s.print_font_size, 10);
         assert!(s.print_page_numbers);
+        // 他アプリ連携は既定オン
+        assert!(s.external_app_enabled);
         assert_eq!(s.window, None);
+    }
+
+    #[test]
+    fn test_settings_external_app_enabled() {
+        // 明示的にオフにすれば、保存して読み直してもオフのまま
+        let s = Settings::parse("external_app_enabled=false\n");
+        assert!(!s.external_app_enabled);
+        assert!(!Settings::parse(&s.serialize()).external_app_enabled);
+        // 値が無ければオン（既定）
+        assert!(Settings::parse("").external_app_enabled);
+        assert!(Settings::parse("external_app_enabled=true\n").external_app_enabled);
     }
 }

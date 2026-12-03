@@ -5,13 +5,25 @@
 //!
 //! どちらのアプリにも外部から入力欄へ文字を渡す API が無いため、次の手順で送る。
 //! 1. 修飾キー（Alt など）が離されるのを待つ（押したままだと Ctrl+V が Ctrl+Alt+V になる）
-//! 2. 対象アプリのウィンドウを探して前面にする
-//! 3. クリップボードに本文を入れて貼り付け（Ctrl+V / Cmd+V）、送信キーを押す
-//!    （Claude Code は Enter、Codex は Ctrl+Enter。macOS の Codex は Cmd+Enter）
-//! 4. 元のクリップボードを戻し、vz を前面に戻す
+//! 2. 対象アプリが存在するか確認する。見つからなければキー送信は一切しない
+//! 3. 対象アプリのウィンドウを探して前面にする（失敗したら送信しない）
+//! 4. クリップボードに本文を入れて貼り付け（Ctrl+V / Cmd+V）、送信キーを押す
+//!    （Claude Code は Enter、Codex は Ctrl+Enter。macOS の Codex は Cmd+Enter。
+//!    貼り付けだけの場合は送信キーを押さない）
+//! 5. 元のクリップボードを戻し、vz を前面に戻す
+//!
+//! キー離し待ちのタイムアウトは OS ごとに違う。Windows は修飾キーと英字キーが
+//! 離されるのを最大 3 秒待つ（`MODIFIER_WAIT_TIMEOUT_MS`）。macOS / Linux は
+//! キーの状態を読めないため固定で 300ms 待つだけ（`KEY_RELEASE_WAIT_MS`）。
+//! タイムアウトした場合は送信せず、理由を返す。
 //!
 //! アプリ内のフォーカスが入力欄にあることが前提（Electron は前面化時に直前のフォーカスへ戻る）。
 //! 処理は待ち時間を含むため別スレッドで行い、結果をチャネルで返す。
+//!
+//! クリップボードの制約: 保存・復元できるのはテキストだけ。画像などのテキスト以外の
+//! 内容は復元できない。送信前にテキスト以外がある場合は、呼び出し側
+//! （`vz-ui` の `start_send`）がステータスバーで知らせる。送信に失敗した場合は
+//! クリップボードの復元を優先し、復元できなければその旨を結果に付ける。
 
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
@@ -137,6 +149,109 @@ pub fn format_with_location(
     out
 }
 
+/// 送信先が見つからないときの理由（この場合はキー送信を一切行わない）。
+pub fn not_found_message(target: SendTarget) -> String {
+    format!(
+        "{} のアプリが見つかりません（起動しているか確認してください）",
+        target.label()
+    )
+}
+
+/// 送信先のウィンドウを前面にできなかったときの理由（この場合はキー送信を一切行わない）。
+pub fn activate_failed_message(target: SendTarget) -> String {
+    format!("{} のウィンドウを前面にできませんでした", target.label())
+}
+
+/// 送る本文が空のときの理由。
+pub fn empty_text_message(target: SendTarget) -> String {
+    format!("{} へ送る文字がありません", target.label())
+}
+
+/// 送信はできたがクリップボードの復元に失敗したときに、成功の案内へ付ける注記。
+pub fn with_restore_note(message: String, restore_ok: bool) -> String {
+    if restore_ok {
+        message
+    } else {
+        format!("{message}。送信はできましたが、クリップボードの復元に失敗しました")
+    }
+}
+
+/// 送信に失敗し、クリップボードの復元にも失敗したときに、エラーの理由へ付ける注記。
+pub fn with_restore_failure_note(message: String, restore_ok: bool) -> String {
+    if restore_ok {
+        message
+    } else {
+        format!("{message}（クリップボードの復元にも失敗しました）")
+    }
+}
+
+/// 送信前のクリップボードにテキスト以外の内容（画像など）があるか。
+/// テキスト以外がある場合は送信後に戻らないため、呼び出し側が送信前に知らせる。
+/// 判定できない場合（外部コマンドが無いなど）は false を返す。
+#[cfg(windows)]
+pub fn clipboard_has_non_text_content() -> bool {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return false;
+    };
+    clipboard.get_text().is_err() && clipboard.get_image().is_ok()
+}
+
+/// 送信前のクリップボードにテキスト以外の内容（画像など）があるか。
+/// テキスト以外がある場合は送信後に戻らないため、呼び出し側が送信前に知らせる。
+/// 判定できない場合（外部コマンドが無いなど）は false を返す。
+#[cfg(target_os = "macos")]
+pub fn clipboard_has_non_text_content() -> bool {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return false;
+    };
+    clipboard.get_text().is_err() && clipboard.get_image().is_ok()
+}
+
+/// 送信前のクリップボードにテキスト以外の内容（画像など）があるか。
+/// テキスト以外がある場合は送信後に戻らないため、呼び出し側が送信前に知らせる。
+/// 判定できない場合（外部コマンドが無いなど）は false を返す。
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn clipboard_has_non_text_content() -> bool {
+    use std::process::Command;
+    // X11: xclip の TARGETS に image/* があれば画像などがある。Wayland: wl-paste の一覧を見る
+    let targets = |bin: &str, args: &[&str]| -> Option<String> {
+        let out = Command::new(bin).args(args).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8(out.stdout).ok()
+    };
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if let Some(list) = targets("wl-paste", &["--list-types"]) {
+            return list.lines().any(|t| t.trim_start().starts_with("image/"));
+        }
+        return false;
+    }
+    match targets("xclip", &["-o", "-selection", "clipboard", "-t", "TARGETS"]) {
+        Some(list) => list.lines().any(|t| t.trim_start().starts_with("image/")),
+        None => false,
+    }
+}
+
+/// 送信前のクリップボードを保存する（Windows / macOS）。
+/// テキストが無く画像などがある場合は `(None, true)` を返す（復元はできない）。
+#[cfg(any(windows, target_os = "macos"))]
+fn save_clipboard(clipboard: &mut arboard::Clipboard) -> (Option<String>, bool) {
+    match clipboard.get_text() {
+        Ok(text) => (Some(text), false),
+        Err(_) => (None, clipboard.get_image().is_ok()),
+    }
+}
+
+/// 保存したクリップボードのテキストを戻す（Windows / macOS）。戻すものが無ければ成功扱い。
+#[cfg(any(windows, target_os = "macos"))]
+fn restore_clipboard(clipboard: &mut arboard::Clipboard, saved: &Option<String>) -> bool {
+    match saved {
+        Some(old) => clipboard.set_text(old.as_str()).is_ok(),
+        None => true,
+    }
+}
+
 /// 別スレッドで送信する。`submit` が false なら貼り付けだけで送信キーは押さない。
 pub fn spawn_send(target: SendTarget, text: String, submit: bool) -> Receiver<SendResult> {
     let (tx, rx) = mpsc::channel();
@@ -172,7 +287,11 @@ fn text_sent(target: SendTarget, text: &str, submit: bool) -> String {
 
 #[cfg(windows)]
 mod platform {
-    use super::{command_sent, sleep_ms, text_sent, SendResult, SendTarget};
+    use super::{
+        activate_failed_message, command_sent, empty_text_message, not_found_message,
+        restore_clipboard, save_clipboard, sleep_ms, text_sent, with_restore_failure_note,
+        with_restore_note, SendResult, SendTarget,
+    };
     use windows_sys::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM};
     use windows_sys::Win32::System::Threading::{
         AttachThreadInput, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
@@ -248,8 +367,10 @@ mod platform {
 
     /// Alt / Ctrl / Shift / Win と英字キーがすべて離されるまで待つ（最大 3 秒）。
     /// 2打目（Alt+C → M など）の英字を押したまま Ctrl を送ると、キーリピートで Ctrl+M などが届くため英字も待つ。
+    /// タイムアウトした場合は false を返し、呼び出し側は送信しない。
+    const MODIFIER_WAIT_TIMEOUT_MS: u64 = 3000;
     fn wait_modifiers_released() -> bool {
-        for _ in 0..150 {
+        for _ in 0..(MODIFIER_WAIT_TIMEOUT_MS / 20) {
             let modifier_down = [VK_MENU, VK_CONTROL, VK_SHIFT, VK_LWIN, VK_RWIN]
                 .iter()
                 .any(|&vk| key_down(vk));
@@ -326,6 +447,7 @@ mod platform {
     }
 
     /// 対象を前面にして Ctrl+英字を押す（GitHub Desktop は Ctrl+P = Push、Claude Code / Codex は Ctrl+N = 新規セッション）。
+    /// 対象が見つからない・前面化に失敗した場合はキーを送らない。
     fn press_command(target: SendTarget) -> SendResult {
         let label = target.label();
         let (letter, name) = target.key_command();
@@ -333,15 +455,16 @@ mod platform {
         let vk = letter.to_ascii_uppercase() as VIRTUAL_KEY;
         let vz_hwnd = unsafe { GetForegroundWindow() };
         if !wait_modifiers_released() {
-            return Err("Alt などのキーが押されたままのため中止しました".to_string());
+            return Err(
+                "Alt などのキーが押されたままのため中止しました（3 秒で打ち切りました）"
+                    .to_string(),
+            );
         }
         let Some(hwnd) = find_window(target) else {
-            return Err(format!(
-                "{label} が見つかりません（起動しているか確認してください）"
-            ));
+            return Err(not_found_message(target));
         };
         if !activate(hwnd) {
-            return Err(format!("{label} のウィンドウを前面にできませんでした"));
+            return Err(activate_failed_message(target));
         }
         sleep_ms(250);
         let ok = unsafe { GetForegroundWindow() } == hwnd && send_keys(&ctrl_chord(vk));
@@ -360,34 +483,37 @@ mod platform {
         if !target.sends_text() {
             return press_command(target);
         }
+        if text.trim().is_empty() {
+            return Err(empty_text_message(target));
+        }
         let label = target.label();
         let vz_hwnd = unsafe { GetForegroundWindow() };
 
         if !wait_modifiers_released() {
-            return Err("Alt などのキーが押されたままのため送信を中止しました".to_string());
+            return Err(
+                "Alt などのキーが押されたままのため送信を中止しました（3 秒で打ち切りました）"
+                    .to_string(),
+            );
         }
         let Some(hwnd) = find_window(target) else {
-            return Err(format!(
-                "{label} のアプリが見つかりません（起動しているか確認してください）"
-            ));
+            return Err(not_found_message(target));
         };
 
         let mut clipboard =
             arboard::Clipboard::new().map_err(|e| format!("クリップボードを開けません: {e}"))?;
-        let saved = clipboard.get_text().ok();
+        // テキスト以外の内容（画像など）は保存できない。呼び出し側が送信前に知らせる
+        let (saved, _non_text) = save_clipboard(&mut clipboard);
         clipboard
             .set_text(text)
             .map_err(|e| format!("クリップボードに書き込めません: {e}"))?;
 
-        let restore = |clipboard: &mut arboard::Clipboard| {
-            if let Some(old) = &saved {
-                let _ = clipboard.set_text(old.as_str());
-            }
-        };
-
         if !activate(hwnd) {
-            restore(&mut clipboard);
-            return Err(format!("{label} のウィンドウを前面にできませんでした"));
+            // 前面化に失敗したら送信せず、クリップボードの復元を優先する
+            let restore_ok = restore_clipboard(&mut clipboard, &saved);
+            return Err(with_restore_failure_note(
+                activate_failed_message(target),
+                restore_ok,
+            ));
         }
         // Electron が入力欄へフォーカスを戻すのを待つ
         sleep_ms(250);
@@ -407,20 +533,29 @@ mod platform {
                     });
         sleep_ms(300);
 
-        restore(&mut clipboard);
+        let restore_ok = restore_clipboard(&mut clipboard, &saved);
         if !vz_hwnd.is_null() {
             activate(vz_hwnd);
         }
 
         if !ok_paste {
-            return Err(format!("{label} への貼り付けに失敗しました"));
-        }
-        if !ok_enter {
-            return Err(format!(
-                "{label} へ貼り付けましたが、途中でウィンドウが切り替わったため送信していません"
+            return Err(with_restore_failure_note(
+                format!("{label} への貼り付けに失敗しました"),
+                restore_ok,
             ));
         }
-        Ok(text_sent(target, text, submit))
+        if !ok_enter {
+            return Err(with_restore_failure_note(
+                format!(
+                    "{label} へ貼り付けましたが、途中でウィンドウが切り替わったため送信していません"
+                ),
+                restore_ok,
+            ));
+        }
+        Ok(with_restore_note(
+            text_sent(target, text, submit),
+            restore_ok,
+        ))
     }
 }
 
@@ -428,8 +563,15 @@ mod platform {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{command_sent, sleep_ms, text_sent, SendResult, SendTarget};
+    use super::{
+        command_sent, empty_text_message, not_found_message, restore_clipboard, save_clipboard,
+        sleep_ms, text_sent, with_restore_failure_note, with_restore_note, SendResult, SendTarget,
+    };
     use std::process::Command;
+
+    /// macOS はキーの離し待ちをしない。Option キーなどが離されるのを固定で 300ms 待つだけ。
+    /// Windows の 3 秒の打ち切りとは違い、タイムアウトの概念は無い。
+    const KEY_RELEASE_WAIT_MS: u64 = 300;
 
     /// vz を前面に戻す。
     fn activate_self() {
@@ -451,11 +593,43 @@ mod platform {
         }
     }
 
+    fn osascript_stdout(script: &str) -> Result<String, String> {
+        let out = Command::new("osascript")
+            .args(["-e", script])
+            .output()
+            .map_err(|e| format!("osascript を実行できません: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    /// 送信先アプリのプロセスが起動しているか。起動していなければキー送信はしない
+    /// （`tell application ... to activate` は未起動のアプリを起動してしまうため、先に確認する）。
+    fn app_exists(target: SendTarget) -> Result<bool, String> {
+        let app = target.app_name();
+        let out = osascript_stdout(&format!(
+            "tell application \"System Events\" to (exists process \"{app}\")"
+        ))?;
+        Ok(out == "true")
+    }
+
     pub fn send(target: SendTarget, text: &str, submit: bool) -> SendResult {
         let label = target.label();
         let app = target.app_name();
+        if target.sends_text() && text.trim().is_empty() {
+            return Err(empty_text_message(target));
+        }
         // Option キーなどが離されるのを少し待つ
-        sleep_ms(300);
+        sleep_ms(KEY_RELEASE_WAIT_MS);
+
+        // 送信前に存在確認をする。確認できなければ送信しない
+        if !app_exists(target).map_err(|e| {
+            format!("{label} の存在を確認できませんでした（アクセシビリティ許可を確認してください）: {e}")
+        })? {
+            return Err(not_found_message(target));
+        }
 
         if !target.sends_text() {
             // GitHub Desktop: Cmd+P（Repository → Push）、Claude Code / Codex: Cmd+N（新規セッション）
@@ -477,7 +651,8 @@ mod platform {
 
         let mut clipboard =
             arboard::Clipboard::new().map_err(|e| format!("クリップボードを開けません: {e}"))?;
-        let saved = clipboard.get_text().ok();
+        // テキスト以外の内容（画像など）は保存できない。呼び出し側が送信前に知らせる
+        let (saved, _non_text) = save_clipboard(&mut clipboard);
         clipboard
             .set_text(text)
             .map_err(|e| format!("クリップボードに書き込めません: {e}"))?;
@@ -501,14 +676,16 @@ mod platform {
         );
         let result = osascript(&script);
         sleep_ms(300);
-        if let Some(old) = saved {
-            let _ = clipboard.set_text(old);
-        }
+        // 送信の成否にかかわらず、クリップボードの復元を優先する
+        let restore_ok = restore_clipboard(&mut clipboard, &saved);
         activate_self();
         match result {
-            Ok(()) => Ok(text_sent(target, text, submit)),
-            Err(e) => Err(format!(
-                "{label} へ送信できませんでした（アプリの起動と、システム設定のアクセシビリティ許可を確認してください）: {e}"
+            Ok(()) => Ok(with_restore_note(text_sent(target, text, submit), restore_ok)),
+            Err(e) => Err(with_restore_failure_note(
+                format!(
+                    "{label} へ送信できませんでした（アプリの起動と、システム設定のアクセシビリティ許可を確認してください）: {e}"
+                ),
+                restore_ok,
             )),
         }
     }
@@ -518,9 +695,16 @@ mod platform {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
-    use super::{command_sent, sleep_ms, text_sent, SendResult, SendTarget};
+    use super::{
+        activate_failed_message, command_sent, empty_text_message, not_found_message, sleep_ms,
+        text_sent, with_restore_failure_note, with_restore_note, SendResult, SendTarget,
+    };
     use std::io::Write;
     use std::process::{Command, Stdio};
+
+    /// Linux はキーの離し待ちをしない。修飾キーが離されるのを固定で 300ms 待つだけ。
+    /// Windows の 3 秒の打ち切りとは違い、タイムアウトの概念は無い。
+    const KEY_RELEASE_WAIT_MS: u64 = 300;
 
     fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
         let out = Command::new(cmd)
@@ -532,6 +716,19 @@ mod platform {
         } else {
             Err(format!("{cmd} が失敗しました"))
         }
+    }
+
+    /// 送信先のウィンドウを探す。見つからなければキー送信はしない。
+    /// xdotool 自体が無い場合は、その旨のエラーを返す。
+    fn find_window_id(target: SendTarget) -> Result<String, String> {
+        let out = run(
+            "xdotool",
+            &["search", "--onlyvisible", "--class", target.app_name()],
+        )?;
+        out.lines()
+            .next()
+            .map(str::to_string)
+            .ok_or_else(|| not_found_message(target))
     }
 
     fn set_clipboard(text: &str) -> Result<(), String> {
@@ -550,59 +747,96 @@ mod platform {
         Ok(())
     }
 
+    /// 保存したクリップボードのテキストを戻す。戻すものが無ければ成功扱い。
+    fn restore_clipboard(saved: &Option<String>) -> bool {
+        match saved {
+            Some(old) => set_clipboard(old).is_ok(),
+            None => true,
+        }
+    }
+
     pub fn send(target: SendTarget, text: &str, submit: bool) -> SendResult {
         let label = target.label();
+        if target.sends_text() && text.trim().is_empty() {
+            return Err(empty_text_message(target));
+        }
         if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_none() {
             return Err(
                 "Wayland では送信に対応していません（X11 と xdotool が必要です）".to_string(),
             );
         }
-        sleep_ms(300);
+        sleep_ms(KEY_RELEASE_WAIT_MS);
         let me = run("xdotool", &["getactivewindow"]).ok();
-        let win = run(
-            "xdotool",
-            &["search", "--onlyvisible", "--class", target.app_name()],
-        )
-        .ok()
-        .and_then(|s| s.lines().next().map(str::to_string))
-        .ok_or_else(|| format!("{label} のウィンドウが見つかりません（xdotool が必要です）"))?;
+        // 送信前に存在確認をする。見つからなければクリップボードにも触らず、キーも送らない
+        let win = find_window_id(target)?;
 
         if !target.sends_text() {
             // GitHub Desktop: Ctrl+P（Repository → Push）、Claude Code / Codex: Ctrl+N（新規セッション）
-            let (letter, _) = target.key_command();
-            run("xdotool", &["windowactivate", "--sync", &win])?;
+            let (letter, name) = target.key_command();
+            run("xdotool", &["windowactivate", "--sync", &win])
+                .map_err(|_| activate_failed_message(target))?;
             sleep_ms(250);
             let combo = format!("ctrl+{letter}");
-            run("xdotool", &["key", "--clearmodifiers", combo.as_str()])?;
+            let result = run("xdotool", &["key", "--clearmodifiers", combo.as_str()]);
             sleep_ms(300);
             if let Some(me) = me {
                 let _ = run("xdotool", &["windowactivate", &me]);
             }
-            return Ok(command_sent(target));
+            return match result {
+                Ok(_) => Ok(command_sent(target)),
+                Err(_) => Err(format!("{label} へ {name} のキーを送れませんでした")),
+            };
         }
 
         let saved = run("xclip", &["-o", "-selection", "clipboard"]).ok();
         set_clipboard(text)?;
-        run("xdotool", &["windowactivate", "--sync", &win])?;
+        // 前面化に失敗したら送信せず、クリップボードの復元を優先する
+        if run("xdotool", &["windowactivate", "--sync", &win]).is_err() {
+            let restore_ok = restore_clipboard(&saved);
+            return Err(with_restore_failure_note(
+                activate_failed_message(target),
+                restore_ok,
+            ));
+        }
         sleep_ms(250);
-        run("xdotool", &["key", "--clearmodifiers", "ctrl+v"])?;
+        // 貼り付けに失敗したら送信せず、クリップボードの復元を優先する
+        if run("xdotool", &["key", "--clearmodifiers", "ctrl+v"]).is_err() {
+            let restore_ok = restore_clipboard(&saved);
+            if let Some(me) = me {
+                let _ = run("xdotool", &["windowactivate", &me]);
+            }
+            return Err(with_restore_failure_note(
+                format!("{label} への貼り付けに失敗しました"),
+                restore_ok,
+            ));
+        }
         sleep_ms(400);
-        if submit {
+        let result = if submit {
             let submit_key = if target.submit_needs_modifier() {
                 "ctrl+Return" // Codex
             } else {
                 "Return"
             };
-            run("xdotool", &["key", "--clearmodifiers", submit_key])?;
-        }
+            run("xdotool", &["key", "--clearmodifiers", submit_key])
+        } else {
+            Ok(String::new())
+        };
         sleep_ms(300);
-        if let Some(old) = saved {
-            let _ = set_clipboard(&old);
-        }
+        // 送信の成否にかかわらず、クリップボードの復元を優先する
+        let restore_ok = restore_clipboard(&saved);
         if let Some(me) = me {
             let _ = run("xdotool", &["windowactivate", &me]);
         }
-        Ok(text_sent(target, text, submit))
+        match result {
+            Ok(_) => Ok(with_restore_note(
+                text_sent(target, text, submit),
+                restore_ok,
+            )),
+            Err(_) => Err(with_restore_failure_note(
+                format!("{label} への送信キーを送れませんでした"),
+                restore_ok,
+            )),
+        }
     }
 }
 
@@ -672,6 +906,66 @@ mod tests {
         assert_eq!(
             format_with_location(None, None, "```md\nok\n```"),
             "(無題)\n````\n```md\nok\n```\n````"
+        );
+    }
+
+    #[test]
+    fn test_send_error_messages() {
+        // 失敗理由が分かる文言（送信先の名前を含む）
+        assert!(not_found_message(SendTarget::ClaudeCode).contains("Claude Code"));
+        assert!(not_found_message(SendTarget::ClaudeCode).contains("見つかりません"));
+        assert!(not_found_message(SendTarget::Codex).contains("Codex"));
+        assert!(activate_failed_message(SendTarget::GitHubDesktop).contains("GitHub Desktop"));
+        assert!(
+            activate_failed_message(SendTarget::GitHubDesktop).contains("前面にできませんでした")
+        );
+        assert!(empty_text_message(SendTarget::Codex).contains("送る文字がありません"));
+        // 復元の成否で注記が変わる
+        let ok = with_restore_note("Codex へ送信しました（3 文字）".to_string(), true);
+        assert!(!ok.contains("復元に失敗"));
+        let failed = with_restore_note("Codex へ送信しました（3 文字）".to_string(), false);
+        assert!(failed.contains("送信はできましたが、クリップボードの復元に失敗しました"));
+        let err_ok = with_restore_failure_note("送信できませんでした".to_string(), true);
+        assert!(!err_ok.contains("復元"));
+        let err_failed = with_restore_failure_note("送信できませんでした".to_string(), false);
+        assert!(err_failed.contains("クリップボードの復元にも失敗しました"));
+    }
+
+    #[test]
+    fn test_send_empty_text_is_error() {
+        // 本文が空なら OS への操作の前にエラーになる（キー送信もしない）
+        for text in ["", "   ", "\n\n", " \t\n"] {
+            let result = platform::send(SendTarget::ClaudeCode, text, true);
+            assert!(result.is_err(), "空の本文 {text:?} は送らない");
+            assert!(result.unwrap_err().contains("送る文字がありません"));
+        }
+        let result = platform::send(SendTarget::Codex, "", false);
+        assert!(result.unwrap_err().contains("送る文字がありません"));
+    }
+
+    #[test]
+    fn test_clipboard_has_non_text_content_does_not_fail() {
+        // 判定できない環境（外部コマンドが無いなど）では false を返し、 panic しない
+        let _ = clipboard_has_non_text_content();
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn test_app_not_found_is_error_without_keypress() {
+        // 送信先が見つからなければエラーになる。存在確認（xdotool の検索）が
+        // キー送信より先に行われるため、このエラーが出た場合はキーは送られていない
+        let result = platform::send(SendTarget::ClaudeCode, "こんにちは", true);
+        let err = result.expect_err("Claude Code が無い環境では送信できない");
+        assert!(
+            err.contains("見つかりません") || err.contains("xdotool"),
+            "理由が分かるエラーになること: {err}"
+        );
+        // 本文を送らない相手も同じ（前面化・キー送信の前に存在確認をする）
+        let result = platform::send(SendTarget::GitHubDesktop, "", true);
+        let err = result.expect_err("GitHub Desktop が無い環境では Push を指示できない");
+        assert!(
+            err.contains("見つかりません") || err.contains("xdotool"),
+            "理由が分かるエラーになること: {err}"
         );
     }
 }

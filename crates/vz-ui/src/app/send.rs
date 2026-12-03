@@ -3,6 +3,19 @@
 use super::*;
 
 impl VzEditorApp {
+    /// 他アプリ連携のオン・オフを切り替え、設定に保存する。
+    /// オフにすると 2打目待ちも取り消す。
+    pub(super) fn toggle_external_app(&mut self) {
+        self.external_app_enabled = !self.external_app_enabled;
+        self.send_prefix = false;
+        self.status_message = if self.external_app_enabled {
+            "他アプリ連携: オン".to_string()
+        } else {
+            "他アプリ連携: オフ（Alt+C とメニューの送信項目は無効です）".to_string()
+        };
+        self.save_settings();
+    }
+
     /// 送る本文。選択範囲があれば選択部分、無ければバッファ全体（巨大ファイルは送らない）。
     /// 場所付きなら前に `絶対パス:行` を置き、本文をコードブロックで囲む。空白だけなら None。
     pub(super) fn send_text(&self, with_location: bool) -> Option<String> {
@@ -38,6 +51,12 @@ impl VzEditorApp {
     /// 本文を送らない相手（新規セッション・Push）では `opts` を使わない。
     pub(super) fn start_send(&mut self, target: SendTarget, opts: SendOptions) {
         self.send_prefix = false;
+        if !self.external_app_enabled {
+            self.status_message =
+                "他アプリ連携はオフです（ツールメニューの「他アプリ連携」でオンにしてください）"
+                    .to_string();
+            return;
+        }
         if self.pending_send.is_some() {
             self.status_message = "送信中です。完了までお待ちください".to_string();
             return;
@@ -56,8 +75,14 @@ impl VzEditorApp {
             self.status_message = format!("{} へ送る文字がありません", target.label());
             return;
         };
+        // テキスト以外のクリップボード内容（画像など）は送信後に戻らない。送る前に知らせる
+        let non_text_warning = if clipboard_has_non_text_content() {
+            "クリップボードにテキスト以外の内容（画像など）があります。送信後に戻りません。"
+        } else {
+            ""
+        };
         self.status_message = format!(
-            "{} へ{}中... (Alt などのキーを離してください)",
+            "{non_text_warning}{} へ{}中... (Alt などのキーを離してください)",
             target.label(),
             if opts.paste_only {
                 "貼り付け"
@@ -98,6 +123,9 @@ impl VzEditorApp {
         let mut action: Option<Option<(SendTarget, SendOptions)>> = None; // Some(None) = 取り消し
         let mut consumed = false;
         let mut prefix = self.send_prefix;
+        // オフの場合は Alt+C で 2打目待ちに入らない
+        let external_app_enabled = self.external_app_enabled;
+        let mut send_disabled_notice = false;
         ctx.input_mut(|i| {
             i.events.retain(|ev| {
                 // 2打目待ちの間の IME 入力（IME が先にキーを取った場合）は編集に渡さない
@@ -142,7 +170,12 @@ impl VzEditorApp {
                 }
                 if *key == Key::C && modifiers.alt && !ctrl && !modifiers.shift {
                     if *pressed {
-                        prefix = true;
+                        if external_app_enabled {
+                            prefix = true;
+                        } else {
+                            // オフの場合は 2打目待ちに入らず、その旨を知らせる
+                            send_disabled_notice = true;
+                        }
                     }
                     consumed = true;
                     return false;
@@ -161,6 +194,11 @@ impl VzEditorApp {
         });
         let started_prefix = prefix && !self.send_prefix;
         self.send_prefix = prefix;
+        if send_disabled_notice {
+            self.status_message =
+                "他アプリ連携はオフです（ツールメニューの「他アプリ連携」でオンにしてください）"
+                    .to_string();
+        }
         if started_prefix {
             self.status_message =
                 "Alt+C: 続けて C / X で Claude Code / Codex へ送信、V / B で貼り付けのみ（Shift 付きは場所付き）、N / M で新規セッション、P で GitHub Desktop の Push（他のキーで取り消し）"
