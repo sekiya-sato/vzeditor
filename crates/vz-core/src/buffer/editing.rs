@@ -71,10 +71,30 @@ impl TextBuffer {
             }
             return;
         }
-        self.push_undo_snapshot();
+        let (start, end) = self.selection_or_cursor();
+        // 1 文字のキー入力だけを連続入力としてまとめる。
+        // "hello" のような複数文字の挿入は 1 回の Undo 単位にしない。
+        let coalesce = text.chars().count() == 1 && start == end;
+        let edit_end = if start == end { start.0 + 1 } else { end.0 + 1 };
+        let (removed, before, dirty_before) = self.begin_line_edit(start.0, edit_end);
         // 選択中なら選択範囲を置き換える（アンドゥは1回）
         self.delete_selection_internal();
         self.insert_text_internal(text);
+        // 挿入後の行数: 開始行からカーソル行まで
+        let inserted_len = self.cursor_line - start.0 + 1;
+        self.finish_line_edit(
+            start.0,
+            removed,
+            inserted_len,
+            before,
+            dirty_before,
+            coalesce,
+        );
+        if coalesce {
+            self.typing_at = Some(self.cursor_pos());
+        } else {
+            self.typing_at = None;
+        }
     }
 
     /// 上書きモードの文字入力。カーソル位置から入力文字数ぶんを置き換える（改行は上書きしない）。
@@ -91,7 +111,9 @@ impl TextBuffer {
             self.huge_replace(start, end, text, false);
             return;
         }
-        self.push_undo_snapshot();
+        let (start, end) = self.selection_or_cursor();
+        let edit_end = if start == end { start.0 + 1 } else { end.0 + 1 };
+        let (removed, before, dirty_before) = self.begin_line_edit(start.0, edit_end);
         if !self.delete_selection_internal() {
             let first_len = first_line_chars(text);
             let line = &mut self.lines[self.cursor_line];
@@ -100,6 +122,9 @@ impl TextBuffer {
             line.replace_range(start..end, "");
         }
         self.insert_text_internal(text);
+        let inserted_len = self.cursor_line - start.0 + 1;
+        self.finish_line_edit(start.0, removed, inserted_len, before, dirty_before, false);
+        self.typing_at = None;
     }
 
     fn insert_text_internal(&mut self, text: &str) {
@@ -130,11 +155,15 @@ impl TextBuffer {
             self.huge_replace(start, end, "\n", false);
             return;
         }
-        self.push_undo_snapshot();
+        let (start, end) = self.selection_or_cursor();
+        let (removed, before, dirty_before) = self.begin_line_edit(start.0, end.0 + 1);
         self.delete_selection_internal();
         self.preferred_visual_col = None;
         self.insert_newline_internal();
         self.mark_edited();
+        let inserted_len = self.cursor_line - start.0 + 1;
+        self.finish_line_edit(start.0, removed, inserted_len, before, dirty_before, false);
+        self.typing_at = None;
     }
 
     /// 改行して、現在行の行頭の空白（タブ・半角スペース）を新しい行の先頭に写す（自動インデント）。
@@ -150,7 +179,8 @@ impl TextBuffer {
             self.huge_replace(start, end, &format!("\n{indent}"), false);
             return;
         }
-        self.push_undo_snapshot();
+        let (start, end) = self.selection_or_cursor();
+        let (removed, before, dirty_before) = self.begin_line_edit(start.0, end.0 + 1);
         self.delete_selection_internal();
         self.preferred_visual_col = None;
         let indent: String = self.lines[self.cursor_line]
@@ -164,6 +194,9 @@ impl TextBuffer {
             self.cursor_col = indent.chars().count();
         }
         self.mark_edited();
+        let inserted_len = self.cursor_line - start.0 + 1;
+        self.finish_line_edit(start.0, removed, inserted_len, before, dirty_before, false);
+        self.typing_at = None;
     }
 
     fn insert_newline_internal(&mut self) {
@@ -193,22 +226,27 @@ impl TextBuffer {
             return;
         }
         if self.cursor_col > 0 {
-            self.push_undo_snapshot();
-            let line = &mut self.lines[self.cursor_line];
-            let start = char_to_byte_idx(line, self.cursor_col - 1);
-            let end = char_to_byte_idx(line, self.cursor_col);
-            line.replace_range(start..end, "");
+            let line = self.cursor_line;
+            let (removed, before, dirty_before) = self.begin_line_edit(line, line + 1);
+            let line_text = &mut self.lines[line];
+            let start = char_to_byte_idx(line_text, self.cursor_col - 1);
+            let end = char_to_byte_idx(line_text, self.cursor_col);
+            line_text.replace_range(start..end, "");
             self.cursor_col -= 1;
             self.mark_edited();
+            self.finish_line_edit(line, removed, 1, before, dirty_before, false);
         } else if self.cursor_line > 0 {
-            self.push_undo_snapshot();
-            let current = self.lines.remove(self.cursor_line);
+            let line = self.cursor_line;
+            let (removed, before, dirty_before) = self.begin_line_edit(line - 1, line + 1);
+            let current = self.lines.remove(line);
             self.cursor_line -= 1;
             let prev_len = self.line_char_len(self.cursor_line);
             self.lines[self.cursor_line].push_str(&current);
             self.cursor_col = prev_len;
             self.mark_edited();
+            self.finish_line_edit(line - 1, removed, 1, before, dirty_before, false);
         }
+        self.typing_at = None;
     }
 
     /// Delete the character at the cursor (Ctrl+G / Delete).
@@ -232,18 +270,23 @@ impl TextBuffer {
         }
         let len = self.line_char_len(self.cursor_line);
         if self.cursor_col < len {
-            self.push_undo_snapshot();
-            let line = &mut self.lines[self.cursor_line];
-            let start = char_to_byte_idx(line, self.cursor_col);
-            let end = char_to_byte_idx(line, self.cursor_col + 1);
-            line.replace_range(start..end, "");
+            let line = self.cursor_line;
+            let (removed, before, dirty_before) = self.begin_line_edit(line, line + 1);
+            let line_text = &mut self.lines[line];
+            let start = char_to_byte_idx(line_text, self.cursor_col);
+            let end = char_to_byte_idx(line_text, self.cursor_col + 1);
+            line_text.replace_range(start..end, "");
             self.mark_edited();
+            self.finish_line_edit(line, removed, 1, before, dirty_before, false);
         } else if self.cursor_line + 1 < self.lines.len() {
-            self.push_undo_snapshot();
-            let next = self.lines.remove(self.cursor_line + 1);
-            self.lines[self.cursor_line].push_str(&next);
+            let line = self.cursor_line;
+            let (removed, before, dirty_before) = self.begin_line_edit(line, line + 2);
+            let next = self.lines.remove(line + 1);
+            self.lines[line].push_str(&next);
             self.mark_edited();
+            self.finish_line_edit(line, removed, 1, before, dirty_before, false);
         }
+        self.typing_at = None;
     }
 
     /// Delete the entire current line (Ctrl+Y).
@@ -270,22 +313,27 @@ impl TextBuffer {
         }
         if self.lines.len() == 1 {
             if !self.lines[0].is_empty() {
-                self.push_undo_snapshot();
+                let (removed, before, dirty_before) = self.begin_line_edit(0, 1);
                 self.lines[0].clear();
                 self.cursor_col = 0;
                 self.mark_edited();
+                self.finish_line_edit(0, removed, 1, before, dirty_before, false);
             }
+            self.typing_at = None;
             return;
         }
 
-        self.push_undo_snapshot();
-        self.lines.remove(self.cursor_line);
+        let line = self.cursor_line;
+        let (removed, before, dirty_before) = self.begin_line_edit(line, line + 1);
+        self.lines.remove(line);
         if self.cursor_line >= self.lines.len() {
             self.cursor_line = self.lines.len() - 1;
         }
         let max_col = self.line_char_len(self.cursor_line);
         self.cursor_col = self.cursor_col.min(max_col);
         self.mark_edited();
+        self.finish_line_edit(line, removed, 0, before, dirty_before, false);
+        self.typing_at = None;
     }
 
     // --- 範囲選択（サクラ互換） ---
@@ -432,12 +480,21 @@ impl TextBuffer {
             .filter_map(|i| shift(&self.lines[i]).map(|s| (i, s)))
             .collect();
         if !changed.is_empty() {
-            self.push_undo_snapshot();
+            let (removed, before, dirty_before) = self.begin_line_edit(first, last + 1);
             for (i, s) in changed {
                 self.lines[i] = s;
             }
             self.mark_edited();
+            self.finish_line_edit(
+                first,
+                removed,
+                last - first + 1,
+                before,
+                dirty_before,
+                false,
+            );
         }
+        self.typing_at = None;
         let new_end = keep_end.unwrap_or((last, self.line_char_len(last)));
         self.select_range((first, 0), new_end);
         true
@@ -524,8 +581,12 @@ impl TextBuffer {
             let (start, end) = self.selection_or_cursor();
             return self.huge_replace(start, end, "", false);
         }
-        self.push_undo_snapshot();
-        self.delete_selection_internal()
+        let (start, end) = self.selection_or_cursor();
+        let (removed, before, dirty_before) = self.begin_line_edit(start.0, end.0 + 1);
+        let deleted = self.delete_selection_internal();
+        self.finish_line_edit(start.0, removed, 1, before, dirty_before, false);
+        self.typing_at = None;
+        deleted
     }
 
     /// 範囲を削除する（アンドゥ記録あり）。削除した文字列を返す。
@@ -538,9 +599,11 @@ impl TextBuffer {
         if self.huge.is_some() {
             return self.huge_replace(start, end, "", false).then_some(text);
         }
-        self.push_undo_snapshot();
+        let (removed, before, dirty_before) = self.begin_line_edit(start.0, end.0 + 1);
         self.anchor = None;
         self.delete_range_internal(start, end);
+        self.finish_line_edit(start.0, removed, 1, before, dirty_before, false);
+        self.typing_at = None;
         Some(text)
     }
 
@@ -555,13 +618,16 @@ impl TextBuffer {
             }
             return;
         }
-        self.push_undo_snapshot();
+        let line = self.cursor_line;
+        let (removed, before, dirty_before) = self.begin_line_edit(line + 1, line + 1);
         self.anchor = None;
-        let line = self.lines[self.cursor_line].clone();
-        self.lines.insert(self.cursor_line + 1, line);
+        let cloned = self.lines[line].clone();
+        self.lines.insert(line + 1, cloned);
         self.cursor_line += 1;
         self.cursor_col = self.cursor_col.min(self.line_char_len(self.cursor_line));
         self.mark_edited();
+        self.finish_line_edit(line + 1, removed, 1, before, dirty_before, false);
+        self.typing_at = None;
     }
 
     /// 指定行の選択部分（開始文字位置, 終了文字位置, 行末の改行も選択されているか）。
