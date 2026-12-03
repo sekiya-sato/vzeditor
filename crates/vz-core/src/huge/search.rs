@@ -1,5 +1,10 @@
 //! 巨大ファイルの検索・すべて置換・Grep。文書を行の境界にそろえた約 4MB のチャンクに分け、
 //! スレッドの数ずつ並列に調べる（docs/巨大ファイル詳細設計.md の 5.8・5.9）。
+//!
+//! 複数行検索は巨大ファイルでは対象外。チャンク境界をまたぐ一致を正しく扱うには
+//! チャンクの重なりと Shift_JIS のデコード境界の両方を直す必要があり、この PR では
+//! 見送った。`SearchPattern::multiline` がオンでも、ここでは行単位のまま
+//! （改行をまたぐ一致は捨てる）になる。画面側は巨大ファイルで複数行検索を始めない。
 
 use super::DocSnapshot;
 use crate::encoding::TextEncoding;
@@ -58,7 +63,8 @@ impl Matcher {
         found
     }
 
-    /// チャンク内の一致（バイト位置）を順に f へ渡す。f が false を返したら止める。改行をまたぐ一致は飛ばす。
+    /// チャンク内の一致（バイト位置）を順に f へ渡す。f が false を返したら止める。
+    /// 改行をまたぐ一致は飛ばす（複数行検索は巨大ファイルでは対象外のため）。
     fn for_each(&self, chunk: &[u8], mut f: impl FnMut(usize, usize) -> bool) {
         match self {
             Self::Bytes(re) => {
@@ -525,6 +531,30 @@ mod tests {
         assert_eq!(n, expected.len() as u64 * 2);
         let replaced = std::fs::read_to_string(&out).unwrap();
         assert_eq!(replaced, text.replace("MARK", "X"));
+        drop(doc);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_multiline_matches_are_out_of_scope_for_huge_files() {
+        let text = b"foo\nbar\nfoo\nbar\n";
+        let (doc, dir) = doc_with(text, "multiline");
+        let options = SearchOptions {
+            regex: true,
+            multiline: true,
+            ..Default::default()
+        };
+        let pattern = SearchPattern::new("foo\nbar", &options).unwrap();
+        assert!(pattern.is_multiline());
+        let m = Matcher::new(&pattern, doc.encoding).unwrap();
+        let snap = doc.doc_snapshot();
+        let cancel = AtomicBool::new(false);
+        // 改行をまたぐ一致は捨てるので見つからない（通常ファイルなら一致する）
+        assert_eq!(find(&snap, &m, 0, false, false, &cancel), None);
+        // 行内の一致は従来どおり見つかる
+        let line_pattern = SearchPattern::new("bar", &options).unwrap();
+        let lm = Matcher::new(&line_pattern, doc.encoding).unwrap();
+        assert_eq!(find(&snap, &lm, 0, false, false, &cancel), Some((4, 7)));
         drop(doc);
         std::fs::remove_dir_all(&dir).unwrap();
     }

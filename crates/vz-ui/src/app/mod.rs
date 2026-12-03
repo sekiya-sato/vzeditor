@@ -35,7 +35,9 @@ use eframe::egui::{
     StrokeKind, Vec2,
 };
 use restore::SavedRestoreAnswer;
-use search::{highlight_ranges, SearchDialog, SearchDirection, SearchState};
+use search::{
+    highlight_ranges, multiline_highlight_ranges, SearchDialog, SearchDirection, SearchState,
+};
 use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -326,6 +326,13 @@ impl SearchState {
                                         "大文字・小文字を区別",
                                     ));
                                     ui.add(themed_checkbox(&mut self.options.regex, "正規表現"));
+                                    // Grep は行単位のままなので、複数行は検索・置換だけに出す
+                                    if dialog != SearchDialog::Grep {
+                                        ui.add(themed_checkbox(
+                                            &mut self.options.multiline,
+                                            "複数行",
+                                        ));
+                                    }
                                 });
                                 if dialog == SearchDialog::Grep {
                                     self.render_grep_options(ui, current_dir, &history.grep_roots);
@@ -476,6 +483,12 @@ impl SearchState {
         if results.skipped > 0 {
             summary.push_str(&format!("　読み飛ばし {}件", results.skipped));
         }
+        if results.binary_skipped_lines > 0 {
+            summary.push_str(&format!(
+                "　バイナリ混じりの行を {}件読み飛ばし",
+                results.binary_skipped_lines
+            ));
+        }
         ui.label(summary);
         let height = (ui.ctx().screen_rect().height() * 0.35).min(260.0);
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
@@ -503,6 +516,13 @@ impl SearchState {
                     }
                 }
             });
+        // 上限に達したことは一覧の末尾でも明示する
+        if results.limited {
+            ui.label(format!(
+                "{}件で打ち切りました。条件を絞ってください",
+                grep::RESULT_LIMIT
+            ));
+        }
     }
 }
 
@@ -545,6 +565,51 @@ pub(super) fn highlight_ranges(
         }
     }
     ranges
+}
+
+/// 複数行の一致について、各行にかかる範囲を行番号ごとに返す（行全体の文字位置）。
+/// 文書全体を 1 回だけ照合する。巨大ファイルでは使わない
+/// （複数行検索は巨大ファイルでは対象外で、画面側も巨大ファイルでは始めない）。
+pub(super) fn multiline_highlight_ranges(
+    pattern: &SearchPattern,
+    lines: &[String],
+) -> std::collections::HashMap<usize, Vec<(usize, usize)>> {
+    let mut out: std::collections::HashMap<usize, Vec<(usize, usize)>> =
+        std::collections::HashMap::new();
+    let text = lines.join("\n");
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut pos = 0;
+    for line in lines {
+        starts.push(pos);
+        pos += line.len() + 1;
+    }
+    for hit in pattern.matches(&text) {
+        if hit.is_empty() {
+            continue;
+        }
+        let first = starts
+            .partition_point(|&start| start <= hit.start())
+            .saturating_sub(1);
+        let last = starts
+            .partition_point(|&start| start <= hit.end().saturating_sub(1))
+            .saturating_sub(1);
+        for line in first..=last {
+            let line_start = starts[line];
+            let line_end = line_start + lines[line].len();
+            let from = hit.start().max(line_start);
+            let to = hit.end().min(line_end);
+            if from >= to {
+                continue;
+            }
+            let from_col = lines[line][..from - line_start].chars().count();
+            let to_col = from_col
+                + lines[line][from - line_start..to - line_start]
+                    .chars()
+                    .count();
+            out.entry(line).or_default().push((from_col, to_col));
+        }
+    }
+    out
 }
 
 fn history_field(
@@ -677,6 +742,12 @@ impl VzEditorApp {
     }
 
     fn find_match(&mut self, pattern: &SearchPattern, direction: SearchDirection) -> bool {
+        // 巨大ファイルでは複数行検索は対象外（チャンク境界をまたぐ一致を扱えない）
+        if pattern.is_multiline() && self.cur_buf().is_huge() {
+            self.search.message = "巨大ファイルでは複数行検索は使えません".into();
+            self.status_message = self.search.message.clone();
+            return false;
+        }
         self.search.highlight = Some(pattern.clone());
         if self.cur_buf().is_huge() {
             // 巨大ファイルは裏のスレッドで探し、見つかったら選択する
@@ -762,6 +833,10 @@ impl VzEditorApp {
     }
 
     fn replace_match(&mut self, pattern: &SearchPattern, all: bool) -> Result<(), String> {
+        // 巨大ファイルでは複数行検索は対象外（通常ファイルの行を直接読む処理に入らない）
+        if pattern.is_multiline() && self.cur_buf().is_huge() {
+            return Err("巨大ファイルでは複数行検索は使えません".into());
+        }
         let replacement = if self.search.clipboard {
             self.clipboard_text()
         } else {
@@ -784,7 +859,12 @@ impl VzEditorApp {
         } else {
             let cursor = self.cur_buf().cursor_pos();
             let (start, end) = selection.unwrap_or((cursor, cursor));
-            let output = if start.0 == end.0
+            // 複数行のときは選択範囲全体（行をまたいでもよい）で 1 つの一致かを見る
+            let output = if pattern.is_multiline() {
+                selection.and_then(|(start, end)| {
+                    pattern.replacement_for_range(self.cur_buf(), start, end, &replacement)
+                })
+            } else if start.0 == end.0
                 && (selection.is_some() || self.cur_buf().anchor == Some(cursor))
             {
                 pattern.replacement_for(&self.cur_buf().line(start.0), start.1, end.1, &replacement)
@@ -1428,6 +1508,42 @@ mod tests {
             ],
         );
         assert_eq!(app.search.query, "cat");
+    }
+
+    #[test]
+    fn multiline_search_finds_replace_all_and_highlights_across_lines() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_text("foo\nbar\nfoo\nbar");
+        app.search.query = "foo\nbar".into();
+        app.search.options.regex = true;
+        app.search.options.multiline = true;
+        app.search.auto_close = false;
+        app.open_search_dialog(SearchDialog::Find);
+        app.perform_search_action(&ctx, DialogAction::Find(SearchDirection::Down))
+            .unwrap();
+        assert_eq!(app.cur_buf().selection_range(), Some(((0, 0), (1, 3))));
+        app.perform_search_action(&ctx, DialogAction::Find(SearchDirection::Down))
+            .unwrap();
+        assert_eq!(app.cur_buf().selection_range(), Some(((2, 0), (3, 3))));
+
+        // 複数行ハイライトは開始行から終了行までを塗る
+        let pattern = app.search.highlight().expect("検索後はハイライトする");
+        let lines = ["xfoo".to_string(), "barx".to_string()];
+        let ranges = multiline_highlight_ranges(pattern, &lines);
+        assert_eq!(ranges.get(&0), Some(&vec![(1, 4)]));
+        assert_eq!(ranges.get(&1), Some(&vec![(0, 3)]));
+
+        // すべて置換は行をまたぐ一致も置き換え、Undo は 1 回で戻る
+        app.open_search_dialog(SearchDialog::Replace);
+        app.search.query = "foo\nbar".into();
+        app.search.options.regex = true;
+        app.search.options.multiline = true;
+        app.search.replace = "X".into();
+        app.perform_search_action(&ctx, DialogAction::ReplaceAll)
+            .unwrap();
+        assert_eq!(app.cur_buf().text_lines(), ["X", "X"]);
+        assert!(app.cur_buf_mut().undo());
+        assert_eq!(app.cur_buf().text_lines(), ["foo", "bar", "foo", "bar"]);
     }
 
     #[test]

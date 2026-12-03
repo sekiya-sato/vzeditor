@@ -259,6 +259,11 @@ impl VzEditorApp {
         direction: SearchDirection,
         wrap: bool,
     ) {
+        // 念のためここでも弾く（複数行検索は巨大ファイルでは対象外）
+        if pattern.is_multiline() {
+            self.status_message = "巨大ファイルでは複数行検索は使えません".into();
+            return;
+        }
         let buf = self.cur_buf();
         let Some(h) = buf.huge() else {
             return;
@@ -321,6 +326,10 @@ impl VzEditorApp {
         replacement: &str,
         scope: Option<(TextPos, TextPos)>,
     ) -> Result<(), String> {
+        // 巨大ファイルのすべて置換では複数行検索は対象外
+        if pattern.is_multiline() {
+            return Err("巨大ファイルでは複数行検索は使えません".into());
+        }
         let idx = self.active_buf;
         if self.buffers[idx].huge.replace.is_some() || self.buffers[idx].huge.save.is_some() {
             return Err("保存中・置換中です".into());

@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use walkdir::WalkDir;
 
-const RESULT_LIMIT: usize = 2_000;
+/// Grep の結果上限（このPRでは変えない）。上限に達したことは `GrepResults::limited` で分かる。
+pub const RESULT_LIMIT: usize = 2_000;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum GrepOutput {
@@ -46,6 +47,8 @@ pub struct GrepResults {
     pub hits: Vec<GrepHit>,
     pub skipped: usize,
     pub limited: bool,
+    /// NUL が混ざっていたため行単位で読み飛ばした一致の件数
+    pub binary_skipped_lines: usize,
 }
 
 pub fn file_patterns(patterns: &str) -> Result<GlobSet, String> {
@@ -64,6 +67,7 @@ const BATCH: usize = 256;
 
 /// フォルダーを調べる。ファイルは名前順に集め、BATCH ずつ並列に調べて結果を元の順に並べる。
 /// 各ファイルはバイト列のまま全体を照合し、一致した位置だけ行を特定する（ripgrep と同じ方式）。
+/// 複数行検索は Grep では使わない（行単位のまま）。オンにしていても行をまたぐ一致は探さない。
 pub fn grep(pattern: &SearchPattern, options: &GrepOptions, cancelled: &AtomicBool) -> GrepResults {
     let mut results = GrepResults {
         root: options.root.clone(),
@@ -111,16 +115,21 @@ pub fn grep(pattern: &SearchPattern, options: &GrepOptions, cancelled: &AtomicBo
         }
         if batch.len() == BATCH || (done && !batch.is_empty()) {
             let room = RESULT_LIMIT - results.hits.len();
-            let found: Vec<std::io::Result<Vec<GrepHit>>> = batch
+            let found: Vec<std::io::Result<(Vec<GrepHit>, usize)>> = batch
                 .par_iter()
                 .map(|(path, huge)| grep_file(path, *huge, &matchers, options, room + 1, cancelled))
                 .collect();
             batch.clear();
             for hits in found {
-                let Ok(hits) = hits else {
+                let Ok((hits, binary_skipped_lines)) = hits else {
                     results.skipped += 1;
                     continue;
                 };
+                // バイナリ混じりの行を読み飛ばしたファイルも、読み飛ばした数に入れる
+                if binary_skipped_lines > 0 {
+                    results.skipped += 1;
+                    results.binary_skipped_lines += binary_skipped_lines;
+                }
                 results.hits.extend(hits);
                 if results.hits.len() > RESULT_LIMIT {
                     results.hits.truncate(RESULT_LIMIT);
@@ -149,7 +158,9 @@ fn binary_error() -> std::io::Error {
 
 /// 1 つのファイルを調べる（行は 0 始まり、桁は文字位置）。一致が limit 件になったら止める。
 /// バイナリは git と同じく先頭 8000 バイトの NUL で判定し、全体を読む前に飛ばす。
-/// それ以降の NUL は ripgrep と同じく一致した行（出力する行）だけで調べる。バイナリはエラー（飛ばした数）にする。
+/// それ以降の NUL は ripgrep と同じく一致した行（出力する行）だけで調べる。
+/// NUL のある行はその行だけ読み飛ばして件数を数え、他の行の結果は残す。
+/// 戻り値は（一致、読み飛ばした行数）。
 fn grep_file(
     path: &Path,
     huge: bool,
@@ -157,7 +168,7 @@ fn grep_file(
     options: &GrepOptions,
     limit: usize,
     cancelled: &AtomicBool,
-) -> std::io::Result<Vec<GrepHit>> {
+) -> std::io::Result<(Vec<GrepHit>, usize)> {
     let mut hits = Vec::new();
     let mut file = std::fs::File::open(path)?;
     let snap = if huge {
@@ -188,7 +199,7 @@ fn grep_file(
                     text: String::new(),
                 });
             }
-            return Ok(hits);
+            return Ok((hits, 0));
         }
         // 通常のファイルは全体で文字コードを判定する（エディターで開くときと同じ）
         let encoding = TextEncoding::detect(&bytes, false);
@@ -200,7 +211,7 @@ fn grep_file(
         TextEncoding::ShiftJis => &matchers.sjis,
         _ => &matchers.utf8,
     };
-    let mut binary = false;
+    let mut binary_skipped_lines = 0;
     scan_lines(
         &snap,
         matcher,
@@ -209,8 +220,9 @@ fn grep_file(
         cancelled,
         |hit| {
             if hit.nul {
-                binary = true;
-                return false;
+                // NUL のある行だけ読み飛ばし、続きの行はそのまま調べる
+                binary_skipped_lines += 1;
+                return true;
             }
             hits.push(GrepHit {
                 path: path.to_path_buf(),
@@ -221,10 +233,7 @@ fn grep_file(
             !options.first_only && hits.len() < limit
         },
     );
-    if binary {
-        return Err(binary_error());
-    }
-    Ok(hits)
+    Ok((hits, binary_skipped_lines))
 }
 
 #[cfg(test)]
@@ -379,6 +388,29 @@ mod tests {
             assert_eq!(results.hits[0].line, BINARY_CHECK_LEN);
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn grep_skips_only_nul_lines_and_counts_them() {
+        let root = std::env::temp_dir().join(format!("vz-grep-nul-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        // 先頭 8000 バイトより後ろに、NUL 混じりの一致行が 2 行ときれいな一致行が 1 行あるファイル
+        // （先頭 8000 バイト内の NUL はファイルごと読み飛ばすので、後半に置く）
+        let pad = "x\n".repeat(BINARY_CHECK_LEN);
+        fs::write(root.join("a.txt"), format!("{pad}cat\0\ncat\ncat\0\n")).unwrap();
+        // 先頭 8000 バイトに NUL があるファイルは従来どおりファイルごと読み飛ばす
+        fs::write(root.join("b.bin"), "cat\0").unwrap();
+        let results = grep(
+            &regex("cat"),
+            &options(&root, GrepOutput::Line, false),
+            &AtomicBool::new(false),
+        );
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(results.hits.len(), 1);
+        assert_eq!(results.hits[0].line, BINARY_CHECK_LEN + 1);
+        assert_eq!(results.binary_skipped_lines, 2);
+        assert_eq!(results.skipped, 2);
+        assert!(!results.limited);
     }
 
     #[test]

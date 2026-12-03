@@ -747,6 +747,13 @@ impl VzEditorApp {
             .filter(|(rev, _)| *rev == self.cur_buf().revision)
             .map(|(_, lines)| lines);
         let highlight = self.search.highlight();
+        // 複数行のハイライトは文書全体を 1 回だけ照合し、行ごとの範囲を先に求めておく
+        // （行ごとに文書全体をつなぐと表示行の数だけ遅くなるため）。
+        // 巨大ファイルでは複数行検索を使わないので対象外。
+        let multiline_hits = highlight
+            .filter(|pattern| pattern.is_multiline())
+            .filter(|_| !self.cur_buf().is_huge())
+            .map(|pattern| multiline_highlight_ranges(pattern, self.cur_buf().text_lines()));
 
         for row_idx in first_row..end_row {
             let (line_idx, seg) = row_to_line(row_idx);
@@ -840,9 +847,24 @@ impl VzEditorApp {
             };
 
             // 検索語のハイライト（表示中の行だけ照合する。巨大ファイルは読んだ窓の中だけ）
-            let mut hits = highlight.map_or_else(Vec::new, |pattern| {
-                highlight_ranges(pattern, &full_line, seg_start, seg_end)
-            });
+            // 複数行のときは先に求めた行ごとの範囲を、表示行の範囲に切り詰める
+            let mut hits = match &multiline_hits {
+                Some(map) => map.get(&line_idx).map_or_else(Vec::new, |ranges| {
+                    ranges
+                        .iter()
+                        .filter_map(|&(from, to)| {
+                            if to <= seg_start || from >= seg_end {
+                                None
+                            } else {
+                                Some((from.max(seg_start) - seg_start, to.min(seg_end) - seg_start))
+                            }
+                        })
+                        .collect()
+                }),
+                None => highlight.map_or_else(Vec::new, |pattern| {
+                    highlight_ranges(pattern, &full_line, seg_start, seg_end)
+                }),
+            };
             for (from, to) in &mut hits {
                 *from = char_to_byte_idx(line, *from);
                 *to = char_to_byte_idx(line, *to);
