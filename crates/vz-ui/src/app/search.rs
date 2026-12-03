@@ -683,22 +683,29 @@ impl VzEditorApp {
             self.start_huge_find(pattern, direction, self.search.wrap);
             return true;
         }
-        if let Some(((start, end), _)) =
+        if let Some(((start, end), up)) =
             direction.find(|up| pattern.find(self.cur_buf(), up, self.search.wrap))
         {
             self.cur_slot_mut().markdown.visible = false;
-            self.apply_search_hit(start, end, false);
+            // 上検索（F3 の上検索への切替を含む）はカーソルを一致の先頭に置く。
+            self.apply_search_hit(start, end, up);
             true
         } else {
-            if self.search.show_miss {
-                self.search.message = "一致する文字列が見つかりません".into();
-                self.status_message = self.search.message.clone();
-            }
+            self.show_search_miss();
             false
         }
     }
 
+    /// 「見つかりません」を表示する（下・上の両方で見つからなかったときも）。
+    pub(super) fn show_search_miss(&mut self) {
+        if self.search.show_miss {
+            self.search.message = "一致する文字列が見つかりません".into();
+            self.status_message = self.search.message.clone();
+        }
+    }
+
     pub(super) fn apply_search_hit(&mut self, start: TextPos, end: TextPos, cursor_at_start: bool) {
+        self.search.message.clear();
         let (anchor, cursor) = if cursor_at_start {
             (end, start)
         } else {
@@ -1301,16 +1308,45 @@ mod tests {
             app.key_scheme = scheme;
             app.search.query = "猫".into();
             app.cur_buf_mut().set_cursor(2, 0);
+            app.search.message = "一致する文字列が見つかりません".into();
 
             input_frame(
                 &ctx,
                 &mut app,
                 vec![key_event(Key::F3, egui::Modifiers::NONE)],
             );
+            // 上検索と同じく、カーソルは一致の先頭に置き、未検出の表示は消す。
             assert_eq!(app.cur_buf().selection_range(), Some(((1, 0), (1, 1))));
+            assert_eq!(app.cur_buf().cursor_pos(), (1, 0));
             assert!(app.search.message.is_empty());
             assert_eq!(app.status_message, "検索結果　2行 1桁");
+
+            // 続けて F3 を押すと、さらに上の一致へ移る。
+            input_frame(
+                &ctx,
+                &mut app,
+                vec![key_event(Key::F3, egui::Modifiers::NONE)],
+            );
+            assert_eq!(app.cur_buf().selection_range(), Some(((0, 0), (0, 1))));
+            assert_eq!(app.cur_buf().cursor_pos(), (0, 0));
         }
+    }
+
+    #[test]
+    fn f3_shows_miss_when_upward_retry_also_fails() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_text("猫\n末尾");
+        app.search.query = "犬".into();
+        app.cur_buf_mut().set_cursor(1, 0);
+        input_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(Key::F3, egui::Modifiers::NONE)],
+        );
+        assert!(app.cur_buf().selection_range().is_none());
+        assert_eq!(app.cur_buf().cursor_pos(), (1, 0));
+        assert_eq!(app.search.message, "一致する文字列が見つかりません");
+        assert_eq!(app.status_message, "一致する文字列が見つかりません");
     }
 
     #[test]

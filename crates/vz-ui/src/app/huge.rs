@@ -425,7 +425,7 @@ impl VzEditorApp {
                     Ok(Some(hit)) => job.found = Some(hit),
                     Ok(None) | Err(TryRecvError::Disconnected) => {
                         self.buffers[idx].huge.find = None;
-                        self.status_message = "一致する文字列が見つかりません".into();
+                        self.show_search_miss();
                     }
                     Err(TryRecvError::Empty) => {}
                 }
