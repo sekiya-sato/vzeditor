@@ -57,8 +57,11 @@ impl VzEditorApp {
                     keys[4] = ("強調切替", ToggleSearchHighlight);
                     keys[7] = ("コピー", Copy);
                     keys[9] = ("行複製", DuplicateLine);
+                    keys[11] = ("診断一覧", LspShowDiagnostics);
                 }
-                FKeyLayer::Ctrl => {}
+                FKeyLayer::Ctrl => {
+                    keys[11] = ("定義へ", LspGotoDefinition);
+                }
                 FKeyLayer::Alt => keys[3] = ("終了", Quit),
             }
             return keys;
@@ -87,10 +90,12 @@ impl VzEditorApp {
                 keys[2] = ("前検索", RepeatSearch(SearchDirection::Up));
                 keys[3] = ("閉じる", CloseBuffer);
                 keys[4] = ("強調切替", ToggleSearchHighlight);
+                keys[11] = ("診断一覧", LspShowDiagnostics);
             }
             FKeyLayer::Ctrl => {
                 keys[2] = NONE;
                 keys[3] = NONE;
+                keys[11] = ("定義へ", LspGotoDefinition);
             }
             FKeyLayer::Alt => {
                 keys[2] = NONE;

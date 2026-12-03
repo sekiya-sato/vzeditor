@@ -413,6 +413,24 @@ impl VzEditorApp {
                     action: MenuAction::ToggleTerminal,
                     enabled: true,
                 },
+                MenuEntry::Item {
+                    label: "定義へジャンプ",
+                    shortcut: "Ctrl+F12",
+                    action: MenuAction::LspGotoDefinition,
+                    enabled: in_editor,
+                },
+                MenuEntry::Item {
+                    label: "診断一覧",
+                    shortcut: "Shift+F12",
+                    action: MenuAction::LspShowDiagnostics,
+                    enabled: in_editor,
+                },
+                MenuEntry::Item {
+                    label: "LSPサーバーの再起動",
+                    shortcut: "",
+                    action: MenuAction::LspRestartServer,
+                    enabled: in_editor,
+                },
                 MenuEntry::Submenu {
                     label: "ブラウザ",
                     items: vec![
@@ -824,6 +842,11 @@ impl VzEditorApp {
             MenuAction::ToggleSplit => self.toggle_split(),
             MenuAction::SwitchSplitPane => self.switch_split_pane(),
             MenuAction::ToggleTerminal => self.toggle_terminal(ctx),
+            MenuAction::LspGotoDefinition => self.request_definition_at_cursor(),
+            MenuAction::LspShowDiagnostics => {
+                self.show_diagnostics = !self.show_diagnostics;
+            }
+            MenuAction::LspRestartServer => self.restart_lsp_server(),
             MenuAction::ToggleBrowser => self.toggle_browser(),
             MenuAction::NewBrowserTab => {
                 // エディターなどからは新しいタブを開いてブラウザを表示する

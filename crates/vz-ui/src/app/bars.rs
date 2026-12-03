@@ -61,6 +61,24 @@ impl VzEditorApp {
                             );
                         }
 
+                        // LSP 診断の件数（現在のファイル。エラーがあれば赤、警告だけなら黄）
+                        if let Some(path) = self.cur_buf().file_path.clone() {
+                            let (errors, warnings, _) = self.lsp.diagnostic_counts(&path);
+                            if errors > 0 || warnings > 0 {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(format!("診断 E:{errors} W:{warnings}"))
+                                        .font(FontId::monospace(13.0))
+                                        .strong()
+                                        .color(if errors > 0 {
+                                            Color32::from_rgb(255, 110, 110)
+                                        } else {
+                                            TEXT_AMBER
+                                        }),
+                                );
+                            }
+                        }
+
                         // Markdown [EDIT] / [VIEW] clickable toggle badge
                         let is_md = self.cur_buf().is_markdown();
                         let in_view = self.cur_slot().markdown.visible;
@@ -847,9 +865,13 @@ mod tests {
                 (4, ToggleSearchHighlight),
                 (7, Copy),
                 (9, DuplicateLine),
+                (11, LspShowDiagnostics),
             ]
         );
-        assert!(assigned(&sakura(FKeyLayer::Ctrl)).is_empty());
+        assert_eq!(
+            assigned(&sakura(FKeyLayer::Ctrl)),
+            vec![(11, LspGotoDefinition)]
+        );
         assert_eq!(assigned(&sakura(FKeyLayer::Alt)), vec![(3, Quit)]);
         for md in [false, true] {
             let vz = |layer| VzEditorApp::editor_fkeys(false, md, layer);
@@ -863,6 +885,8 @@ mod tests {
             assert_eq!(vz(FKeyLayer::Ctrl)[2].1, Nop);
             assert_eq!(vz(FKeyLayer::Ctrl)[3].1, Nop);
             assert_eq!(vz(FKeyLayer::Ctrl)[4], normal[4]);
+            assert_eq!(vz(FKeyLayer::Ctrl)[11].1, LspGotoDefinition);
+            assert_eq!(vz(FKeyLayer::Shift)[11].1, LspShowDiagnostics);
             assert_eq!(vz(FKeyLayer::Alt)[3].1, Quit);
         }
         assert_eq!(

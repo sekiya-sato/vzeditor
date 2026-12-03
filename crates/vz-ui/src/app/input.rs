@@ -73,6 +73,10 @@ impl VzEditorApp {
             EditorAction::RepeatSearch(up) => self.repeat_search(up),
             EditorAction::DuplicateLine => self.sakura_duplicate_line(),
             EditorAction::ToggleSearchHighlight => self.toggle_search_highlight(),
+            EditorAction::LspGotoDefinition => self.request_definition_at_cursor(),
+            EditorAction::LspShowDiagnostics => {
+                self.show_diagnostics = !self.show_diagnostics;
+            }
             EditorAction::OpenMenu => self.open_top_menu(TopMenu::File),
             EditorAction::Quit | EditorAction::Nop => {}
         }
@@ -215,7 +219,11 @@ impl VzEditorApp {
             || self.filer_modal.is_some()
             || self.search.is_open()
             || self.show_about
+            || self.show_diagnostics
+            || !self.definition_candidates.is_empty()
         {
+            // LSP の一覧ダイアログ表示中は、エディター側のキー（Esc での
+            // ファイラー切替など）を止め、ダイアログ側で Esc を処理する
             return;
         }
         self.handle_send_keys(ctx);

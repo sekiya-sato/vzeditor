@@ -47,7 +47,7 @@ pub struct WindowGeometry {
     pub maximized: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub opacity: u8,
     pub text_opacity: u8,
@@ -64,6 +64,10 @@ pub struct Settings {
     pub print_font_size: u8,
     /// 印刷のヘッダーにページ番号を出す
     pub print_page_numbers: bool,
+    /// rust-analyzer のパス。空なら PATH から探す。
+    pub lsp_rust_server: String,
+    /// csharp-ls のパス。空なら PATH から探す。
+    pub lsp_csharp_server: String,
     /// 前回のウィンドウの位置とサイズ（未保存なら None = OS の既定位置）
     pub window: Option<WindowGeometry>,
 }
@@ -81,6 +85,8 @@ impl Default for Settings {
             print_landscape: false,
             print_font_size: 10,
             print_page_numbers: true,
+            lsp_rust_server: String::new(),
+            lsp_csharp_server: String::new(),
             window: None,
         }
     }
@@ -115,6 +121,8 @@ impl Settings {
                 "print_orientation" => s.print_landscape = value == "landscape",
                 "print_font_size" => s.print_font_size = value.parse().unwrap_or(s.print_font_size),
                 "print_page_numbers" => s.print_page_numbers = value != "false",
+                "lsp_rust_server" => s.lsp_rust_server = value.to_string(),
+                "lsp_csharp_server" => s.lsp_csharp_server = value.to_string(),
                 "window_x" => wx = value.parse::<i32>().ok(),
                 "window_y" => wy = value.parse::<i32>().ok(),
                 "window_width" => ww = finite(value).filter(|v| *v > 0.0),
@@ -149,14 +157,16 @@ impl Settings {
             self.auto_indent
         );
         text.push_str(&format!(
-            "print_orientation={}\nprint_font_size={}\nprint_page_numbers={}\n",
+            "print_orientation={}\nprint_font_size={}\nprint_page_numbers={}\nlsp_rust_server={}\nlsp_csharp_server={}\n",
             if self.print_landscape {
                 "landscape"
             } else {
                 "portrait"
             },
             self.print_font_size,
-            self.print_page_numbers
+            self.print_page_numbers,
+            self.lsp_rust_server,
+            self.lsp_csharp_server
         ));
         if let Some(w) = &self.window {
             text.push_str(&format!(
@@ -236,6 +246,8 @@ mod tests {
             print_landscape: true,
             print_font_size: 12,
             print_page_numbers: false,
+            lsp_rust_server: "/usr/local/bin/rust-analyzer".to_string(),
+            lsp_csharp_server: String::new(),
             window: Some(WindowGeometry {
                 x: -1920,
                 y: 120,

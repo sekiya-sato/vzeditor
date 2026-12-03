@@ -15,6 +15,8 @@ memchr = "2"
 memmap2 = "0.9"
 rayon = "1"
 regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 unicode-width.workspace = true
 walkdir = "2"
 

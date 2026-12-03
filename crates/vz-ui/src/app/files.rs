@@ -562,6 +562,7 @@ impl VzEditorApp {
         let encoding = self.cur_buf().encoding;
         match self.save_buffer(self.active_buf, &path, encoding) {
             Ok(SaveProgress::Saved) => {
+                self.lsp.did_save(&path);
                 self.status_message = format!("保存しました: {}", path.display());
             }
             Ok(SaveProgress::WaitingForHugeSave) => {}
@@ -676,6 +677,7 @@ impl VzEditorApp {
         if idx >= self.buffers.len() {
             return;
         }
+        let closed_path = self.buffers[idx].buffer.file_path.clone();
         let closed_name = self.buffers[idx].buffer.display_name();
         self.prefix = PrefixKey::None;
         self.ime_preedit.clear();
@@ -697,6 +699,16 @@ impl VzEditorApp {
                 self.active_buf + 1,
                 self.buffers.len()
             );
+        }
+        // 同じファイルを他のバッファが開いていなければ LSP からも閉じる
+        if let Some(path) = closed_path {
+            let still_open = self
+                .buffers
+                .iter()
+                .any(|s| s.buffer.file_path.as_deref() == Some(path.as_path()));
+            if !still_open {
+                self.lsp.close_document(&path);
+            }
         }
     }
 

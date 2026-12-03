@@ -782,6 +782,24 @@ impl VzEditorApp {
                         TEXT_CYAN,
                     );
                 }
+                // LSP の診断がある行は、行番号の左に印を付ける（エラーは赤・警告は黄）
+                if let Some(severity) = self
+                    .cur_buf()
+                    .file_path
+                    .as_ref()
+                    .and_then(|p| self.lsp.worst_severity_on_line(p, line_idx))
+                {
+                    let color = match severity {
+                        vz_core::lsp::Severity::Error => Color32::from_rgb(255, 110, 110),
+                        vz_core::lsp::Severity::Warning => TEXT_AMBER,
+                        _ => TEXT_CYAN,
+                    };
+                    gutter_painter.circle_filled(
+                        Pos2::new(gutter_rect.min.x + 6.0, y + self.line_height * 0.5),
+                        3.0,
+                        color,
+                    );
+                }
                 let num_str = format!("{:>width$}", line_idx + 1, width = line_digits);
                 gutter_painter.text(
                     Pos2::new(gutter_rect.max.x - 8.0, y + self.line_height * 0.5),

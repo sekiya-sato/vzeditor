@@ -56,6 +56,11 @@ pub(super) fn make_test_app() -> VzEditorApp {
         shift_restore_until: None,
         send_prefix: false,
         pending_send: None,
+        lsp: vz_core::lsp::LspManager::new(vz_core::lsp::LspConfig::default()),
+        lsp_rust_server: String::new(),
+        lsp_csharp_server: String::new(),
+        show_diagnostics: false,
+        definition_candidates: Vec::new(),
         key_scheme: KeyScheme::Vz,
         select_mode: false,
         overwrite_mode: false,
@@ -3873,4 +3878,47 @@ fn test_terminal_sends_tab_and_space_to_shell() {
     app.terminal = None;
     let _ = fs::remove_dir_all(&dir);
     assert!(ok, "画面: {screen}");
+}
+
+#[test]
+fn test_lsp_missing_server_keeps_editor_working() {
+    // サーバーが見つからなくてもエディターは起動し、ファイルを開けること
+    let dir = fresh_test_dir("vz_lsp_missing_server");
+    let path = dir.join("main.rs");
+    fs::write(&path, "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+    let mut app = make_test_app();
+    app.lsp = vz_core::lsp::LspManager::new(vz_core::lsp::LspConfig {
+        rust_server: "definitely-not-a-real-server-vz-test".to_string(),
+        csharp_server: String::new(),
+    });
+    assert!(app.open_file_in_buffer(path.clone()));
+    app.sync_lsp_documents();
+    let _ = app.poll_lsp();
+    assert!(
+        app.status_message.contains("が見つかりません"),
+        "ステータス: {}",
+        app.status_message
+    );
+    // その後も編集・保存ができること
+    app.cur_buf_mut().insert_text("x");
+    assert!(app.cur_buf().dirty);
+    app.perform_save(path.clone());
+    assert!(!app.cur_buf().dirty);
+    // 定義ジャンプはサーバーなしでは何もしないこと
+    app.request_definition_at_cursor();
+    assert!(app
+        .status_message
+        .contains("LSP サーバーが起動していません"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_lsp_diagnostics_dialog_toggle() {
+    // 診断一覧の開閉（Shift+F12 の動作）ができること
+    let mut app = make_test_app();
+    assert!(!app.show_diagnostics);
+    app.execute_editor_action(EditorAction::LspShowDiagnostics);
+    assert!(app.show_diagnostics);
+    app.execute_editor_action(EditorAction::LspShowDiagnostics);
+    assert!(!app.show_diagnostics);
 }

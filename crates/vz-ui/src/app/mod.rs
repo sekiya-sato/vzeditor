@@ -12,6 +12,7 @@ mod function_keys;
 mod huge;
 mod input;
 mod keys;
+mod lsp_view;
 mod macros;
 mod menu;
 mod print;
@@ -120,6 +121,10 @@ enum EditorAction {
     OpenMenu,
     /// 終了（Alt+F4。ctx が要るので F キー欄の側で request_quit を呼ぶ）
     Quit,
+    /// 定義ジャンプ（Ctrl+F12）
+    LspGotoDefinition,
+    /// 診断一覧を開く（Shift+F12）
+    LspShowDiagnostics,
     /// 割り当てなし（F キー欄の空欄）
     Nop,
 }
@@ -289,6 +294,12 @@ enum MenuAction {
     ToggleBrowser,
     NewBrowserTab,
     CloseBrowserTab,
+    /// 定義ジャンプ（Ctrl+F12）
+    LspGotoDefinition,
+    /// 診断一覧（Shift+F12）
+    LspShowDiagnostics,
+    /// LSP サーバーの手動の再起動
+    LspRestartServer,
     // About
     ShowHelp,
     ShowAbout,
@@ -514,6 +525,16 @@ pub struct VzEditorApp {
     /// 送信中の処理（別スレッド）
     pending_send: Option<Receiver<SendResult>>,
 
+    // LSP（診断と定義ジャンプだけ。サーバーは対象ファイルを開いたときに起動）
+    lsp: vz_core::lsp::LspManager,
+    /// LSP サーバーのパス設定（settings.ini に保存する。空なら PATH 検索）
+    lsp_rust_server: String,
+    lsp_csharp_server: String,
+    /// 診断一覧ダイアログを開いている
+    show_diagnostics: bool,
+    /// 定義ジャンプの候補が複数あるときに一覧から選ぶ
+    definition_candidates: Vec<vz_core::lsp::Location>,
+
     // キー割り当て（サクラ互換 / VZ 互換）
     key_scheme: KeyScheme,
     /// サクラの F6「範囲選択開始」: 移動キーで選択を広げるモード
@@ -676,6 +697,14 @@ impl VzEditorApp {
                 .then(|| std::time::Instant::now() + std::time::Duration::from_secs(1)),
             send_prefix: false,
             pending_send: None,
+            lsp: vz_core::lsp::LspManager::new(vz_core::lsp::LspConfig {
+                rust_server: settings.lsp_rust_server.clone(),
+                csharp_server: settings.lsp_csharp_server.clone(),
+            }),
+            lsp_rust_server: settings.lsp_rust_server.clone(),
+            lsp_csharp_server: settings.lsp_csharp_server.clone(),
+            show_diagnostics: false,
+            definition_candidates: Vec::new(),
             key_scheme: settings.key_scheme,
             select_mode: false,
             overwrite_mode: false,
@@ -1048,6 +1077,10 @@ impl eframe::App for VzEditorApp {
         self.poll_terminal();
         self.handle_events(ctx);
         self.poll_huge_buffers(ctx);
+        if self.poll_lsp() {
+            ctx.request_repaint();
+        }
+        self.sync_lsp_documents();
 
         self.render_menu_bar(ctx);
         self.render_status_bar(ctx);
@@ -1072,6 +1105,7 @@ impl eframe::App for VzEditorApp {
         self.render_filer_modal(ctx);
         self.render_inline_path_prompt(ctx);
         self.render_search_dialog(ctx);
+        self.render_lsp_dialogs(ctx);
         self.render_drop_overlay(ctx);
         // WebView は egui の上に重なるので、描画の後で位置と表示を合わせる
         self.sync_browser(ctx, frame);
@@ -1097,6 +1131,7 @@ impl eframe::App for VzEditorApp {
 
     /// 終了時にウィンドウの位置とサイズを settings.ini へ保存する。
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.lsp.shutdown_all();
         self.save_settings();
     }
 }

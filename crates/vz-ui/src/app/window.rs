@@ -31,6 +31,8 @@ impl VzEditorApp {
             print_landscape: self.print_setup.orientation == Orientation::Landscape,
             print_font_size: self.print_setup.font_pt,
             print_page_numbers: self.print_setup.page_numbers,
+            lsp_rust_server: self.lsp_rust_server.clone(),
+            lsp_csharp_server: self.lsp_csharp_server.clone(),
             window: self.window_geometry,
         };
         if let Err(e) = settings.save() {
