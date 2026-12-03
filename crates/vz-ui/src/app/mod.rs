@@ -9,6 +9,7 @@ mod external_changes;
 mod filer_view;
 mod files;
 mod function_keys;
+mod git_status;
 mod huge;
 mod input;
 mod keys;
@@ -53,6 +54,7 @@ use vz_core::filer::{
     copy_entry, create_dir, create_file, delete_entry, format_size, move_entry, rename_entry,
     ActivePane, FileEntry, FilerState,
 };
+use vz_core::git::{GitChangeKind, GitLineChange};
 use vz_core::huge::HugeDoc;
 use vz_core::print::{Orientation, PageSetup};
 use vz_platform::dialog::{spawn_open_dialog, spawn_save_dialog, DialogResult};
@@ -289,6 +291,8 @@ enum MenuAction {
     ToggleBrowser,
     NewBrowserTab,
     CloseBrowserTab,
+    /// Git の差分ビューを開く（ツールメニュー）
+    ShowGitDiff,
     // About
     ShowHelp,
     ShowAbout,
@@ -400,6 +404,19 @@ enum FilerModal {
         diff: Vec<(DiffKind, String)>,
         shown: std::time::Instant,
     },
+    /// Git の差分ビュー（HEAD と現在のバッファ内容の差分。読み取り専用）。
+    /// `diff` は `diff::unified()` の結果を表示行数で打ち切ったもの。
+    GitDiff {
+        path: PathBuf,
+        branch: Option<String>,
+        diff: Vec<(DiffKind, String)>,
+        /// `unified()` が返した全行数
+        total: usize,
+        /// 表示する行数
+        shown: usize,
+        /// 表示行数で打ち切ったか
+        truncated: bool,
+    },
 }
 
 struct BufferSlot {
@@ -421,6 +438,18 @@ struct BufferSlot {
     huge: huge::HugeBufferState,
     /// 上下分割表示（分割していなければ None）
     split: Option<split::SplitView>,
+    /// Git のブランチ名（取得できなければ None。リポジトリ外では表示しない）
+    git_branch: Option<String>,
+    /// HEAD 版の行（None = リポジトリ外・HEAD なし・未取得・取得失敗）
+    git_head: Option<Vec<String>>,
+    /// HEAD 版の取得が済んだか（未取得の None と区別する）
+    git_head_fetched: bool,
+    /// HEAD と現在のバッファ内容の差分（ガター表示用）
+    git_changes: Vec<GitLineChange>,
+    /// `git_changes` を計算したときのバッファのリビジョン
+    git_changes_rev: u64,
+    /// バックグラウンドで取得中の Git 情報（開いたとき・保存したときだけ作る）
+    git_pending: Option<std::sync::mpsc::Receiver<git_status::GitHeadResult>>,
 }
 
 impl BufferSlot {
@@ -438,6 +467,12 @@ impl BufferSlot {
             conflict_of: None,
             huge: huge::HugeBufferState::default(),
             split: None,
+            git_branch: None,
+            git_head: None,
+            git_head_fetched: false,
+            git_changes: Vec::new(),
+            git_changes_rev: 0,
+            git_pending: None,
         }
     }
 
@@ -1040,6 +1075,7 @@ impl eframe::App for VzEditorApp {
         self.check_external_changes(ctx);
         self.handle_dropped_files(ctx);
         self.poll_dialog();
+        self.poll_git_status(ctx);
         self.poll_send(ctx);
         self.poll_print(ctx);
         self.continue_save_and_quit(ctx);

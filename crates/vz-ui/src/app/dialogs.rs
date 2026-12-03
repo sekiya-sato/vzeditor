@@ -991,6 +991,7 @@ impl VzEditorApp {
                                     let color = match kind {
                                         DiffKind::Removed => Color32::from_rgb(255, 128, 128),
                                         DiffKind::Added => Color32::from_rgb(128, 232, 144),
+                                        DiffKind::Modified => TEXT_AMBER,
                                         DiffKind::Skip => TEXT_DIM_CYAN,
                                         DiffKind::Same => TEXT_WHITE,
                                     };
@@ -1031,6 +1032,111 @@ impl VzEditorApp {
                 if let Some(choice) = choice {
                     keep_modal = false;
                     self.resolve_conflict(path, choice);
+                }
+            }
+
+            FilerModal::GitDiff {
+                path,
+                branch,
+                diff,
+                total,
+                shown,
+                truncated,
+            } => {
+                // Git の差分ビュー（読み取り専用）。行をクリックするとエディターのその行へ移動する。
+                let mut jump_to: Option<usize> = None;
+                let mut close = false;
+                let name = file_name_or_path(path);
+                let caption = match branch {
+                    Some(branch) => format!("{name}  （ブランチ: {branch}、比較対象: HEAD）"),
+                    None => format!("{name}  （比較対象: HEAD）"),
+                };
+                modal_window(ctx, "Gitの差分 - HEADとの比較", TEXT_CYAN).show(ctx, |ui| {
+                    ui.set_min_width(640.0);
+                    ui.label(
+                        egui::RichText::new(caption)
+                            .font(FontId::monospace(12.5))
+                            .color(TEXT_DIM_CYAN),
+                    );
+                    ui.label(
+                        egui::RichText::new(
+                            "読み取り専用です。行をクリックするとエディターのその行へ移動します。",
+                        )
+                        .font(FontId::monospace(12.5))
+                        .color(TEXT_WHITE),
+                    );
+                    ui.label(
+                        egui::RichText::new("差分:  - HEADだけの行   + 現在の内容だけの行")
+                            .font(FontId::monospace(12.5))
+                            .color(TEXT_WHITE),
+                    );
+                    egui::ScrollArea::both()
+                        .max_height(360.0)
+                        .max_width(760.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (kind, text) in diff.iter() {
+                                let color = match kind {
+                                    DiffKind::Removed => GIT_DELETED,
+                                    DiffKind::Added => GIT_ADDED,
+                                    DiffKind::Modified => GIT_MODIFIED,
+                                    DiffKind::Skip => TEXT_DIM_CYAN,
+                                    DiffKind::Same => TEXT_WHITE,
+                                };
+                                let resp = ui
+                                    .add(
+                                        egui::Label::new(
+                                            egui::RichText::new(text)
+                                                .font(FontId::monospace(12.5))
+                                                .color(color),
+                                        )
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_text("クリックでエディターのその行へ移動");
+                                if resp.clicked() {
+                                    if let Some(line) =
+                                        super::git_status::git_diff_target_line(text, *kind)
+                                    {
+                                        jump_to = Some(line);
+                                    }
+                                }
+                            }
+                            if *truncated {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "... 他 {} 行を省略しました（全 {} 行中 {} 行を表示）",
+                                        *total - *shown,
+                                        *total,
+                                        *shown
+                                    ))
+                                    .font(FontId::monospace(12.5))
+                                    .color(TEXT_DIM_CYAN),
+                                );
+                            }
+                        });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("閉じる (ESC)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
+                            close = true;
+                        }
+                    });
+                });
+
+                if let Some(line) = jump_to {
+                    keep_modal = false;
+                    if let Some(f) = self.find_buffer_by_path(path) {
+                        self.switch_buffer_to(f);
+                        let line = line.min(self.cur_buf().line_count().saturating_sub(1));
+                        self.cur_buf_mut().clear_selection();
+                        self.cur_buf_mut().set_cursor(line, 0);
+                        self.need_scroll_to_cursor = true;
+                        self.status_message =
+                            format!("Gitの差分から {} 行目へ移動しました", line + 1);
+                    }
+                } else if close {
+                    keep_modal = false;
                 }
             }
         }

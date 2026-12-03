@@ -4,6 +4,7 @@ pub mod buffer;
 pub mod diff;
 pub mod encoding;
 pub mod filer;
+pub mod git;
 pub mod grep;
 pub mod huge;
 pub mod print;

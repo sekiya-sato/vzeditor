@@ -56,6 +56,7 @@ impl VzEditorApp {
             return;
         };
         let name = slot.buffer.display_name();
+        let mut reloaded = false;
         match slot.buffer.reload_from_disk() {
             Ok(()) => {
                 slot.ignored_stamp = None;
@@ -65,8 +66,12 @@ impl VzEditorApp {
                 self.status_message = format!(
                     "外部での変更を読み込みました: {name}（元に戻すで読み込み前に戻せます）"
                 );
+                reloaded = true;
             }
             Err(e) => self.status_message = format!("再読み込みできません: {name}: {e}"),
+        }
+        if reloaded {
+            self.refresh_git_for_slot(idx);
         }
     }
 

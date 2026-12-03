@@ -8,6 +8,8 @@ impl VzEditorApp {
         let mut switch_next_clicked = false;
         let mut toggle_md_clicked = false;
         let mut win_cmd: Option<MenuAction> = None;
+        // Git のブランチ名（取得できなければ表示しない）
+        let git_branch = self.cur_slot().git_branch.clone();
 
         egui::TopBottomPanel::top("status_bar")
             .exact_height(30.0)
@@ -182,6 +184,25 @@ impl VzEditorApp {
                                 .on_hover_text("クリックで文字コードを指定して保存");
                             if enc_resp.clicked() {
                                 win_cmd = Some(MenuAction::SaveWithEncoding);
+                            }
+
+                            // Git のブランチ名（リポジトリ外・取得失敗時は表示しない）
+                            if let Some(branch) = &git_branch {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new("|")
+                                        .font(FontId::monospace(13.0))
+                                        .color(BORDER_BLUE),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(format!("Git: {branch}"))
+                                        .font(FontId::monospace(13.0))
+                                        .color(TEXT_CYAN),
+                                )
+                                .on_hover_text(
+                                    "現在のGitブランチ（HEADとの差分はツール→Gitの差分を表示）",
+                                );
                             }
 
                             if !self.cur_slot().markdown.visible

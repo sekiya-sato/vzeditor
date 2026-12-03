@@ -213,6 +213,9 @@ impl VzEditorApp {
         id_salt: &str,
         active: bool,
     ) -> split::PaneLayout {
+        // 未保存の変更があれば、HEAD 版との差分（ガター用）をローカルで計算し直す。
+        // `git` コマンドは呼ばない。
+        self.refresh_git_changes_if_stale();
         let response = ui.interact(avail_rect, ui.id().with(id_salt), Sense::click_and_drag());
 
         let font_id = FontId::monospace(self.font_size);
@@ -747,6 +750,13 @@ impl VzEditorApp {
             .filter(|(rev, _)| *rev == self.cur_buf().revision)
             .map(|(_, lines)| lines);
         let highlight = self.search.highlight();
+        // Git の変更行（行番号 → 種別）。巨大ファイルでは空。
+        let git_marks: std::collections::HashMap<usize, GitChangeKind> = self
+            .cur_slot()
+            .git_changes
+            .iter()
+            .map(|c| (c.line, c.kind))
+            .collect();
 
         for row_idx in first_row..end_row {
             let (line_idx, seg) = row_to_line(row_idx);
@@ -775,6 +785,22 @@ impl VzEditorApp {
 
             // 行番号は論理行の最初の表示行だけ
             if seg == 0 {
+                // Git の変更行の印（ガターの左端に縦線。追加は緑、変更は黄、削除は赤）
+                if let Some(kind) = git_marks.get(&line_idx) {
+                    let color = match kind {
+                        GitChangeKind::Added => GIT_ADDED,
+                        GitChangeKind::Modified => GIT_MODIFIED,
+                        GitChangeKind::Deleted => GIT_DELETED,
+                    };
+                    gutter_painter.rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(gutter_rect.min.x + 2.0, y + 2.0),
+                            Vec2::new(3.0, (self.line_height - 4.0).max(1.0)),
+                        ),
+                        CornerRadius::ZERO,
+                        color,
+                    );
+                }
                 if search_marks.is_some_and(|lines| lines.binary_search(&line_idx).is_ok()) {
                     gutter_painter.circle_filled(
                         Pos2::new(gutter_rect.max.x - 4.0, y + self.line_height * 0.5),

@@ -3874,3 +3874,87 @@ fn test_terminal_sends_tab_and_space_to_shell() {
     let _ = fs::remove_dir_all(&dir);
     assert!(ok, "画面: {screen}");
 }
+
+#[test]
+fn test_git_diff_dialog_opens_and_renders() {
+    let dir = fresh_test_dir("vz_git_dialog");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} が失敗: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    let path = dir.join("a.txt");
+    fs::write(&path, "a\nb\nc\n").unwrap();
+    git(&["add", "a.txt"]);
+    git(&["commit", "-m", "test"]);
+
+    let mut app = make_test_app();
+    assert!(app.open_file_in_buffer(path.clone()));
+    // バックグラウンド取得の完了を模擬する（取得自体は vz-core の単体テストで検証済み）
+    let slot = &mut app.buffers[app.active_buf];
+    slot.git_head = Some(vec!["a".to_string(), "b".to_string(), "c".to_string()]);
+    slot.git_head_fetched = true;
+    slot.git_branch = Some("main".to_string());
+    // 未保存の変更を入れる（b→B の変更と d の追加）
+    app.cur_buf_mut().replace_all(vec![
+        "a".to_string(),
+        "B".to_string(),
+        "c".to_string(),
+        "d".to_string(),
+    ]);
+    app.open_git_diff_dialog();
+    match &app.filer_modal {
+        Some(FilerModal::GitDiff {
+            diff,
+            branch,
+            total,
+            ..
+        }) => {
+            assert!(!diff.is_empty());
+            assert_eq!(*total, diff.len());
+            assert_eq!(branch.as_deref(), Some("main"));
+            assert!(
+                diff.iter()
+                    .any(|(k, t)| *k == DiffKind::Removed && t.ends_with("- b")),
+                "削除行が表示されない: {diff:?}"
+            );
+            assert!(
+                diff.iter()
+                    .any(|(k, t)| *k == DiffKind::Added && t.ends_with("+ d")),
+                "追加行が表示されない: {diff:?}"
+            );
+        }
+        other => panic!("GitDiff ダイアログが開かなかった: {other:?}"),
+    }
+    // ヘッドレスで描画しても壊れないこと（クリックなしでは開いたまま）
+    let ctx = egui::Context::default();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.render_filer_modal(ctx);
+    });
+    assert!(matches!(app.filer_modal, Some(FilerModal::GitDiff { .. })));
+
+    // リポジトリ外のファイルでは差分ビューを開かず、ステータスに出す
+    // （先にダイアログを閉じる）
+    app.filer_modal = None;
+    let outside = fresh_test_dir("vz_git_dialog_outside");
+    let outside_path = outside.join("b.txt");
+    fs::write(&outside_path, "x\n").unwrap();
+    assert!(app.open_file_in_buffer(outside_path));
+    let slot = &mut app.buffers[app.active_buf];
+    slot.git_head = None;
+    slot.git_head_fetched = true;
+    slot.git_branch = None;
+    app.open_git_diff_dialog();
+    assert!(!matches!(app.filer_modal, Some(FilerModal::GitDiff { .. })));
+    assert!(app.status_message.contains("Gitリポジトリ外"));
+}

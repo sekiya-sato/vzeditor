@@ -259,6 +259,8 @@ impl VzEditorApp {
                 let mut buf = TextBuffer::new();
                 buf.file_path = Some(path.clone());
                 self.add_buffer(buf);
+                // 新規ファイルも Git 情報を取得する（未追跡なら全行が追加扱い）
+                self.refresh_git_for_slot(self.active_buf);
                 self.status_message = format!("新規ファイル: {}", path.display());
                 true
             } else {
@@ -398,6 +400,8 @@ impl VzEditorApp {
                 };
                 self.record_file_history(&path, buf.encoding);
                 self.add_buffer(buf);
+                // ファイルを開いたときに Git 情報をバックグラウンドで取得する
+                self.refresh_git_for_slot(self.active_buf);
                 self.status_message = format!(
                     "開きました [{}/{}]: {}{hint}",
                     self.active_buf + 1,
@@ -456,7 +460,8 @@ impl VzEditorApp {
 
     pub(super) fn update_open_buffer_path(&mut self, old_path: &Path, new_path: &Path) {
         let canon_old = canonical_or_self(old_path);
-        for slot in &mut self.buffers {
+        let mut moved: Vec<usize> = Vec::new();
+        for (idx, slot) in self.buffers.iter_mut().enumerate() {
             if slot
                 .buffer
                 .file_path
@@ -464,7 +469,12 @@ impl VzEditorApp {
                 .is_some_and(|p| same_file(p, old_path, &canon_old))
             {
                 slot.buffer.file_path = Some(new_path.to_path_buf());
+                moved.push(idx);
             }
+        }
+        // 移動・リネームしたバッファは Git 情報を取得し直す
+        for idx in moved {
+            self.refresh_git_for_slot(idx);
         }
     }
 
@@ -563,6 +573,8 @@ impl VzEditorApp {
         match self.save_buffer(self.active_buf, &path, encoding) {
             Ok(SaveProgress::Saved) => {
                 self.status_message = format!("保存しました: {}", path.display());
+                // 保存したときに Git 情報をバックグラウンドで取得し直す
+                self.refresh_git_for_slot(self.active_buf);
             }
             Ok(SaveProgress::WaitingForHugeSave) => {}
             Err(e) => {
@@ -595,6 +607,7 @@ impl VzEditorApp {
             .map_err(|e| e.to_string())?;
         if matches!(progress, SaveProgress::Saved) {
             self.status_message = format!("{encoding} で保存しました: {}", path.display());
+            self.refresh_git_for_slot(self.active_buf);
         }
         Ok(())
     }

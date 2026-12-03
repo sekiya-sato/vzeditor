@@ -174,6 +174,11 @@ pub(super) const TEXT_CR_MARK: Color32 = Color32::from_rgb(56, 110, 168);
 pub(super) const TEXT_EOF: Color32 = Color32::from_rgb(76, 178, 224);
 pub(super) const TEXT_AMBER: Color32 = Color32::from_rgb(255, 220, 96);
 
+/// Git のガター表示（追加は緑、変更は黄、削除は赤）
+pub(super) const GIT_ADDED: Color32 = Color32::from_rgb(86, 204, 138);
+pub(super) const GIT_MODIFIED: Color32 = Color32::from_rgb(255, 220, 96);
+pub(super) const GIT_DELETED: Color32 = Color32::from_rgb(255, 107, 107);
+
 pub(super) const CURSOR_FILL: Color32 = Color32::from_rgba_premultiplied(80, 220, 255, 110);
 pub(super) const CURSOR_BAR: Color32 = Color32::from_rgb(120, 244, 255);
 /// 範囲選択の背景色

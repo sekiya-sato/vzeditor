@@ -625,6 +625,15 @@ impl VzEditorApp {
                         },
                     ],
                 },
+                MenuEntry::Separator,
+                MenuEntry::Item {
+                    label: "Gitの差分を表示",
+                    shortcut: "",
+                    action: MenuAction::ShowGitDiff,
+                    enabled: in_editor
+                        && self.cur_buf().file_path.is_some()
+                        && !self.cur_buf().is_huge(),
+                },
             ],
             TopMenu::About => vec![
                 MenuEntry::Item {
@@ -813,6 +822,7 @@ impl VzEditorApp {
             MenuAction::PushGitHubDesktop => {
                 self.start_send(SendTarget::GitHubDesktop, SendOptions::default())
             }
+            MenuAction::ShowGitDiff => self.open_git_diff_dialog(),
             MenuAction::NewSessionClaudeCode => {
                 self.start_send(SendTarget::ClaudeCodeNewSession, SendOptions::default())
             }

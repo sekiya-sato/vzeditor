@@ -8,12 +8,56 @@ pub enum DiffKind {
     Removed,
     /// 新しい側（vz の編集）にだけある行
     Added,
+    /// 置き換わった行（`changed_lines()` だけが返す。`unified()` は Removed + Added で表す）
+    Modified,
     /// 省略した同じ行の区切り
     Skip,
 }
 
 /// DP 表の大きさの上限。超えたら変わった範囲をまとめて「削除 → 追加」として扱う。
 const MAX_CELLS: usize = 4_000_000;
+
+/// 変更行の一覧（種類, new 側の 0 始まり行番号）を返す。
+/// 削除だけの箇所は、削除位置（その直後の new 側の行番号）を 1 件だけ返す。
+/// 削除と追加が隣り合う箇所は、重なる分を `Modified`（変更）として扱う。
+/// ガター表示など、行ごとの変更種別が要る場合に使う（表示用の `unified()` とは別）。
+pub fn changed_lines(old: &[String], new: &[String]) -> Vec<(DiffKind, usize)> {
+    let ops = diff_ops(old, new);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < ops.len() {
+        let (kind, _, ni) = ops[i];
+        if kind == DiffKind::Same {
+            i += 1;
+            continue;
+        }
+        // 連続する変更（Removed / Added の塊）を 1 つの区間としてまとめる
+        let start_ni = ni;
+        let mut removed = 0usize;
+        let mut added = 0usize;
+        while i < ops.len() && ops[i].0 != DiffKind::Same {
+            match ops[i].0 {
+                DiffKind::Removed => removed += 1,
+                DiffKind::Added => added += 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        let paired = removed.min(added);
+        for k in 0..paired {
+            out.push((DiffKind::Modified, start_ni + k));
+        }
+        if removed > added {
+            // 削除だけが余る分は、削除位置を 1 件だけ残す
+            out.push((DiffKind::Removed, start_ni + paired));
+        } else {
+            for k in paired..added {
+                out.push((DiffKind::Added, start_ni + k));
+            }
+        }
+    }
+    out
+}
 
 /// `old` から `new` への差分を、変更箇所の前後 `context` 行だけ残して返す。
 /// 各要素は（種類, 行番号の表示, 本文）。行番号は old / new の 1 始まり。
@@ -156,5 +200,26 @@ mod tests {
         assert!(unified(&old, &old, 2).is_empty());
         // 片方が空
         assert_eq!(unified(&[], &lines(&["x"]), 2).len(), 1);
+    }
+
+    #[test]
+    fn test_changed_lines() {
+        let old = lines(&["a", "b", "c", "d"]);
+        let new = lines(&["a", "B", "d", "e"]);
+        // b→B は変更、c の削除は削除位置（new 側 2 行目）、e は追加
+        assert_eq!(
+            changed_lines(&old, &new),
+            vec![
+                (DiffKind::Modified, 1),
+                (DiffKind::Removed, 2),
+                (DiffKind::Added, 3),
+            ]
+        );
+        assert!(changed_lines(&old, &old).is_empty());
+        assert_eq!(
+            changed_lines(&[], &lines(&["x", "y"])),
+            vec![(DiffKind::Added, 0), (DiffKind::Added, 1)]
+        );
+        assert_eq!(changed_lines(&old, &[]), vec![(DiffKind::Removed, 0)]);
     }
 }
