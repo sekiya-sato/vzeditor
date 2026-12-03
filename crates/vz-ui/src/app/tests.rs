@@ -51,6 +51,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         key_macro: macros::KeyMacro::default(),
         history_paused: false,
         quit_after_save: false,
+        close_after_save: None,
         allow_close: false,
         shift_restore_until: None,
         send_prefix: false,
@@ -786,6 +787,47 @@ fn test_close_buffer_clean_and_dirty() {
     assert_eq!(app.buffers.len(), 1);
     assert_eq!(app.cur_buf().display_name(), "[無題]");
     assert!(!app.cur_buf().dirty);
+}
+
+#[test]
+fn test_close_buffer_confirm_three_choices() {
+    let dir = fresh_test_dir("vz_close_confirm");
+    let path = dir.join("a.txt");
+    let ctx = egui::Context::default();
+    let input = |key| egui::RawInput {
+        events: vec![key_event(key, false)],
+        ..Default::default()
+    };
+    // (キー, 閉じたか, 保存したか)
+    for (key, closed, saved) in [
+        (Key::Escape, false, false),
+        (Key::N, true, false),
+        (Key::Enter, true, true),
+        (Key::Y, true, true),
+    ] {
+        fs::write(&path, "old").unwrap();
+        let mut app = make_test_app();
+        let mut buf = TextBuffer::from_file(&path).unwrap();
+        buf.insert_text("new ");
+        app.buffers.push(BufferSlot::new(buf));
+        app.active_buf = 1;
+        app.close_current_buffer();
+        let _ = ctx.run(input(key), |ctx| app.render_filer_modal(ctx));
+        assert!(app.filer_modal.is_none(), "{key:?}");
+        assert_eq!(app.buffers.len() == 1, closed, "{key:?}");
+        let text = fs::read_to_string(&path).unwrap();
+        assert_eq!(text == "new old", saved, "{key:?}");
+        assert!(app.close_after_save.is_none(), "{key:?}");
+    }
+
+    // 保存を取り消した・失敗した（未保存のまま）なら閉じない
+    let mut app = make_test_app();
+    app.close_after_save = Some(app.cur_slot().tab_id);
+    app.continue_save_and_close();
+    assert_eq!(app.buffers.len(), 1);
+    assert!(app.cur_buf().dirty);
+    assert!(app.close_after_save.is_none());
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

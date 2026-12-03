@@ -501,6 +501,8 @@ pub struct VzEditorApp {
     // Quit confirmation (未保存時の終了確認)
     /// 「保存して終了」で保存ダイアログの完了を待っている
     quit_after_save: bool,
+    /// 「保存して閉じる」で保存の完了を待っているバッファの tab_id
+    close_after_save: Option<usize>,
     /// 確認済みのため次の close_requested を止めない
     allow_close: bool,
     /// 起動時の Shift を OS から読めない環境で、この時刻まで修飾キーの Shift を見て記録を戻す
@@ -668,6 +670,7 @@ impl VzEditorApp {
             key_macro: macros::KeyMacro::load(vz_config::macros::macros_path()),
             history_paused: false,
             quit_after_save: false,
+            close_after_save: None,
             allow_close: false,
             shift_restore_until: matches!(&restore, StartupRestore::SavedIfShift)
                 .then(|| std::time::Instant::now() + std::time::Duration::from_secs(1)),
@@ -1040,6 +1043,7 @@ impl eframe::App for VzEditorApp {
         self.poll_send(ctx);
         self.poll_print(ctx);
         self.continue_save_and_quit(ctx);
+        self.continue_save_and_close();
         self.start_pending_terminal(ctx);
         self.poll_terminal();
         self.handle_events(ctx);

@@ -602,28 +602,50 @@ impl VzEditorApp {
             }
 
             FilerModal::ConfirmCloseBuffer { buf_idx, name } => {
+                let mut do_save_close = false;
                 let mut do_close = false;
                 let mut do_cancel = false;
                 let target_idx = *buf_idx;
-                modal_window(ctx, "バッファを閉じる確認", TEXT_AMBER).show(ctx, |ui| {
+                modal_window(ctx, "ファイルを閉じる確認", TEXT_AMBER).show(ctx, |ui| {
                     ui.set_min_width(380.0);
                     ui.label(
                         egui::RichText::new(format!(
-                            "「{name}」には未保存の変更があります。保存せず閉じますか？"
+                            "「{name}」には未保存の変更があります。保存して閉じますか？"
                         ))
                         .font(FontId::monospace(13.5))
                         .color(TEXT_AMBER),
                     );
                     ui.add_space(10.0);
-                    (do_close, do_cancel) = yes_no_row(ui, "保存せず閉じる (Enter / Y)");
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(primary_button("保存して閉じる (Enter / Y)"))
+                            .clicked()
+                            || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y))
+                        {
+                            do_save_close = true;
+                        }
+                        if ui.button("そのまま閉じる (N)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::N))
+                        {
+                            do_close = true;
+                        }
+                        if ui.button("キャンセル (ESC)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
+                            do_cancel = true;
+                        }
+                    });
                 });
 
-                if do_close {
+                if do_save_close {
+                    keep_modal = false;
+                    self.save_and_close_buffer(target_idx);
+                } else if do_close {
                     keep_modal = false;
                     self.force_close_buffer(target_idx);
                 } else if do_cancel {
                     keep_modal = false;
-                    self.status_message = "バッファを閉じるのをキャンセルしました".to_string();
+                    self.status_message = "ファイルを閉じるのをキャンセルしました".to_string();
                 }
             }
 

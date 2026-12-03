@@ -488,6 +488,8 @@ impl VzEditorApp {
             DialogResult::SavePath(None) => {
                 self.status_message = if self.quit_after_save {
                     "保存をキャンセルしたため終了を中止しました".to_string()
+                } else if self.close_after_save.is_some() {
+                    "保存をキャンセルしたため閉じるのを中止しました".to_string()
                 } else {
                     "保存をキャンセルしました".to_string()
                 };
@@ -637,6 +639,39 @@ impl VzEditorApp {
         }
     }
 
+    /// 「保存して閉じる」: 保存し、保存できたら閉じる。無題なら保存先を尋ねる。
+    pub(super) fn save_and_close_buffer(&mut self, idx: usize) {
+        if idx >= self.buffers.len() {
+            return;
+        }
+        self.switch_buffer_to(idx);
+        self.close_after_save = Some(self.buffers[idx].tab_id);
+        self.trigger_save();
+        self.continue_save_and_close();
+    }
+
+    /// 保存の完了（保存ダイアログ・ハードリンクの確認・巨大ファイルの保存）を待ってから閉じる。
+    /// 保存できなかった・取り消したときは閉じずに待つのをやめる。
+    pub(super) fn continue_save_and_close(&mut self) {
+        let Some(tab_id) = self.close_after_save else {
+            return;
+        };
+        if self.pending_dialog.is_some() || self.filer_modal.is_some() {
+            return;
+        }
+        let Some(idx) = self.buffers.iter().position(|s| s.tab_id == tab_id) else {
+            self.close_after_save = None;
+            return;
+        };
+        if self.buffers[idx].huge.is_saving() {
+            return;
+        }
+        self.close_after_save = None;
+        if !self.buffers[idx].buffer.dirty {
+            self.force_close_buffer(idx);
+        }
+    }
+
     pub(super) fn force_close_buffer(&mut self, idx: usize) {
         if idx >= self.buffers.len() {
             return;
@@ -648,7 +683,7 @@ impl VzEditorApp {
             self.buffers[0] = BufferSlot::new(TextBuffer::new());
             self.active_buf = 0;
             self.need_scroll_to_cursor = true;
-            self.status_message = format!("バッファを閉じました ({closed_name}) -> 新規 [無題]");
+            self.status_message = format!("ファイルを閉じました ({closed_name}) -> 新規 [無題]");
         } else {
             self.buffers.remove(idx);
             if self.active_buf >= self.buffers.len() {
@@ -658,7 +693,7 @@ impl VzEditorApp {
             self.mark_md_scroll_dirty();
             let next_name = self.cur_buf().display_name();
             self.status_message = format!(
-                "バッファを閉じました ({closed_name}) -> [{}/{}] {next_name}",
+                "ファイルを閉じました ({closed_name}) -> [{}/{}] {next_name}",
                 self.active_buf + 1,
                 self.buffers.len()
             );
