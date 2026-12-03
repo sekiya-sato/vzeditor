@@ -150,12 +150,26 @@ pub(crate) fn normalize_newlines(s: &str) -> Cow<'_, str> {
     }
 }
 
+/// 行範囲の差分。lines[start_line..start_line+removed.len()] を
+/// inserted に置き換えた、という 1 回の編集。
+/// Undo は inserted を removed に戻し、Redo は removed を inserted に戻す。
 #[derive(Debug, Clone)]
-struct UndoSnapshot {
-    lines: Vec<String>,
-    cursor_line: usize,
-    cursor_col: usize,
-    dirty: bool,
+pub struct LineEdit {
+    pub start_line: usize,
+    pub removed: Vec<String>,
+    pub inserted: Vec<String>,
+}
+
+/// 1 回の Ctrl+Z で戻る単位。カーソルと dirty も一緒に持つ。
+#[derive(Debug, Clone)]
+pub struct UndoGroup {
+    pub edit: LineEdit,
+    pub before_cursor: TextPos,
+    pub after_cursor: TextPos,
+    pub dirty_before: bool,
+    pub dirty_after: bool,
+    /// 連続入力でまとめられる編集か。1 文字挿入のときだけ true。
+    pub can_coalesce: bool,
 }
 
 /// コピー・切り取りでクリップボードへ渡す上限（巨大ファイル）
@@ -184,8 +198,8 @@ pub struct TextBuffer {
     pub revision: u64,
     pub encoding: TextEncoding,
     pub line_ending: &'static str,
-    undo_stack: VecDeque<UndoSnapshot>,
-    redo_stack: Vec<UndoSnapshot>,
+    undo_stack: VecDeque<UndoGroup>,
+    redo_stack: Vec<UndoGroup>,
     /// 範囲選択の起点（行, 文字位置）。カーソルとの間が選択範囲。None なら選択なし。
     /// サクラ互換の編集操作と、両方式の検索結果の選択に使う。
     pub anchor: Option<(usize, usize)>,
@@ -384,14 +398,13 @@ impl TextBuffer {
         }
         let stamp = file_stamp(&path);
         let (lines, line_ending, encoding) = read_document(&path)?;
-        let mut snap = self.current_snapshot();
-        snap.dirty = true;
-        self.push_undo(snap);
-        self.lines = lines;
+        let before = self.cursor_pos();
+        let old = std::mem::replace(&mut self.lines, lines);
         self.line_ending = line_ending;
         self.encoding = encoding;
         self.disk_stamp = stamp;
         self.dirty = false;
+        self.push_full_replace(old, before, true);
         self.after_replace_all();
         Ok(())
     }
@@ -409,13 +422,10 @@ impl TextBuffer {
             lines
         };
         let old = std::mem::replace(&mut self.lines, lines);
-        self.push_undo(UndoSnapshot {
-            lines: old,
-            cursor_line: self.cursor_line,
-            cursor_col: self.cursor_col,
-            dirty: self.dirty,
-        });
+        let before = (self.cursor_line, self.cursor_col);
+        let dirty_before = self.dirty;
         self.dirty = true;
+        self.push_full_replace(old, before, dirty_before);
         self.after_replace_all();
     }
 
@@ -452,13 +462,8 @@ impl TextBuffer {
         self.disk_stamp = file_stamp(path);
         self.file_path = Some(path.to_path_buf());
         self.dirty = false;
-        // Mark previous undo snapshots as dirty since they differ from the newly saved file
-        for snap in &mut self.undo_stack {
-            snap.dirty = true;
-        }
-        for snap in &mut self.redo_stack {
-            snap.dirty = true;
-        }
+        // Mark previous undo groups as dirty since they differ from the newly saved file
+        self.mark_saved();
         Ok(())
     }
 
@@ -527,16 +532,19 @@ mod tests {
     fn test_undo_history_cap_and_redo() {
         let mut buf = TextBuffer::new();
         for _ in 0..(MAX_UNDO_HISTORY + 5) {
-            buf.insert_text("x");
+            // "x" だけの連続入力は 1 グループにまとめられるため、
+            // 上限の確認には改行を含む挿入でグループを分ける。
+            buf.insert_text("x\n");
         }
         let mut undone = 0;
         while buf.undo() {
             undone += 1;
         }
         assert_eq!(undone, MAX_UNDO_HISTORY);
-        assert_eq!(buf.lines[0].len(), 5);
+        assert_eq!(buf.line_count(), 6);
+        assert_eq!(buf.lines[0], "x");
         assert!(buf.redo());
-        assert_eq!(buf.lines[0].len(), 6);
+        assert_eq!(buf.line_count(), 7);
         // 改行コードをそろえる（CR が無ければコピーしない）
         assert_eq!(normalize_newlines("a\r\nb\rc"), "a\nb\nc");
         assert!(matches!(normalize_newlines("a\nb"), Cow::Borrowed(_)));
