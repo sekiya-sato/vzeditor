@@ -2,13 +2,13 @@
 
 use super::*;
 
-enum SaveProgress {
+pub(super) enum SaveProgress {
     Saved,
     WaitingForHugeSave,
 }
 
 impl VzEditorApp {
-    fn save_buffer(
+    pub(super) fn save_buffer(
         &mut self,
         idx: usize,
         path: &Path,
@@ -389,21 +389,33 @@ impl VzEditorApp {
             return true;
         }
 
+        // 文字コードの判定に自信がなければ、開く前に警告する（既定オン。設定で切れる）。
+        // 状態の復元中は自動で開き、巨大ファイルは対象外。
+        if self.warn_uncertain_encoding && !self.history_paused {
+            let small_enough = std::fs::metadata(&path)
+                .is_ok_and(|m| m.len() < vz_core::huge::HUGE_FILE_THRESHOLD);
+            if small_enough {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    let (detected, confidence) =
+                        TextEncoding::detect_with_confidence(&bytes, false);
+                    if confidence == vz_core::encoding::DetectConfidence::Uncertain {
+                        self.filer_modal = Some(FilerModal::ConfirmEncoding {
+                            path: path.clone(),
+                            detected,
+                            selected: detected,
+                            dont_warn_again: false,
+                        });
+                        self.status_message =
+                            format!("文字コードの判定に自信がありません: {}", path.display());
+                        return true;
+                    }
+                }
+            }
+        }
+
         match TextBuffer::from_file(&path) {
             Ok(buf) => {
-                let hint = if buf.is_markdown() {
-                    " (^PでMDビュー切替)"
-                } else {
-                    ""
-                };
-                self.record_file_history(&path, buf.encoding);
-                self.add_buffer(buf);
-                self.status_message = format!(
-                    "開きました [{}/{}]: {}{hint}",
-                    self.active_buf + 1,
-                    self.buffers.len(),
-                    path.display()
-                );
+                self.add_opened_buffer(buf, &path);
                 true
             }
             Err(e) => {
@@ -411,6 +423,48 @@ impl VzEditorApp {
                 false
             }
         }
+    }
+
+    /// 警告ダイアログで選んだ文字コード（・読み取り専用）でファイルを開く。
+    pub(super) fn open_file_with_encoding(
+        &mut self,
+        path: PathBuf,
+        encoding: TextEncoding,
+        read_only: bool,
+    ) {
+        match TextBuffer::from_file_with_encoding(&path, encoding, read_only) {
+            Ok(buf) => self.add_opened_buffer(buf, &path),
+            Err(e) => {
+                self.status_message = format!("読み込みエラー: {e}");
+            }
+        }
+    }
+
+    /// 開いたバッファを履歴に記録して追加し、開いたことをステータスに出す。
+    fn add_opened_buffer(&mut self, buf: TextBuffer, path: &Path) {
+        let hint = if buf.is_markdown() {
+            " (^PでMDビュー切替)"
+        } else {
+            ""
+        };
+        let mut note = String::new();
+        if buf.had_replacements {
+            note.push_str("（不正なバイトを置き換えて表示中）");
+        }
+        if buf.encoding_confidence == vz_core::encoding::DetectConfidence::Uncertain {
+            note.push_str("（文字コードの判定に自信がありません）");
+        }
+        if buf.read_only {
+            note.push_str("（読み取り専用）");
+        }
+        self.record_file_history(path, buf.encoding);
+        self.add_buffer(buf);
+        self.status_message = format!(
+            "開きました [{}/{}]: {}{hint}{note}",
+            self.active_buf + 1,
+            self.buffers.len(),
+            path.display()
+        );
     }
 
     pub(super) fn new_empty_buffer(&mut self) {
@@ -560,6 +614,9 @@ impl VzEditorApp {
 
     pub(super) fn perform_save(&mut self, path: PathBuf) {
         let encoding = self.cur_buf().encoding;
+        if self.replacement_save_blocked(self.active_buf, &path, encoding) {
+            return;
+        }
         match self.save_buffer(self.active_buf, &path, encoding) {
             Ok(SaveProgress::Saved) => {
                 self.status_message = format!("保存しました: {}", path.display());
@@ -570,6 +627,30 @@ impl VzEditorApp {
                 self.quit_after_save = false;
             }
         }
+    }
+
+    /// 不正なバイトを置き換えて表示中のバッファを、確認なしに保存しようとしたら
+    /// 確認ダイアログを出して true を返す（保存はダイアログの確定後に行う）。
+    fn replacement_save_blocked(
+        &mut self,
+        idx: usize,
+        path: &Path,
+        encoding: TextEncoding,
+    ) -> bool {
+        let blocked = self.buffers.get(idx).is_some_and(|slot| {
+            let buf = &slot.buffer;
+            !buf.is_huge() && buf.had_replacements && !buf.replacement_confirmed
+        });
+        if blocked {
+            self.filer_modal = Some(FilerModal::ConfirmReplacementSave {
+                buf_idx: idx,
+                path: path.to_path_buf(),
+                encoding,
+            });
+            self.status_message =
+                "不正なバイトを置き換えて表示中です。保存すると元のバイトが失われます".into();
+        }
+        blocked
     }
 
     /// 文字コードを選んで保存するダイアログを開く（ファイル→文字コードを指定して保存、ステータスバーの文字コード）。
@@ -590,6 +671,10 @@ impl VzEditorApp {
             self.trigger_save();
             return Ok(());
         };
+        // 置き換え表示の確認がまだなら、ダイアログを出して保存を先送りする
+        if self.replacement_save_blocked(self.active_buf, &path, encoding) {
+            return Ok(());
+        }
         let progress = self
             .save_buffer(self.active_buf, &path, encoding)
             .map_err(|e| e.to_string())?;
@@ -764,6 +849,12 @@ impl VzEditorApp {
                 self.switch_buffer_to(idx);
             }
             let encoding = self.buffers[idx].buffer.encoding;
+            // 置き換え表示の確認がまだなら、ダイアログを出して終了を中止する
+            //（確定したら保存され、もう一度終了すれば進む）
+            if self.replacement_save_blocked(idx, &path, encoding) {
+                self.switch_buffer_to(idx);
+                return QuitSaveStep::Failed;
+            }
             match self.save_buffer(idx, &path, encoding) {
                 Ok(SaveProgress::Saved) => {}
                 Ok(SaveProgress::WaitingForHugeSave) => return QuitSaveStep::WaitingForHugeSave,

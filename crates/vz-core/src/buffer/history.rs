@@ -6,6 +6,7 @@ impl TextBuffer {
     pub(super) fn current_snapshot(&self) -> UndoSnapshot {
         UndoSnapshot {
             lines: self.lines.clone(),
+            line_endings: self.line_endings.clone(),
             cursor_line: self.cursor_line,
             cursor_col: self.cursor_col,
             dirty: self.dirty,
@@ -85,6 +86,7 @@ impl TextBuffer {
     fn restore_snapshot(&mut self, snap: UndoSnapshot) {
         self.anchor = None;
         self.lines = snap.lines;
+        self.line_endings = snap.line_endings;
         self.cursor_line = snap.cursor_line;
         self.cursor_col = snap.cursor_col;
         self.dirty = snap.dirty;

@@ -297,6 +297,16 @@ impl VzEditorApp {
                     enabled: true,
                 },
                 MenuEntry::Item {
+                    label: if self.warn_uncertain_encoding {
+                        "文字コードの警告を表示しない"
+                    } else {
+                        "文字コードの警告を表示する"
+                    },
+                    shortcut: "",
+                    action: MenuAction::ToggleEncodingWarning,
+                    enabled: true,
+                },
+                MenuEntry::Item {
                     label: if self.overwrite_mode {
                         "挿入モードに戻す"
                     } else {
@@ -766,6 +776,7 @@ impl VzEditorApp {
             MenuAction::MoveLineStart => self.execute_editor_action(EditorAction::MoveLineStart),
             MenuAction::MoveLineEnd => self.execute_editor_action(EditorAction::MoveLineEnd),
             MenuAction::ToggleAutoIndent => self.toggle_auto_indent(),
+            MenuAction::ToggleEncodingWarning => self.toggle_encoding_warning(),
             MenuAction::ToggleOverwrite => self.toggle_overwrite_mode(),
             MenuAction::OpenSearch(dialog) => self.open_search_dialog(dialog),
             MenuAction::RepeatSearch(up) => self.repeat_search(if up {

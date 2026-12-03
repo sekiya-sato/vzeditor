@@ -64,6 +64,8 @@ pub struct Settings {
     pub print_font_size: u8,
     /// 印刷のヘッダーにページ番号を出す
     pub print_page_numbers: bool,
+    /// 文字コードの判定に自信がないファイルを開くときに警告する（既定オン）
+    pub warn_uncertain_encoding: bool,
     /// 前回のウィンドウの位置とサイズ（未保存なら None = OS の既定位置）
     pub window: Option<WindowGeometry>,
 }
@@ -81,6 +83,7 @@ impl Default for Settings {
             print_landscape: false,
             print_font_size: 10,
             print_page_numbers: true,
+            warn_uncertain_encoding: true,
             window: None,
         }
     }
@@ -115,6 +118,7 @@ impl Settings {
                 "print_orientation" => s.print_landscape = value == "landscape",
                 "print_font_size" => s.print_font_size = value.parse().unwrap_or(s.print_font_size),
                 "print_page_numbers" => s.print_page_numbers = value != "false",
+                "warn_uncertain_encoding" => s.warn_uncertain_encoding = value != "false",
                 "window_x" => wx = value.parse::<i32>().ok(),
                 "window_y" => wy = value.parse::<i32>().ok(),
                 "window_width" => ww = finite(value).filter(|v| *v > 0.0),
@@ -149,14 +153,15 @@ impl Settings {
             self.auto_indent
         );
         text.push_str(&format!(
-            "print_orientation={}\nprint_font_size={}\nprint_page_numbers={}\n",
+            "print_orientation={}\nprint_font_size={}\nprint_page_numbers={}\nwarn_uncertain_encoding={}\n",
             if self.print_landscape {
                 "landscape"
             } else {
                 "portrait"
             },
             self.print_font_size,
-            self.print_page_numbers
+            self.print_page_numbers,
+            self.warn_uncertain_encoding
         ));
         if let Some(w) = &self.window {
             text.push_str(&format!(
@@ -236,6 +241,7 @@ mod tests {
             print_landscape: true,
             print_font_size: 12,
             print_page_numbers: false,
+            warn_uncertain_encoding: false,
             window: Some(WindowGeometry {
                 x: -1920,
                 y: 120,
@@ -296,6 +302,8 @@ window_height=500
         assert!(!s.print_landscape);
         assert_eq!(s.print_font_size, 10);
         assert!(s.print_page_numbers);
+        // 文字コードの警告は既定オン
+        assert!(s.warn_uncertain_encoding);
         assert_eq!(s.window, None);
     }
 }

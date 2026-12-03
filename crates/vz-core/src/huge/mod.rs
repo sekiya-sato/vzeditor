@@ -1008,6 +1008,8 @@ impl Drop for HugeDoc {
 }
 
 /// ファイルの先頭から文字コード・改行コード・本文の開始位置（BOM の分）を判定する。
+/// 巨大ファイルは行単位の改行保持の対象外（PR 02）。単一の `line_ending` のままで、
+/// 文字コードの確信度警告も巨大ファイルには出さない。
 fn detect_layout(map: &[u8]) -> (TextEncoding, &'static str, u64) {
     let head = &map[..map.len().min(DETECT_SAMPLE)];
     let encoding = TextEncoding::detect(head, map.len() > DETECT_SAMPLE);

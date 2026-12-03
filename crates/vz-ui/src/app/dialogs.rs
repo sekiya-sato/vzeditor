@@ -1,5 +1,6 @@
 //! ヘルプ、About、ファイラーの確認画面、パス入力欄。
 
+use super::files::SaveProgress;
 use super::*;
 
 impl VzEditorApp {
@@ -708,6 +709,152 @@ impl VzEditorApp {
                     }
                 } else if do_cancel {
                     keep_modal = false;
+                }
+            }
+            FilerModal::ConfirmEncoding {
+                path,
+                detected,
+                selected,
+                dont_warn_again,
+            } => {
+                let (path, detected) = (path.clone(), *detected);
+                let mut action: Option<u8> = None;
+                modal_window(ctx, "文字コードの判定に自信がありません", TEXT_AMBER).show(
+                    ctx,
+                    |ui| {
+                        ui.set_min_width(440.0);
+                        ui.label(
+                            egui::RichText::new(path.display().to_string())
+                                .font(FontId::monospace(12.5))
+                                .color(TEXT_DIM_CYAN),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "このファイルは UTF-16 / EUC-JP / ISO-2022-JP などの可能性があります。\n自動判定のまま開くと内容が壊れることがあります。文字コードを選んで開いてください。\n（EUC-JP / UTF-16 への正式対応はしていません）",
+                            )
+                            .font(FontId::monospace(13.0))
+                            .color(TEXT_AMBER),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(format!("自動判定: {detected}"))
+                                .font(FontId::monospace(12.5))
+                                .color(TEXT_WHITE),
+                        );
+                        ui.add_space(4.0);
+                        for enc in TextEncoding::ALL {
+                            ui.radio_value(
+                                &mut *selected,
+                                enc,
+                                egui::RichText::new(enc.label())
+                                    .font(FontId::monospace(14.0)),
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ui.checkbox(&mut *dont_warn_again, "今後この警告を表示しない");
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if ui.add(primary_button("この文字コードで開く (Enter)")).clicked()
+                                || ui.input(|i| i.key_pressed(Key::Enter))
+                            {
+                                action = Some(0);
+                            }
+                            if ui.button("読み取り専用で開く").clicked() {
+                                action = Some(1);
+                            }
+                            if ui.button("キャンセル (ESC)").clicked()
+                                || ui.input(|i| i.key_pressed(Key::Escape))
+                            {
+                                action = Some(2);
+                            }
+                        });
+                    },
+                );
+                match action {
+                    Some(0) => {
+                        keep_modal = false;
+                        if *dont_warn_again {
+                            self.warn_uncertain_encoding = false;
+                            self.save_settings();
+                        }
+                        let chosen = *selected;
+                        self.open_file_with_encoding(path, chosen, false);
+                    }
+                    Some(1) => {
+                        keep_modal = false;
+                        if *dont_warn_again {
+                            self.warn_uncertain_encoding = false;
+                            self.save_settings();
+                        }
+                        self.open_file_with_encoding(path, detected, true);
+                    }
+                    Some(_) => {
+                        keep_modal = false;
+                        self.status_message = "開くのをキャンセルしました".to_string();
+                    }
+                    None => {}
+                }
+            }
+            FilerModal::ConfirmReplacementSave {
+                buf_idx,
+                path,
+                encoding,
+            } => {
+                let (idx, path, encoding) = (*buf_idx, path.clone(), *encoding);
+                let mut answer = None;
+                modal_window(ctx, "保存の確認 - 不正なバイト", TEXT_AMBER).show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    ui.label(
+                        egui::RichText::new(path.display().to_string())
+                            .font(FontId::monospace(12.5))
+                            .color(TEXT_DIM_CYAN),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "不正なバイトを置き換えて表示しています。保存すると元のバイトが失われ、\n置き換えた文字（�）で上書きされます。保存しますか？",
+                        )
+                        .font(FontId::monospace(13.0))
+                        .color(TEXT_AMBER),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(primary_button("保存 (Enter / Y)")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y))
+                        {
+                            answer = Some(true);
+                        }
+                        if ui.button("キャンセル (ESC / N)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::N))
+                        {
+                            answer = Some(false);
+                        }
+                    });
+                });
+                match answer {
+                    Some(true) => {
+                        keep_modal = false;
+                        if let Some(slot) = self.buffers.get_mut(idx) {
+                            slot.buffer.replacement_confirmed = true;
+                        }
+                        match self.save_buffer(idx, &path, encoding) {
+                            Ok(SaveProgress::Saved) => {
+                                self.status_message = format!("保存しました: {}", path.display());
+                            }
+                            Ok(SaveProgress::WaitingForHugeSave) => {}
+                            Err(e) => {
+                                self.status_message = format!("保存エラー: {e}");
+                                self.quit_after_save = false;
+                            }
+                        }
+                    }
+                    Some(false) => {
+                        keep_modal = false;
+                        self.quit_after_save = false;
+                        self.status_message = "保存をキャンセルしました".into();
+                    }
+                    None => {}
                 }
             }
             FilerModal::ConfirmHardLinkSave { path, encoding } => {

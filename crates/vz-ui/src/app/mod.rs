@@ -249,6 +249,8 @@ enum MenuAction {
     MoveLineEnd,
     /// 改行時の自動インデントの切替（設定に保存）
     ToggleAutoIndent,
+    /// 文字コードの判定に自信がないときの警告の切替（設定に保存）
+    ToggleEncodingWarning,
     ToggleOverwrite,
     // Search
     OpenSearch(SearchDialog),
@@ -362,6 +364,20 @@ enum FilerModal {
     ChooseEncoding {
         selected: TextEncoding,
         message: String,
+    },
+    /// 文字コードの判定に自信がないファイルを開く。選んだ文字コードで開くか、
+    /// 検出した文字コードで読み取り専用に開くか、開かないかを選ぶ
+    ConfirmEncoding {
+        path: PathBuf,
+        detected: TextEncoding,
+        selected: TextEncoding,
+        dont_warn_again: bool,
+    },
+    /// 不正なバイトを置き換えて表示中のファイルを上書き保存する。元のバイトが失われる
+    ConfirmReplacementSave {
+        buf_idx: usize,
+        path: PathBuf,
+        encoding: TextEncoding,
     },
     /// 開いているファイルが外部で変更された。再読み込みするか確認する
     ConfirmReload {
@@ -522,6 +538,8 @@ pub struct VzEditorApp {
     overwrite_mode: bool,
     /// 改行で行頭のタブ・半角スペースを引き継ぐ（編集メニューで切替、既定オン）
     auto_indent: bool,
+    /// 文字コードの判定に自信がないときに警告する（編集メニューで切替、既定オン）
+    warn_uncertain_encoding: bool,
     /// フレームの最後にクリップボードへ書き出す文字列（ctx を持たない処理から使う）
     clipboard_out: Option<String>,
 
@@ -680,6 +698,7 @@ impl VzEditorApp {
             select_mode: false,
             overwrite_mode: false,
             auto_indent: settings.auto_indent,
+            warn_uncertain_encoding: settings.warn_uncertain_encoding,
             clipboard_out: None,
             release_watcher: None,
             release_startup: None,

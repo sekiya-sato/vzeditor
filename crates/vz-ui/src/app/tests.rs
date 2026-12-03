@@ -60,6 +60,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         select_mode: false,
         overwrite_mode: false,
         auto_indent: true,
+        warn_uncertain_encoding: true,
         clipboard_out: None,
         release_watcher: None,
         release_startup: None,
@@ -3873,4 +3874,66 @@ fn test_terminal_sends_tab_and_space_to_shell() {
     app.terminal = None;
     let _ = fs::remove_dir_all(&dir);
     assert!(ok, "画面: {screen}");
+}
+
+#[test]
+fn test_uncertain_encoding_opens_warning_dialog() {
+    let dir = std::env::temp_dir().join(format!("vz_enc_warn_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("utf16.txt");
+    let bytes: Vec<u8> = [0xFF, 0xFE]
+        .into_iter()
+        .chain(
+            "hello world test"
+                .encode_utf16()
+                .flat_map(|u| u.to_le_bytes()),
+        )
+        .collect();
+    fs::write(&path, &bytes).unwrap();
+
+    let mut app = make_test_app();
+    assert!(app.warn_uncertain_encoding);
+    assert!(app.open_file_in_buffer(path.clone()));
+    // まだ開かず、警告ダイアログが出る
+    assert_eq!(app.buffers.len(), 1);
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmEncoding { ref detected, .. })
+        if *detected == TextEncoding::Utf8
+    ));
+
+    // 警告を切れば、次は自動で開く
+    app.filer_modal = None;
+    app.toggle_encoding_warning();
+    assert!(!app.warn_uncertain_encoding);
+    assert!(app.open_file_in_buffer(path.clone()));
+    assert_eq!(app.buffers.len(), 2);
+    assert_eq!(
+        app.cur_buf().encoding_confidence,
+        vz_core::encoding::DetectConfidence::Uncertain
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_replacement_save_requires_confirmation() {
+    let dir = std::env::temp_dir().join(format!("vz_repl_save_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("repl.txt");
+    fs::write(&path, b"abc\xffdef\n").unwrap();
+
+    let mut app = make_test_app();
+    app.warn_uncertain_encoding = false;
+    assert!(app.open_file_in_buffer(path.clone()));
+    assert!(app.cur_buf().had_replacements);
+    // 未確認のまま保存すると、確認ダイアログが出て保存されない
+    app.perform_save(path.clone());
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmReplacementSave { .. })
+    ));
+    assert_eq!(fs::read(&path).unwrap(), b"abc\xffdef\n");
+    fs::remove_dir_all(&dir).unwrap();
 }

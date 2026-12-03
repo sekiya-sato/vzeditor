@@ -165,15 +165,24 @@ impl VzEditorApp {
                             );
                             ui.add_space(6.0);
 
-                            let eol = if buf.line_ending == "\r\n" {
+                            let eol = if buf.has_mixed_line_endings() {
+                                "混合"
+                            } else if buf.line_ending == "\r\n" {
                                 "CRLF"
                             } else {
                                 "LF"
                             };
+                            let mut enc_label = format!("{} {}", buf.encoding, eol);
+                            if buf.had_replacements {
+                                enc_label.push_str(" 置換あり");
+                            }
+                            if buf.read_only {
+                                enc_label.push_str(" 読取専用");
+                            }
                             let enc_resp = ui
                                 .add(
                                     egui::Label::new(
-                                        egui::RichText::new(format!("{} {}", buf.encoding, eol))
+                                        egui::RichText::new(enc_label)
                                             .font(FontId::monospace(13.0))
                                             .color(TEXT_WHITE),
                                     )

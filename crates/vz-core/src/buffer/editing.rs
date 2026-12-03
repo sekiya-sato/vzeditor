@@ -56,10 +56,23 @@ impl TextBuffer {
         self.selection_range().unwrap_or((c, c))
     }
 
+    /// 読み取り専用で開いているときは編集を断る（理由を `error` に入れる）。
+    fn check_editable(&mut self) -> bool {
+        if self.read_only {
+            self.error = Some("読み取り専用で開いています".into());
+            false
+        } else {
+            true
+        }
+    }
+
     // --- Editing Operations ---
 
     pub fn insert_text(&mut self, text: &str) {
         if text.is_empty() {
+            return;
+        }
+        if !self.check_editable() {
             return;
         }
         if self.huge.is_some() {
@@ -81,6 +94,9 @@ impl TextBuffer {
     /// 選択中は挿入と同じく選択範囲を置き換える。
     pub fn overwrite_text(&mut self, text: &str) {
         if text.is_empty() {
+            return;
+        }
+        if !self.check_editable() {
             return;
         }
         if self.huge.is_some() {
@@ -125,6 +141,9 @@ impl TextBuffer {
     }
 
     pub fn insert_newline(&mut self) {
+        if !self.check_editable() {
+            return;
+        }
         if self.huge.is_some() {
             let (start, end) = self.selection_or_cursor();
             self.huge_replace(start, end, "\n", false);
@@ -140,6 +159,9 @@ impl TextBuffer {
     /// 改行して、現在行の行頭の空白（タブ・半角スペース）を新しい行の先頭に写す（自動インデント）。
     /// カーソルが行頭の空白の途中にあるときは、カーソルより前の分だけを写す。アンドゥは1回で戻る。
     pub fn insert_newline_with_indent(&mut self) {
+        if !self.check_editable() {
+            return;
+        }
         if self.huge.is_some() {
             let (start, end) = self.selection_or_cursor();
             let indent: String = self
@@ -169,14 +191,23 @@ impl TextBuffer {
     fn insert_newline_internal(&mut self) {
         let byte_idx = char_to_byte_idx(&self.lines[self.cursor_line], self.cursor_col);
         let tail = self.lines[self.cursor_line].split_off(byte_idx);
+        // 分割前の行の直後の改行は、後ろに回る行が引き継ぐ。新しい行の直後の
+        // 改行はファイルの多数派に従う（新規行の扱い）。
+        let following = self.line_ending_at(self.cursor_line);
+        let new_ending = self.majority_line_ending();
         self.cursor_line += 1;
         self.lines.insert(self.cursor_line, tail);
+        self.line_endings.insert(self.cursor_line, following);
+        self.line_endings[self.cursor_line - 1] = new_ending;
         self.cursor_col = 0;
     }
 
     /// Delete the character before the cursor (BackSpace / Ctrl+H).
     pub fn backspace(&mut self) {
         self.preferred_visual_col = None;
+        if !self.check_editable() {
+            return;
+        }
         if self.delete_selection() {
             return;
         }
@@ -202,8 +233,12 @@ impl TextBuffer {
             self.mark_edited();
         } else if self.cursor_line > 0 {
             self.push_undo_snapshot();
+            // 行を連結するので、消える行の直後の改行が、連結後の行の改行になる
+            let following = self.line_ending_at(self.cursor_line);
             let current = self.lines.remove(self.cursor_line);
+            self.line_endings.remove(self.cursor_line);
             self.cursor_line -= 1;
+            self.line_endings[self.cursor_line] = following;
             let prev_len = self.line_char_len(self.cursor_line);
             self.lines[self.cursor_line].push_str(&current);
             self.cursor_col = prev_len;
@@ -214,6 +249,9 @@ impl TextBuffer {
     /// Delete the character at the cursor (Ctrl+G / Delete).
     pub fn delete_char_at_cursor(&mut self) {
         self.preferred_visual_col = None;
+        if !self.check_editable() {
+            return;
+        }
         if self.delete_selection() {
             return;
         }
@@ -240,7 +278,11 @@ impl TextBuffer {
             self.mark_edited();
         } else if self.cursor_line + 1 < self.lines.len() {
             self.push_undo_snapshot();
+            // 次の行を連結するので、次の行の直後の改行が、連結後の行の改行になる
+            let following = self.line_ending_at(self.cursor_line + 1);
             let next = self.lines.remove(self.cursor_line + 1);
+            self.line_endings.remove(self.cursor_line + 1);
+            self.line_endings[self.cursor_line] = following;
             self.lines[self.cursor_line].push_str(&next);
             self.mark_edited();
         }
@@ -250,6 +292,9 @@ impl TextBuffer {
     pub fn delete_current_line(&mut self) {
         self.preferred_visual_col = None;
         self.anchor = None;
+        if !self.check_editable() {
+            return;
+        }
         if self.huge.is_some() {
             let (line, col) = self.cursor_pos();
             let range = if line + 1 < self.line_count() {
@@ -280,6 +325,7 @@ impl TextBuffer {
 
         self.push_undo_snapshot();
         self.lines.remove(self.cursor_line);
+        self.line_endings.remove(self.cursor_line);
         if self.cursor_line >= self.lines.len() {
             self.cursor_line = self.lines.len() - 1;
         }
@@ -389,6 +435,9 @@ impl TextBuffer {
     /// または空白4つまでを除く）。終点が行頭なら、その行は含めない。
     /// 選択が無ければ何もせず false。処理後は対象行全体を選択する。
     pub fn indent_selection(&mut self, outdent: bool) -> bool {
+        if !self.check_editable() {
+            return false;
+        }
         let Some((start, end)) = self.selection_range() else {
             return false;
         };
@@ -493,7 +542,11 @@ impl TextBuffer {
         self.lines[start.0].truncate(head_end);
         self.lines[start.0].push_str(&tail);
         if end.0 > start.0 {
+            // 連結後の行の直後の改行は、範囲の末尾の行のものになる
+            let following = self.line_ending_at(end.0);
             self.lines.drain(start.0 + 1..=end.0);
+            self.line_endings.drain(start.0 + 1..=end.0);
+            self.line_endings[start.0] = following;
         }
         self.cursor_line = start.0;
         self.cursor_col = start.1;
@@ -516,6 +569,9 @@ impl TextBuffer {
 
     /// 選択範囲を削除する。削除したら true。
     pub fn delete_selection(&mut self) -> bool {
+        if !self.check_editable() {
+            return false;
+        }
         if !self.has_selection() {
             self.anchor = None;
             return false;
@@ -530,6 +586,9 @@ impl TextBuffer {
 
     /// 範囲を削除する（アンドゥ記録あり）。削除した文字列を返す。
     pub fn delete_range(&mut self, start: TextPos, end: TextPos) -> Option<String> {
+        if !self.check_editable() {
+            return None;
+        }
         let (start, end) = (self.clamp_pos(start), self.clamp_pos(end));
         if start >= end {
             return None;
@@ -546,6 +605,9 @@ impl TextBuffer {
 
     /// カーソル行を下に複製する（サクラの「行の二重化」）。
     pub fn duplicate_line(&mut self) {
+        if !self.check_editable() {
+            return;
+        }
         if self.huge.is_some() {
             let (line, col) = self.cursor_pos();
             let text = format!("\n{}", self.line(line));
@@ -558,7 +620,10 @@ impl TextBuffer {
         self.push_undo_snapshot();
         self.anchor = None;
         let line = self.lines[self.cursor_line].clone();
+        // 複製した行の直後の改行は、元の行のものと同じにする
+        let ending = self.line_ending_at(self.cursor_line);
         self.lines.insert(self.cursor_line + 1, line);
+        self.line_endings.insert(self.cursor_line + 1, ending);
         self.cursor_line += 1;
         self.cursor_col = self.cursor_col.min(self.line_char_len(self.cursor_line));
         self.mark_edited();

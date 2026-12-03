@@ -121,6 +121,17 @@ impl VzEditorApp {
         self.save_settings();
     }
 
+    /// 編集メニュー: 文字コードの判定に自信がないときの警告を切り替えて保存する。
+    pub(super) fn toggle_encoding_warning(&mut self) {
+        self.warn_uncertain_encoding = !self.warn_uncertain_encoding;
+        self.status_message = if self.warn_uncertain_encoding {
+            "文字コードの警告: オン".to_string()
+        } else {
+            "文字コードの警告: オフ（判定に自信がなくても自動で開きます）".to_string()
+        };
+        self.save_settings();
+    }
+
     /// Enter・Ctrl+M の改行。自動インデントがオンなら行頭のタブ・半角スペースを引き継ぐ。
     pub(super) fn insert_newline_key(&mut self) {
         if self.auto_indent {

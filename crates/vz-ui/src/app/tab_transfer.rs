@@ -376,7 +376,7 @@ impl BufferSlot {
                 if entry.kind == EntryKind::Unsaved {
                     buf.file_path = entry.path.clone();
                 }
-                buf.line_ending = if entry.crlf { "\r\n" } else { "\n" };
+                buf.set_default_line_ending(if entry.crlf { "\r\n" } else { "\n" });
                 buf.encoding = entry
                     .encoding
                     .as_deref()

@@ -458,7 +458,7 @@ impl VzEditorApp {
 /// 一時保存した本文から、未保存（編集済み）のバッファを作る。
 fn unsaved_buffer(text: &str, crlf: bool) -> TextBuffer {
     let mut buf = TextBuffer::from_lines(text.split('\n').map(String::from).collect());
-    buf.line_ending = if crlf { "\r\n" } else { "\n" };
+    buf.set_default_line_ending(if crlf { "\r\n" } else { "\n" });
     buf.dirty = true;
     buf.revision = 1;
     buf

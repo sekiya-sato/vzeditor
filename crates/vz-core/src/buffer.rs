@@ -2,7 +2,7 @@ mod editing;
 mod history;
 mod movement;
 
-use crate::encoding::TextEncoding;
+use crate::encoding::{DetectConfidence, TextEncoding};
 use crate::huge::{HugeDoc, HUGE_FILE_THRESHOLD};
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -86,24 +86,146 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
     Some((meta.modified().ok()?, meta.len()))
 }
 
+/// 1 行の末尾の改行種別。`line_endings[i]` は `lines[i]` の直後の改行。
+/// 最終行の分は「その行の後に改行がない」ため書き出しでは使わないが、
+/// 長さを `lines` とそろえるための場所取りとして多数派・既定を入れる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEnding {
+    Lf,
+    CrLf,
+    Cr,
+}
+
+impl LineEnding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::CrLf => "\r\n",
+            Self::Cr => "\r",
+        }
+    }
+
+    /// `"\n"` / `"\r\n"` / `"\r"` から戻す。それ以外は LF。
+    pub fn from_ending(s: &str) -> Self {
+        match s {
+            "\r\n" => Self::CrLf,
+            "\r" => Self::Cr,
+            _ => Self::Lf,
+        }
+    }
+}
+
 /// ファイルを読み、改行を `\n` にそろえて行に分ける（元の改行コードも返す）。
 /// 文字コードは自動で判定する（UTF-8・UTF-8 BOM・Shift_JIS）。
 pub fn read_lines(path: &Path) -> io::Result<(Vec<String>, &'static str)> {
-    read_document(path).map(|(lines, line_ending, _)| (lines, line_ending))
+    read_document(path).map(|doc| (doc.lines, doc.line_ending))
 }
 
-/// `read_lines` に加えて、判定した文字コードも返す。
-pub fn read_document(path: &Path) -> io::Result<(Vec<String>, &'static str, TextEncoding)> {
+/// 読み込んだ文書。改行は行ごとに保持する（巨大ファイルは対象外で、単一の
+/// `line_ending` のまま扱う）。
+pub struct LoadedDocument {
+    pub lines: Vec<String>,
+    /// `lines` と同じ長さ。`line_endings[i]` は `lines[i]` の直後の改行種別。
+    pub line_endings: Vec<LineEnding>,
+    /// ファイル全体の改行コード（多数派。単一の改行コードしかない場合はそれ）。
+    pub line_ending: &'static str,
+    pub encoding: TextEncoding,
+    pub confidence: DetectConfidence,
+    /// 不正なバイトを U+FFFD に置き換えて表示しているか。
+    pub had_replacements: bool,
+}
+
+/// `read_document` に加え、判定した文字コードも返す。
+pub fn read_document(path: &Path) -> io::Result<LoadedDocument> {
     let bytes = fs::read(path)?;
-    let encoding = TextEncoding::detect(&bytes, false);
-    let raw = encoding.decode(&bytes);
-    let line_ending = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-    // split は常に 1 つ以上を返すので、空のファイルでも 1 行になる
-    let lines = normalize_newlines(&raw)
-        .split('\n')
-        .map(String::from)
-        .collect();
-    Ok((lines, line_ending, encoding))
+    Ok(read_document_bytes(&bytes))
+}
+
+/// バイト列から文書を作る（文字コードの判定・行ごとの改行記録を含む）。
+/// 指定の文字コードで開くときは `read_document_bytes_as` を使う。
+pub fn read_document_bytes(bytes: &[u8]) -> LoadedDocument {
+    let (encoding, confidence) = TextEncoding::detect_with_confidence(bytes, false);
+    read_document_bytes_as(bytes, encoding, confidence)
+}
+
+/// 指定の文字コードでバイト列から文書を作る（警告ダイアログで選んだ文字コードで開くとき用）。
+pub fn read_document_bytes_as(
+    bytes: &[u8],
+    encoding: TextEncoding,
+    confidence: DetectConfidence,
+) -> LoadedDocument {
+    let (raw, had_replacements) = encoding.decode_checked(bytes);
+    let (lines, line_endings) = split_lines_with_endings(&raw);
+    let line_ending = majority_line_ending(&line_endings);
+    LoadedDocument {
+        lines,
+        line_endings,
+        line_ending,
+        encoding,
+        confidence,
+        had_replacements,
+    }
+}
+
+/// 改行（`\r\n`・`\n`・`\r`）で行に分け、行ごとの改行種別も返す。
+/// `split` は常に 1 つ以上を返すので、空のファイルでも 1 行になる。
+/// 最終行の改行種別は場所取りで、直前の区切りと同じもの（なければ LF）を入れる。
+pub fn split_lines_with_endings(raw: &str) -> (Vec<String>, Vec<LineEnding>) {
+    let mut lines = Vec::new();
+    let mut endings = Vec::new();
+    let mut start = 0usize;
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let (ending, len) = if bytes[i] == b'\r' && i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+            (LineEnding::CrLf, 2)
+        } else if bytes[i] == b'\r' {
+            (LineEnding::Cr, 1)
+        } else if bytes[i] == b'\n' {
+            (LineEnding::Lf, 1)
+        } else {
+            i += 1;
+            continue;
+        };
+        lines.push(raw[start..i].to_string());
+        endings.push(ending);
+        i += len;
+        start = i;
+    }
+    lines.push(raw[start..].to_string());
+    // 最終行の場所取り（書き出しでは使わない）
+    endings.push(endings.last().copied().unwrap_or(LineEnding::Lf));
+    (lines, endings)
+}
+
+/// 行の区切り（`line_endings` の末尾の場所取りを除く）の多数派を返す。
+/// 同数なら LF。区切りがなければ LF。
+pub fn majority_line_ending(line_endings: &[LineEnding]) -> &'static str {
+    majority_line_ending_enum(line_endings).as_str()
+}
+
+fn majority_line_ending_enum(line_endings: &[LineEnding]) -> LineEnding {
+    let separators = line_endings
+        .len()
+        .checked_sub(1)
+        .map_or(&[][..], |n| &line_endings[..n]);
+    let (mut lf, mut crlf, mut cr) = (0usize, 0usize, 0usize);
+    for e in separators {
+        match e {
+            LineEnding::Lf => lf += 1,
+            LineEnding::CrLf => crlf += 1,
+            LineEnding::Cr => cr += 1,
+        }
+    }
+    // 同数なら既定の LF（CRLF と LF が同数でも LF を返す。呼び出し側で
+    // ファイル全体の判定結果を優先したい場合は別途 `line_ending` を使う）
+    if crlf > lf && crlf >= cr {
+        LineEnding::CrLf
+    } else if cr > lf && cr > crlf {
+        LineEnding::Cr
+    } else {
+        LineEnding::Lf
+    }
 }
 
 /// 行を `encoding` のバイト列にする（BOM と改行コードを含む）。
@@ -113,11 +235,27 @@ pub fn encode_lines(
     line_ending: &str,
     encoding: TextEncoding,
 ) -> io::Result<Vec<u8>> {
+    encode_lines_with_endings(lines, &[], line_ending, encoding)
+}
+
+/// `encode_lines` の行ごと改行版。行 `i` の直前の区切りは `line_endings[i - 1]`
+///（`line_endings` が短い・空の場合は `line_ending` を使う）。
+/// 新規行の改行は、呼び出し側が多数派を入れておくこと。
+pub fn encode_lines_with_endings(
+    lines: &[String],
+    line_endings: &[LineEnding],
+    line_ending: &str,
+    encoding: TextEncoding,
+) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(lines.iter().map(|l| l.len() + 2).sum());
     out.extend_from_slice(encoding.bom());
     for (i, line) in lines.iter().enumerate() {
         if i > 0 {
-            out.extend_from_slice(line_ending.as_bytes());
+            let ending = line_endings
+                .get(i - 1)
+                .map(|e| e.as_str())
+                .unwrap_or(line_ending);
+            out.extend_from_slice(ending.as_bytes());
         }
         let bytes = encoding
             .encode(line)
@@ -153,6 +291,8 @@ pub(crate) fn normalize_newlines(s: &str) -> Cow<'_, str> {
 #[derive(Debug, Clone)]
 struct UndoSnapshot {
     lines: Vec<String>,
+    /// `lines` と同じ長さ（`line_endings[i]` は `lines[i]` の直後の改行種別）
+    line_endings: Vec<LineEnding>,
     cursor_line: usize,
     cursor_col: usize,
     dirty: bool,
@@ -184,6 +324,18 @@ pub struct TextBuffer {
     pub revision: u64,
     pub encoding: TextEncoding,
     pub line_ending: &'static str,
+    /// 行ごとの改行種別（`lines` と同じ長さ。巨大ファイルモードでは使わない）。
+    /// 新規行はファイルの多数派（`line_ending`）に従う。
+    pub line_endings: Vec<LineEnding>,
+    /// 文字コード判定の確信度（開き直すたびに更新）。
+    pub encoding_confidence: DetectConfidence,
+    /// 不正なバイトを U+FFFD に置き換えて表示しているか。保存すると元のバイトが失われる。
+    pub had_replacements: bool,
+    /// 置き換え表示のまま上書き保存してよいことを利用者が確認したか（1 回の保存で消える）。
+    pub replacement_confirmed: bool,
+    /// 読み取り専用で開いているか（警告ダイアログで「読み取り専用で開く」を選んだ場合）。
+    /// 編集操作は受け付けず、同じパスへの上書き保存もできない。
+    pub read_only: bool,
     undo_stack: VecDeque<UndoSnapshot>,
     redo_stack: Vec<UndoSnapshot>,
     /// 範囲選択の起点（行, 文字位置）。カーソルとの間が選択範囲。None なら選択なし。
@@ -217,6 +369,11 @@ impl TextBuffer {
             revision: 0,
             encoding: TextEncoding::Utf8,
             line_ending: "\n",
+            line_endings: vec![LineEnding::Lf],
+            encoding_confidence: DetectConfidence::Confident,
+            had_replacements: false,
+            replacement_confirmed: false,
+            read_only: false,
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
             anchor: None,
@@ -224,13 +381,60 @@ impl TextBuffer {
         }
     }
 
-    /// テキストの内容から作る（無題・テスト用）。
+    /// テキストの内容から作る（無題・テスト用）。改行はすべて既定（LF）にする。
     pub fn from_lines(lines: Vec<String>) -> Self {
         let mut buf = Self::new();
         if !lines.is_empty() {
+            buf.line_endings = vec![LineEnding::Lf; lines.len()];
             buf.lines = lines;
         }
         buf
+    }
+
+    /// 行ごとの改行も含めて既定の改行コードにする（状態の復元・タブの引き継ぎ用）。
+    /// `line_ending` と `line_endings` をそろえる。
+    pub fn set_default_line_ending(&mut self, line_ending: &'static str) {
+        self.line_ending = line_ending;
+        let ending = LineEnding::from_ending(line_ending);
+        self.line_endings = vec![ending; self.lines.len()];
+    }
+
+    /// 行 `i` の直後の改行種別（範囲外は既定）。
+    pub fn line_ending_at(&self, i: usize) -> LineEnding {
+        self.line_endings
+            .get(i)
+            .copied()
+            .unwrap_or_else(|| LineEnding::from_ending(self.line_ending))
+    }
+
+    /// 行の区切りの多数派（新規行の改行種別）。区切りがなければ `line_ending`。
+    pub fn majority_line_ending(&self) -> LineEnding {
+        if self.lines.len() <= 1 {
+            return LineEnding::from_ending(self.line_ending);
+        }
+        majority_line_ending_enum(&self.line_endings)
+    }
+
+    /// 行の区切りに 2 種類以上あるか（混合改行）。
+    pub fn has_mixed_line_endings(&self) -> bool {
+        let separators = self
+            .line_endings
+            .len()
+            .checked_sub(1)
+            .map_or(&[][..], |n| &self.line_endings[..n]);
+        let mut kinds = [false; 3];
+        for e in separators {
+            kinds[*e as usize] = true;
+        }
+        kinds.iter().filter(|k| **k).count() > 1
+    }
+
+    /// `line_endings` の長さを `lines` にそろえる（足りなければ多数派で埋める）。
+    /// 編集操作は各所で `line_endings` も更新するが、見落としがあっても保存時に
+    /// 長さだけは壊れないようにする最後の砦。
+    fn fix_line_endings_len(&mut self) {
+        let majority = self.majority_line_ending();
+        self.line_endings.resize(self.lines.len(), majority);
     }
 
     /// ファイルを開く。`HUGE_FILE_THRESHOLD` 以上なら巨大ファイルモードにする。
@@ -239,16 +443,50 @@ impl TextBuffer {
         if stamp.is_some_and(|(_, len)| len >= HUGE_FILE_THRESHOLD) {
             return Self::open_huge(path);
         }
-        let (lines, line_ending, encoding) = read_document(path)?;
-        Ok(Self {
-            lines,
+        let doc = read_document(path)?;
+        Ok(Self::from_loaded_document(doc, path, stamp, false))
+    }
+
+    /// 指定の文字コード・読み取り専用でファイルを開く（警告ダイアログで選んだ場合）。
+    pub fn from_file_with_encoding(
+        path: &Path,
+        encoding: TextEncoding,
+        read_only: bool,
+    ) -> io::Result<Self> {
+        let stamp = file_stamp(path);
+        if stamp.is_some_and(|(_, len)| len >= HUGE_FILE_THRESHOLD) {
+            return Self::open_huge(path);
+        }
+        let bytes = fs::read(path)?;
+        let (detected, confidence) = TextEncoding::detect_with_confidence(&bytes, false);
+        let confidence = if encoding == detected {
+            confidence
+        } else {
+            DetectConfidence::Confident
+        };
+        let doc = read_document_bytes_as(&bytes, encoding, confidence);
+        Ok(Self::from_loaded_document(doc, path, stamp, read_only))
+    }
+
+    fn from_loaded_document(
+        doc: LoadedDocument,
+        path: &Path,
+        stamp: Option<FileStamp>,
+        read_only: bool,
+    ) -> Self {
+        Self {
+            lines: doc.lines,
+            line_endings: doc.line_endings,
+            encoding: doc.encoding,
+            encoding_confidence: doc.confidence,
+            had_replacements: doc.had_replacements,
+            read_only,
             file_path: Some(path.to_path_buf()),
             revision: 1,
-            encoding,
-            line_ending,
+            line_ending: doc.line_ending,
             disk_stamp: stamp,
             ..Self::new()
-        })
+        }
     }
 
     /// 巨大ファイルモードで開く（大きさに関わらず。テストでも使う）。
@@ -275,6 +513,8 @@ impl TextBuffer {
         let mut buf = Self::new();
         buf.encoding = doc.encoding;
         buf.line_ending = doc.line_ending;
+        // 巨大ファイルは行単位の改行保持の対象外。単一の改行コードのままにする。
+        buf.line_endings = vec![LineEnding::from_ending(doc.line_ending)];
         buf.huge = Some(doc);
         buf.file_path = Some(path.to_path_buf());
         buf.disk_stamp = file_stamp(path);
@@ -383,13 +623,18 @@ impl TextBuffer {
             return Ok(());
         }
         let stamp = file_stamp(&path);
-        let (lines, line_ending, encoding) = read_document(&path)?;
+        let doc = read_document(&path)?;
         let mut snap = self.current_snapshot();
         snap.dirty = true;
         self.push_undo(snap);
-        self.lines = lines;
-        self.line_ending = line_ending;
-        self.encoding = encoding;
+        self.lines = doc.lines;
+        self.line_endings = doc.line_endings;
+        self.line_ending = doc.line_ending;
+        self.encoding = doc.encoding;
+        self.encoding_confidence = doc.confidence;
+        self.had_replacements = doc.had_replacements;
+        self.replacement_confirmed = false;
+        self.read_only = false;
         self.disk_stamp = stamp;
         self.dirty = false;
         self.after_replace_all();
@@ -398,6 +643,10 @@ impl TextBuffer {
 
     /// 内容を `lines` に置き換えて未保存にする（Ctrl+Z で戻せる）。
     pub fn replace_all(&mut self, lines: Vec<String>) {
+        if self.read_only {
+            self.error = Some("読み取り専用で開いています".into());
+            return;
+        }
         if self.huge.is_some() {
             self.error = Some("巨大ファイルでは内容を丸ごと置き換えられません".into());
             return;
@@ -408,9 +657,17 @@ impl TextBuffer {
         } else {
             lines
         };
+        let majority = self.majority_line_ending();
         let old = std::mem::replace(&mut self.lines, lines);
+        // 行の対応が分からないため、同じ行番号の改行種別を残し、足りなければ多数派で埋める
+        let mut new_endings = vec![majority; self.lines.len()];
+        for (i, e) in self.line_endings.iter().enumerate().take(new_endings.len()) {
+            new_endings[i] = *e;
+        }
+        let old_endings = std::mem::replace(&mut self.line_endings, new_endings);
         self.push_undo(UndoSnapshot {
             lines: old,
+            line_endings: old_endings,
             cursor_line: self.cursor_line,
             cursor_col: self.cursor_col,
             dirty: self.dirty,
@@ -433,6 +690,11 @@ impl TextBuffer {
 
     /// 文字コードを `encoding` にして保存する。保存できたら、以後の保存もその文字コードにする。
     pub fn save_to_path_as(&mut self, path: &Path, encoding: TextEncoding) -> io::Result<()> {
+        if self.read_only && Some(path) == self.file_path.as_deref() {
+            return Err(io::Error::other(
+                "読み取り専用で開いています。別名で保存してください",
+            ));
+        }
         if let Some(h) = self.huge.as_mut() {
             // 巨大ファイル: 一時ファイルへ順に書き出して置き換える（この関数はその場で待つ。
             // 画面からは裏のスレッドで保存し、終わったら `finish_huge_save` を呼ぶ）
@@ -446,12 +708,18 @@ impl TextBuffer {
             self.finish_huge_save(path, encoding, rev);
             return Ok(());
         }
-        let content = encode_lines(&self.lines, self.line_ending, encoding)?;
+        self.fix_line_endings_len();
+        let content =
+            encode_lines_with_endings(&self.lines, &self.line_endings, self.line_ending, encoding)?;
         fs::write(path, content)?;
         self.encoding = encoding;
         self.disk_stamp = file_stamp(path);
         self.file_path = Some(path.to_path_buf());
         self.dirty = false;
+        // 保存したので、置き換え表示の警告と読み取り専用は解ける
+        self.had_replacements = false;
+        self.replacement_confirmed = false;
+        self.read_only = false;
         // Mark previous undo snapshots as dirty since they differ from the newly saved file
         for snap in &mut self.undo_stack {
             snap.dirty = true;
@@ -574,6 +842,119 @@ mod tests {
             TextBuffer::from_file(&path).unwrap().encoding,
             TextEncoding::Utf8Bom
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_mixed_line_endings_preserved_on_save() {
+        let dir = std::env::temp_dir().join(format!("vz_mixed_eol_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixed.txt");
+        fs::write(&path, b"aaa\r\nbbb\nccc\r\nddd").unwrap();
+
+        let mut buf = TextBuffer::from_file(&path).unwrap();
+        assert_eq!(buf.lines, vec!["aaa", "bbb", "ccc", "ddd"]);
+        assert_eq!(
+            buf.line_endings,
+            vec![
+                LineEnding::CrLf,
+                LineEnding::Lf,
+                LineEnding::CrLf,
+                LineEnding::CrLf,
+            ]
+        );
+        assert!(buf.has_mixed_line_endings());
+        assert_eq!(buf.line_ending, "\r\n"); // 多数派は CRLF（2 対 1）
+                                             // 編集せずに保存してもバイト列は変わらない
+        buf.save_to_path(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"aaa\r\nbbb\nccc\r\nddd");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_new_line_follows_majority_ending() {
+        let dir = std::env::temp_dir().join(format!("vz_majority_eol_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("majority.txt");
+        fs::write(&path, b"aaa\r\nbbb\r\nccc\n").unwrap();
+
+        let mut buf = TextBuffer::from_file(&path).unwrap();
+        assert_eq!(buf.line_ending, "\r\n");
+        // 行 1 の末尾で改行すると、新しい行の直後の改行は多数派の CRLF になる
+        buf.set_cursor(1, 3);
+        buf.insert_newline();
+        assert_eq!(buf.lines, vec!["aaa", "bbb", "", "ccc", ""]);
+        assert_eq!(buf.line_endings[1], LineEnding::CrLf);
+        buf.save_to_path(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"aaa\r\nbbb\r\n\r\nccc\n");
+        // Undo で改行種別も戻る
+        assert!(buf.undo());
+        assert_eq!(
+            buf.line_endings,
+            vec![
+                LineEnding::CrLf,
+                LineEnding::CrLf,
+                LineEnding::Lf,
+                LineEnding::Lf,
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_split_lines_with_endings_cr_only_and_empty() {
+        assert_eq!(
+            split_lines_with_endings("a\rb\rc"),
+            (
+                vec!["a".to_string(), "b".to_string(), "c".to_string()],
+                vec![LineEnding::Cr, LineEnding::Cr, LineEnding::Cr]
+            )
+        );
+        assert_eq!(
+            split_lines_with_endings(""),
+            (vec![String::new()], vec![LineEnding::Lf])
+        );
+        assert_eq!(
+            split_lines_with_endings("a\n"),
+            (
+                vec!["a".to_string(), String::new()],
+                vec![LineEnding::Lf, LineEnding::Lf]
+            )
+        );
+        assert!(!TextBuffer::from_lines(vec!["a".into(), "b".into()]).has_mixed_line_endings());
+    }
+
+    #[test]
+    fn test_replacement_flag_and_read_only_open() {
+        let dir = std::env::temp_dir().join(format!("vz_repl_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("repl.txt");
+        // UTF-8 BOM 付きで不正なバイトを含むファイル（UTF-8 として開き、置き換えて表示する）
+        fs::write(&path, b"\xEF\xBB\xBFabc\xffdef\n").unwrap();
+
+        let mut buf = TextBuffer::from_file(&path).unwrap();
+        assert!(buf.had_replacements);
+        assert_eq!(buf.lines, vec!["abc\u{FFFD}def", ""]);
+        // 読み取り専用で開くと編集できない
+        let mut ro =
+            TextBuffer::from_file_with_encoding(&path, TextEncoding::Utf8Bom, true).unwrap();
+        assert!(ro.read_only);
+        ro.insert_text("x");
+        assert_eq!(ro.lines, vec!["abc\u{FFFD}def", ""]);
+        assert!(ro.take_error().is_some());
+        // 同じパスへの上書き保存はできないが、別名なら保存できて読み取り専用が解ける
+        assert!(ro.save_to_path(&path).is_err());
+        let other = dir.join("other.txt");
+        ro.save_to_path(&other).unwrap();
+        assert!(!ro.read_only);
+        assert!(!ro.had_replacements);
+        assert_eq!(
+            fs::read(&other).unwrap(),
+            "\u{FEFF}abc\u{FFFD}def\n".as_bytes()
+        );
+        // 保存後は置き換えフラグが消える
+        buf.save_to_path(&path).unwrap();
+        assert!(!buf.had_replacements);
         fs::remove_dir_all(&dir).unwrap();
     }
 
