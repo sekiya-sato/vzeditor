@@ -462,7 +462,7 @@ impl TextBuffer {
         self.disk_stamp = file_stamp(path);
         self.file_path = Some(path.to_path_buf());
         self.dirty = false;
-        // Mark previous undo groups as dirty since they differ from the newly saved file
+        // 過去の Undo グループは新しく保存したファイルと内容が異なるため dirty にする
         self.mark_saved();
         Ok(())
     }
