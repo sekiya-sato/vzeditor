@@ -372,6 +372,17 @@ impl VzEditorApp {
         self.save_settings();
     }
 
+    /// シンタックスハイライトの表示・非表示を切り替える（設定に保存）。
+    pub(super) fn toggle_syntax_highlight(&mut self) {
+        self.syntax_highlight = !self.syntax_highlight;
+        self.status_message = if self.syntax_highlight {
+            "シンタックスハイライト: オン".to_string()
+        } else {
+            "シンタックスハイライト: オフ".to_string()
+        };
+        self.save_settings();
+    }
+
     /// 折り返し表示が効いているか（巨大ファイルは折り返さない）。
     pub(super) fn wrap_active(&self) -> bool {
         self.word_wrap && !self.cur_buf().is_huge()

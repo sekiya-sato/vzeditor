@@ -28,6 +28,7 @@ impl VzEditorApp {
             key_scheme: self.key_scheme,
             word_wrap: self.word_wrap,
             auto_indent: self.auto_indent,
+            syntax_highlight: self.syntax_highlight,
             print_landscape: self.print_setup.orientation == Orientation::Landscape,
             print_font_size: self.print_setup.font_pt,
             print_page_numbers: self.print_setup.page_numbers,

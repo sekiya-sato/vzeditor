@@ -174,6 +174,25 @@ pub(super) const TEXT_CR_MARK: Color32 = Color32::from_rgb(56, 110, 168);
 pub(super) const TEXT_EOF: Color32 = Color32::from_rgb(76, 178, 224);
 pub(super) const TEXT_AMBER: Color32 = Color32::from_rgb(255, 220, 96);
 
+// --- シンタックスハイライト（濃紺の地に映える 5 色） ---
+pub(super) const HL_KEYWORD: Color32 = Color32::from_rgb(255, 122, 158);
+pub(super) const HL_STRING: Color32 = Color32::from_rgb(158, 206, 106);
+pub(super) const HL_COMMENT: Color32 = Color32::from_rgb(110, 138, 168);
+pub(super) const HL_NUMBER: Color32 = Color32::from_rgb(255, 198, 109);
+pub(super) const HL_TYPE: Color32 = Color32::from_rgb(130, 220, 255);
+
+/// ハイライトの種類に対応する文字色。
+pub(super) fn highlight_color(kind: vz_core::highlight::HighlightKind) -> Color32 {
+    use vz_core::highlight::HighlightKind;
+    match kind {
+        HighlightKind::Keyword => HL_KEYWORD,
+        HighlightKind::String => HL_STRING,
+        HighlightKind::Comment => HL_COMMENT,
+        HighlightKind::Number => HL_NUMBER,
+        HighlightKind::Type => HL_TYPE,
+    }
+}
+
 pub(super) const CURSOR_FILL: Color32 = Color32::from_rgba_premultiplied(80, 220, 255, 110);
 pub(super) const CURSOR_BAR: Color32 = Color32::from_rgb(120, 244, 255);
 /// 範囲選択の背景色

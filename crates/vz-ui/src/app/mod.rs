@@ -53,6 +53,7 @@ use vz_core::filer::{
     copy_entry, create_dir, create_file, delete_entry, format_size, move_entry, rename_entry,
     ActivePane, FileEntry, FilerState,
 };
+use vz_core::highlight::{HighlightCache, HighlightKind, HighlightLanguage};
 use vz_core::huge::HugeDoc;
 use vz_core::print::{Orientation, PageSetup};
 use vz_platform::dialog::{spawn_open_dialog, spawn_save_dialog, DialogResult};
@@ -270,6 +271,8 @@ enum MenuAction {
     NextBuffer,
     ToggleAlwaysOnTop,
     ToggleWordWrap,
+    /// シンタックスハイライトの表示・非表示（設定に保存）
+    ToggleSyntaxHighlight,
     ToggleSplit,
     SwitchSplitPane,
     OpacityUp,
@@ -421,6 +424,8 @@ struct BufferSlot {
     huge: huge::HugeBufferState,
     /// 上下分割表示（分割していなければ None）
     split: Option<split::SplitView>,
+    /// シンタックスハイライトの行単位キャッシュ（1 バッファ分）
+    highlight: HighlightCache,
 }
 
 impl BufferSlot {
@@ -438,6 +443,7 @@ impl BufferSlot {
             conflict_of: None,
             huge: huge::HugeBufferState::default(),
             split: None,
+            highlight: HighlightCache::new(),
         }
     }
 
@@ -534,6 +540,8 @@ pub struct VzEditorApp {
 
     /// 長い行をウィンドウ幅で折り返して表示する（Alt+W）
     word_wrap: bool,
+    /// シンタックスハイライトを表示する（既定オン）
+    syntax_highlight: bool,
     /// 印刷の設定（向き・文字サイズ・ページ番号。確認ダイアログで変え、settings.ini に保存する）
     print_setup: PageSetup,
     /// このプロセスで最後に印刷したプリンター（次の印刷ダイアログで最初に選ぶ）
@@ -686,6 +694,7 @@ impl VzEditorApp {
             last_disk_check: std::time::Instant::now(),
             conflict_queue: Vec::new(),
             word_wrap: settings.word_wrap,
+            syntax_highlight: settings.syntax_highlight,
             print_setup: PageSetup {
                 orientation: if settings.print_landscape {
                     Orientation::Landscape

@@ -66,6 +66,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         last_disk_check: std::time::Instant::now(),
         conflict_queue: Vec::new(),
         word_wrap: false,
+        syntax_highlight: true,
         print_setup: PageSetup::default(),
         print_printer: None,
         pending_print: None,
@@ -227,6 +228,17 @@ fn test_word_wrap_cursor_moves_by_display_row() {
     let none = mods(false, false);
     run_editor(&ctx, &mut app, none, vec![key_with(Key::ArrowDown, none)]);
     assert_eq!(app.cur_buf().cursor_pos(), (0, 4));
+}
+
+#[test]
+fn test_syntax_highlight_toggle() {
+    let mut app = make_test_app();
+    assert!(app.syntax_highlight);
+    app.toggle_syntax_highlight();
+    assert!(!app.syntax_highlight);
+    assert_eq!(app.status_message, "シンタックスハイライト: オフ");
+    app.toggle_syntax_highlight();
+    assert!(app.syntax_highlight);
 }
 
 #[test]

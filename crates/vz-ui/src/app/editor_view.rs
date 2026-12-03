@@ -46,6 +46,90 @@ fn search_hit_text_job(
     job
 }
 
+/// シンタックスハイライトと検索ヒットを 1 つの LayoutJob にする。
+/// `syntax`・`hits` はどちらも `line` の中でのバイト範囲。
+/// 検索ヒット（範囲選択の中を除く）が最も強く、次にシンタックスハイライト。
+fn syntax_text_job(
+    line: &str,
+    span: Range<usize>,
+    syntax: &[(usize, usize, HighlightKind)],
+    hits: &[(usize, usize)],
+    selection: Range<usize>,
+    font_id: &FontId,
+) -> LayoutJob {
+    // 検索ヒットから範囲選択の中を除く（選択の中は通常の色にする）
+    let mut hit_ranges: Vec<(usize, usize)> = Vec::new();
+    for &(from, to) in hits {
+        let from = from.max(span.start);
+        let to = to.min(span.end);
+        if from < to.min(selection.start) {
+            hit_ranges.push((from, to.min(selection.start)));
+        }
+        if from.max(selection.end) < to {
+            hit_ranges.push((from.max(selection.end), to));
+        }
+    }
+    // 境界を集める（表示範囲の両端・ハイライト区間・検索ヒット）
+    let mut points: Vec<usize> = vec![span.start, span.end];
+    for &(from, to, _) in syntax {
+        let from = from.max(span.start);
+        let to = to.min(span.end);
+        if from < to {
+            points.push(from);
+            points.push(to);
+        }
+    }
+    for &(from, to) in &hit_ranges {
+        if from < to {
+            points.push(from);
+            points.push(to);
+        }
+    }
+    points.sort_unstable();
+    points.dedup();
+    let color_at = |pos: usize| -> Color32 {
+        if hit_ranges.iter().any(|&(from, to)| pos >= from && pos < to) {
+            SEARCH_HIT_FG
+        } else if let Some(&(_, _, kind)) = syntax
+            .iter()
+            .find(|&&(from, to, _)| pos >= from && pos < to)
+        {
+            highlight_color(kind)
+        } else {
+            TEXT_WHITE
+        }
+    };
+    let mut job = LayoutJob::default();
+    let mut run_start = span.start;
+    let mut run_color = color_at(span.start);
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if a >= b {
+            continue;
+        }
+        let color = color_at(a);
+        if color != run_color {
+            if run_start < a {
+                job.append(
+                    &expand_tabs_for_display(&line[run_start..a]),
+                    0.0,
+                    TextFormat::simple(font_id.clone(), run_color),
+                );
+            }
+            run_start = a;
+            run_color = color;
+        }
+    }
+    if run_start < span.end {
+        job.append(
+            &expand_tabs_for_display(&line[run_start..span.end]),
+            0.0,
+            TextFormat::simple(font_id.clone(), run_color),
+        );
+    }
+    job
+}
+
 pub(super) struct MarkdownViewState {
     pub(super) visible: bool,
     pub(super) scroll_y: f32,
@@ -740,12 +824,13 @@ impl VzEditorApp {
         let gutter_painter = ui.painter_at(gutter_rect);
         let cur_line_now = self.cur_buf().cursor_line;
         let cur_col_now = self.cur_buf().cursor_col;
-        let search_marks = self
+        // 該当行マーク（行番号の横の印。行のハイライトでスロットを借りるため、行だけ複製する）
+        let search_marks: Option<Vec<usize>> = self
             .cur_slot()
             .search_marks
             .as_ref()
             .filter(|(rev, _)| *rev == self.cur_buf().revision)
-            .map(|(_, lines)| lines);
+            .map(|(_, lines)| lines.clone());
         let highlight = self.search.highlight();
 
         for row_idx in first_row..end_row {
@@ -761,6 +846,41 @@ impl VzEditorApp {
             let line = &full_line
                 [char_to_byte_idx(&full_line, seg_start)..char_to_byte_idx(&full_line, seg_end)];
 
+            // シンタックスハイライト（表示中の行だけ。巨大ファイル・対象外の言語はなし）
+            let syntax_spans: Vec<(usize, usize, HighlightKind)> = if self.syntax_highlight && !huge
+            {
+                let language = self
+                    .cur_buf()
+                    .file_path
+                    .as_deref()
+                    .and_then(HighlightLanguage::for_path);
+                match language {
+                    Some(language) => {
+                        let idx = self.active_buf;
+                        let slot = &mut self.buffers[idx];
+                        let spans = slot.highlight.line_spans(
+                            slot.buffer.text_lines(),
+                            slot.buffer.revision,
+                            Some(language),
+                            line_idx,
+                        );
+                        let seg_start_byte = char_to_byte_idx(&full_line, seg_start);
+                        let seg_end_byte = char_to_byte_idx(&full_line, seg_end);
+                        spans
+                            .iter()
+                            .filter_map(|s| {
+                                let start = s.start.max(seg_start_byte) - seg_start_byte;
+                                let end = s.end.min(seg_end_byte).saturating_sub(seg_start_byte);
+                                (start < end).then_some((start, end, s.kind))
+                            })
+                            .collect()
+                    }
+                    None => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            };
+
             if is_current {
                 let line_bg_rect = Rect::from_min_size(
                     Pos2::new(editor_rect.min.x, y),
@@ -775,7 +895,10 @@ impl VzEditorApp {
 
             // 行番号は論理行の最初の表示行だけ
             if seg == 0 {
-                if search_marks.is_some_and(|lines| lines.binary_search(&line_idx).is_ok()) {
+                if search_marks
+                    .as_ref()
+                    .is_some_and(|lines| lines.binary_search(&line_idx).is_ok())
+                {
                     gutter_painter.circle_filled(
                         Pos2::new(gutter_rect.max.x - 4.0, y + self.line_height * 0.5),
                         2.5,
@@ -869,16 +992,25 @@ impl VzEditorApp {
             }
 
             let layout_text = |span: Range<usize>| {
-                if hits.is_empty() {
+                if hits.is_empty() && syntax_spans.is_empty() {
                     editor_painter.layout_no_wrap(
                         expand_tabs_for_display(&line[span]),
                         font_id.clone(),
                         TEXT_WHITE,
                     )
-                } else {
+                } else if syntax_spans.is_empty() {
                     editor_painter.layout_job(search_hit_text_job(
                         line,
                         span,
+                        &hits,
+                        selection.clone(),
+                        &font_id,
+                    ))
+                } else {
+                    editor_painter.layout_job(syntax_text_job(
+                        line,
+                        span,
+                        &syntax_spans,
                         &hits,
                         selection.clone(),
                         &font_id,

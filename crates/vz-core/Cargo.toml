@@ -15,6 +15,14 @@ memchr = "2"
 memmap2 = "0.9"
 rayon = "1"
 regex = "1"
+syntect = { version = "5", default-features = false, features = [
+    "parsing",
+    "default-syntaxes",
+    # fancy-regex では 10 万行の初回解析が約 30 秒かかったため、既定の onig を使う
+    "regex-onig",
+    # TOML は syntect の既定の構文定義に無いため、最小限の定義を同梱して YAML から読む
+    "yaml-load",
+] }
 unicode-width.workspace = true
 walkdir = "2"
 
@@ -24,4 +32,8 @@ harness = false
 
 [[bench]]
 name = "search"
+harness = false
+
+[[bench]]
+name = "highlight"
 harness = false

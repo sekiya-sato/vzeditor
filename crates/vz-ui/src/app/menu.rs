@@ -452,6 +452,16 @@ impl VzEditorApp {
                     enabled: true,
                 },
                 MenuEntry::Item {
+                    label: if self.syntax_highlight {
+                        "シンタックスハイライトを解除"
+                    } else {
+                        "シンタックスハイライトを表示"
+                    },
+                    shortcut: "",
+                    action: MenuAction::ToggleSyntaxHighlight,
+                    enabled: true,
+                },
+                MenuEntry::Item {
                     label: if split_on {
                         "分割表示を解除"
                     } else {
@@ -821,6 +831,7 @@ impl VzEditorApp {
             }
             MenuAction::ToggleKeyScheme => self.toggle_key_scheme(),
             MenuAction::ToggleWordWrap => self.toggle_word_wrap(),
+            MenuAction::ToggleSyntaxHighlight => self.toggle_syntax_highlight(),
             MenuAction::ToggleSplit => self.toggle_split(),
             MenuAction::SwitchSplitPane => self.switch_split_pane(),
             MenuAction::ToggleTerminal => self.toggle_terminal(ctx),
