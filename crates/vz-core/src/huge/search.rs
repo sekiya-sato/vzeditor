@@ -127,6 +127,7 @@ fn line_start_before(snap: &DocSnapshot, pos: u64) -> u64 {
 }
 
 /// 次（up なら前）の一致の範囲。wrap なら端から続けて探す。cancel が立ったら None。
+/// 元ファイルが写しを作った後に外部で変わっていたら、探さずに None を返す。
 pub fn find(
     snap: &DocSnapshot,
     m: &Matcher,
@@ -135,6 +136,9 @@ pub fn find(
     wrap: bool,
     cancel: &AtomicBool,
 ) -> Option<(u64, u64)> {
+    if snap.stamp_changed() {
+        return None;
+    }
     let len = snap.len();
     let origin = origin.min(len);
     let first = if up {
@@ -165,7 +169,7 @@ fn find_forward(
     let chunks = chunk_bounds(snap, start, to);
     let batch = rayon::current_num_threads().max(1);
     for group in chunks.chunks(batch) {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || snap.stamp_changed() {
             return None;
         }
         let hits: Vec<Option<(u64, u64)>> = group
@@ -203,7 +207,7 @@ fn find_backward(
     let chunks = chunk_bounds(snap, line_start_before(snap, from), to);
     let batch = rayon::current_num_threads().max(1);
     for group in chunks.rchunks(batch) {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || snap.stamp_changed() {
             return None;
         }
         let hits: Vec<Option<(u64, u64)>> = group
@@ -230,6 +234,7 @@ fn find_backward(
 
 /// すべて置換: 置換した結果を out に書き出し、置換した件数を返す。scope があればその範囲だけ置換する。
 /// 書き出すのは本文だけ（BOM は付けない）。
+/// 元ファイルが写しを作った後に外部で変わっていたら、書き出さずにエラーにする。
 #[allow(clippy::too_many_arguments)]
 pub fn replace_all_to_file(
     snap: &DocSnapshot,
@@ -241,6 +246,7 @@ pub fn replace_all_to_file(
     progress: &AtomicU64,
     cancel: &AtomicBool,
 ) -> io::Result<u64> {
+    snap.check_stamp()?;
     let len = snap.len();
     let (a, b) = scope.unwrap_or((0, len));
     // 置換後の文字列の改行は文書の改行コードにそろえる
@@ -277,6 +283,8 @@ pub fn replace_all_to_file(
         if cancel.load(Ordering::Relaxed) {
             return Err(io::Error::other("置換を中止しました"));
         }
+        // 書き出しの途中で外部で変わったら、止めてエラーにする
+        snap.check_stamp()?;
         let outputs: Vec<io::Result<(Vec<u8>, u64)>> = group
             .par_iter()
             .map(|&(s, e)| replace_chunk(m, &snap.read(s, e - s), &replacement, &encoded, expand))
@@ -352,6 +360,7 @@ pub struct LineHit {
 
 /// 文書を先頭から調べ、一致した行を順に f へ渡す（f が false を返したら止める）。
 /// `each_match` なら同じ行の一致を全部、`non_match` なら一致しない行を渡す。
+/// 元ファイルが写しを作った後に外部で変わっていたら、調べずに返す。
 pub fn scan_lines(
     snap: &DocSnapshot,
     m: &Matcher,
@@ -360,10 +369,13 @@ pub fn scan_lines(
     cancel: &AtomicBool,
     mut f: impl FnMut(LineHit) -> bool,
 ) {
+    if snap.stamp_changed() {
+        return;
+    }
     let enc = snap.encoding;
     let mut line_base = 0usize;
     for (s, e) in chunk_bounds(snap, 0, snap.len()) {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::Relaxed) || snap.stamp_changed() {
             return;
         }
         let bytes = snap.read(s, e - s);
@@ -550,6 +562,31 @@ mod tests {
         let replaced = text.replace('猫', "ねこ");
         let (expected, _, _) = encoding_rs::SHIFT_JIS.encode(&replaced);
         assert_eq!(std::fs::read(&out).unwrap(), expected.as_ref());
+        drop(doc);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_search_stops_when_externally_changed() {
+        let (doc, dir) = doc_with(b"foo bar\nfoo baz\n", "stamp");
+        let pattern = SearchPattern::new("foo", &SearchOptions::default()).unwrap();
+        let m = Matcher::new(&pattern, doc.encoding).unwrap();
+        let snap = doc.doc_snapshot();
+        let cancel = AtomicBool::new(false);
+        // 変わっていなければ、従来どおり探せる
+        assert!(find(&snap, &m, 0, false, false, &cancel).is_some());
+        // 外部で書き換える
+        std::fs::write(dir.join("a.txt"), b"completely different\n").unwrap();
+        assert!(find(&snap, &m, 0, false, false, &cancel).is_none());
+        let mut found = 0;
+        scan_lines(&snap, &m, false, false, &cancel, |_| {
+            found += 1;
+            true
+        });
+        assert_eq!(found, 0);
+        let out = dir.join("out.txt");
+        let (p, c) = (AtomicU64::new(0), AtomicBool::new(false));
+        assert!(replace_all_to_file(&snap, &m, "X", false, None, &out, &p, &c).is_err());
         drop(doc);
         std::fs::remove_dir_all(&dir).unwrap();
     }

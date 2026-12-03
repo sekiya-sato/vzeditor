@@ -42,6 +42,14 @@ impl VzEditorApp {
         }
         self.last_disk_check = std::time::Instant::now();
         if let Some(stamp) = self.active_external_change() {
+            // 巨大ファイルは、ダイアログを表示する前に読み取りを止める。
+            // 対応付けた元ファイルが切り詰められると読み取りで異常終了しうるため、
+            // ダイアログ表示中に索引・表示・検索が対応付けを読むのを止める。
+            // 「再読み込み」を選べば開き直す。「このまま」を選んだ場合は、
+            // 対応付けを外した状態になるので編集は続けられず、再読み込みを促す。
+            if self.cur_buf().is_huge() {
+                self.cur_buf_mut().detach_huge_backing();
+            }
             self.filer_modal = Some(FilerModal::ConfirmReload {
                 buf_idx: self.active_buf,
                 stamp,

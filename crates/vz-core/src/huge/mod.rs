@@ -5,6 +5,7 @@
 //! 変更は vis の Change / Revision 方式で記録し、Undo / Redo はピース列の入れ替えで行う。
 //! 設計は docs/巨大ファイル詳細設計.md の 5 章。
 
+mod cleanup;
 mod edits;
 pub mod index;
 pub mod search;
@@ -25,6 +26,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tree::{Piece, Src, Tree};
 
+pub use cleanup::{
+    cleanup_orphan_work_files, cleanup_orphan_work_files_in, parse_work_file_name, CleanupReport,
+    WorkFileKind,
+};
 pub use snapshot::{save_by_rename, DocSnapshot};
 
 /// これ以上の大きさのファイルは巨大ファイルモードで開く
@@ -51,6 +56,8 @@ pub enum EditError {
     Unencodable(char),
     /// 保存中・すべて置換の書き出し中
     Busy,
+    /// 外部で変更されたため、対応付けを外して読み取りを止めている
+    ExternalChanged,
 }
 
 impl std::fmt::Display for EditError {
@@ -62,6 +69,9 @@ impl std::fmt::Display for EditError {
                 "「{c}」はこのファイルの文字コードで表せません（ファイル→文字コードを指定して保存で UTF-8 などに変えてください）"
             ),
             Self::Busy => f.write_str("保存中のため編集できません"),
+            Self::ExternalChanged => f.write_str(
+                "外部で変更されたため読み取りを止めています。再読み込みしてください",
+            ),
         }
     }
 }
@@ -175,6 +185,11 @@ pub struct HugeDoc {
     col_cache: RefCell<VecDeque<(u64, Vec<u64>)>>,
     /// 開いた時点のファイルの状態（更新日時, サイズ）。未保存の編集の一時保存で、元ファイルが同じかを確かめる
     opened_stamp: Option<FileStamp>,
+    /// 外部で変更されたため、対応付けを外して読み取りを止めている。
+    /// 対応付けそのもの（`Arc<Backing>`）は、索引スレッドや保存・検索の写しが
+    /// 持っている分が残るため、読み取りを止めるだけではすぐには外れない。
+    /// 完全に外れるのは、文書・写し・索引スレッドがすべて片付いたとき。
+    external_changed: bool,
 }
 
 impl HugeDoc {
@@ -232,14 +247,58 @@ impl HugeDoc {
             last_insert: None,
             busy: false,
             opened_stamp,
+            external_changed: false,
             col_cache: RefCell::new(VecDeque::new()),
         })
+    }
+
+    /// 外部で変更されたため、読み取りを止めているか。
+    pub fn is_external_changed(&self) -> bool {
+        self.external_changed
+    }
+
+    /// 元ファイルの現在の状態を開いたときのものと比べる。違えば読み取りを止める。
+    /// ファイルが読めない（削除された場合を含む）ときは、変わったと扱わない。
+    /// 違っていたら true を返す。
+    pub fn check_stamp(&mut self) -> bool {
+        let Some(path) = self.path().map(|p| p.to_path_buf()) else {
+            return false;
+        };
+        let Some(stamp) = self.opened_stamp else {
+            return false;
+        };
+        match file_stamp(&path) {
+            Some(now) if now != stamp => {
+                self.detach_backing();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 読み取りを止める。索引スレッドを止め、以後 `read` などは中身を返さない。
+    /// 対応付け（mmap）は、索引スレッドや写しが持つ `Arc` が残る間は外れないため、
+    /// 検知と読み取りの間の競合を完全になくすことはできない。
+    pub fn detach_backing(&mut self) {
+        if self.external_changed {
+            return;
+        }
+        self.external_changed = true;
+        // 索引スレッドを止める（`IndexJob` を捨てると中止の合図になる）
+        for src in self.sources.iter_mut().flatten() {
+            src.job = None;
+        }
+        self.col_cache.borrow_mut().clear();
     }
 
     // ---- 行索引 ----
 
     /// 索引スレッドから届いた分を取り込む。改行数が確定したピースがあれば true。
+    /// 外部で変更されて読み取りを止めているときは、取り込まない。
     pub fn poll_index(&mut self) -> bool {
+        if self.external_changed {
+            return false;
+        }
         let mut grew = false;
         for src in self.sources.iter_mut().flatten() {
             if let Some(job) = &src.job {
@@ -308,7 +367,11 @@ impl HugeDoc {
     }
 
     /// 索引が届いた `pending` のピースに改行数を入れる。
+    /// 外部で変更されて読み取りを止めているときは、何もしない。
     fn resolve_pending(&mut self) {
+        if self.external_changed {
+            return;
+        }
         for idx in self.tree.pending_indices() {
             let mut p = self.tree.get(idx);
             if let Some(nl) = self.file_newlines(&p, 0, p.len) {
@@ -400,7 +463,11 @@ impl HugeDoc {
     }
 
     /// 行 line の行頭の文書内位置。まだ分からなければ None。
+    /// 外部で変更されて読み取りを止めているときは None。
     pub fn line_start(&self, line: usize) -> Option<u64> {
+        if self.external_changed {
+            return None;
+        }
         if line == 0 {
             return Some(0);
         }
@@ -440,7 +507,11 @@ impl HugeDoc {
     }
 
     /// [off, off+len) を読む。1 つのピースの中なら写さずに返す。
+    /// 外部で変更されて読み取りを止めているときは、空を返す。
     pub fn read(&self, off: u64, len: u64) -> Cow<'_, [u8]> {
+        if self.external_changed {
+            return Cow::Borrowed(&[]);
+        }
         let hit = self.tree.locate_offset(off);
         let Some(p) = hit.piece else {
             return Cow::Borrowed(&[]);
@@ -542,7 +613,11 @@ impl HugeDoc {
     }
 
     /// 文書内の位置 → (行, 文字位置)。まだ分からなければ None。
+    /// 外部で変更されて読み取りを止めているときは None。
     pub fn offset_to_pos(&self, off: u64) -> Option<(usize, usize)> {
+        if self.external_changed {
+            return None;
+        }
         let off = off.min(self.len());
         let hit = self.tree.locate_offset(off);
         if hit.pending_before {
@@ -580,7 +655,11 @@ impl HugeDoc {
     }
 
     /// 位置が確定していなければ Indexing、保存中なら Busy。
+    /// 外部で変更されて読み取りを止めているときは ExternalChanged。
     fn check_resolved(&self, off: u64) -> Result<(), EditError> {
+        if self.external_changed {
+            return Err(EditError::ExternalChanged);
+        }
         if self.busy {
             return Err(EditError::Busy);
         }
@@ -853,6 +932,8 @@ impl HugeDoc {
     // ---- 保存 ----
 
     /// 裏のスレッドへ渡す写し（ピース列・対応付け・追加した文字）。
+    /// 読み取り・検索・保存の直前に、元ファイルのスタンプを確かめられるよう、
+    /// 開いたファイルのパスと開いた時点のスタンプも渡す。
     pub fn doc_snapshot(&self) -> DocSnapshot {
         let mut add = Vec::new();
         let pieces = self
@@ -881,6 +962,8 @@ impl HugeDoc {
             pieces,
             self.encoding,
             self.line_ending,
+            self.path().map(|p| p.to_path_buf()),
+            self.opened_stamp,
         )
     }
 
@@ -891,9 +974,13 @@ impl HugeDoc {
 
     /// 保存できたら呼ぶ（以後の保存の文字コード）。ピースと Undo の履歴はそのまま残す。
     /// `snapshot_rev` は保存を始めたときの `current_rev()`（保存中に編集されていなければ今と同じ）。
+    /// 保存で元ファイルが置き換わったので、開いた時点のファイルの状態も今のものにする。
     pub fn saved_as(&mut self, encoding: TextEncoding, snapshot_rev: u64) {
         self.encoding = encoding;
         self.saved_rev = snapshot_rev;
+        if let Some(path) = self.path().map(|p| p.to_path_buf()) {
+            self.opened_stamp = file_stamp(&path);
+        }
     }
 
     /// 今の内容を表すまとまりの番号（開いている変更は閉じる）。保存の開始時に覚えておく。
@@ -903,7 +990,13 @@ impl HugeDoc {
     }
 
     /// すべて置換の結果（作業ファイル。本文だけで BOM なし）を文書の中身にする。Undo 1 回で置換前に戻る。
+    /// 元ファイルが開いた後に外部で変わっていたら、読み取りを止めてエラーにする。
     pub fn adopt_work_file(&mut self, path: &Path) -> io::Result<()> {
+        if self.check_stamp() {
+            return Err(io::Error::other(
+                "元ファイルが外部で変更されたため、置換結果を取り込めません。再読み込みしてください",
+            ));
+        }
         let file = File::open(path)?;
         let len = file.metadata()?.len();
         let mut new = Vec::new();

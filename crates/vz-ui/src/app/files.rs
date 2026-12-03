@@ -8,6 +8,45 @@ enum SaveProgress {
 }
 
 impl VzEditorApp {
+    /// 起動時に孤児の作業ファイルを掃除する。
+    /// 対象は、設定フォルダと、開くファイルと同じフォルダ（`dirs`）。
+    /// 対応する VZ プロセスが生きている作業ファイルや、ユーザーのファイルは消さない。
+    /// 結果は標準エラーへ出す（`--log` なら `vz_error.log` に残る）。ステータスバーには出さない。
+    pub(super) fn cleanup_orphan_work_files_on_startup(dirs: &[PathBuf]) {
+        use vz_core::huge::cleanup_orphan_work_files_in;
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for dir in dirs {
+            if seen.contains(dir) {
+                continue;
+            }
+            seen.push(dir.clone());
+        }
+        for report in cleanup_orphan_work_files_in(&seen) {
+            if let Some(e) = &report.dir_error {
+                eprintln!("孤児の作業ファイルの掃除: {e}");
+                continue;
+            }
+            if report.removed.is_empty() && report.failed.is_empty() {
+                continue;
+            }
+            eprintln!(
+                "孤児の作業ファイルの掃除: {}: {} 件を消しました、{} 件を消せませんでした",
+                report.dir.display(),
+                report.removed.len(),
+                report.failed.len()
+            );
+            for path in &report.removed {
+                eprintln!("孤児の作業ファイルを消しました: {}", path.display());
+            }
+            for (path, e) in &report.failed {
+                eprintln!(
+                    "孤児の作業ファイルを消せませんでした: {}: {e}",
+                    path.display()
+                );
+            }
+        }
+    }
+
     fn save_buffer(
         &mut self,
         idx: usize,

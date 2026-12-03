@@ -732,6 +732,21 @@ impl VzEditorApp {
             }
             StartupRestore::SavedIfShift => {}
         }
+        // 起動時に孤児の作業ファイルを掃除する（開く前に行う）。
+        // 対象は、設定フォルダと、開くファイルと同じフォルダ。
+        {
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            if let Some(dir) = vz_config::settings::app_dir() {
+                dirs.push(dir);
+            }
+            for p in &initial_paths {
+                if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    dirs.push(parent.to_path_buf());
+                }
+            }
+            dirs.push(app.filer.active_pane().current_dir.clone());
+            Self::cleanup_orphan_work_files_on_startup(&dirs);
+        }
         if !initial_paths.is_empty() {
             // 存在しないパスは新規ファイルとして開く（従来の `vz 新規.txt` と同じ）
             app.open_paths(initial_paths, true);

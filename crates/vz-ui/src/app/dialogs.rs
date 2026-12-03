@@ -830,7 +830,7 @@ impl VzEditorApp {
                 let keys_ok = shown.elapsed() >= std::time::Duration::from_millis(400);
                 let mut do_reload = false;
                 let mut do_keep = false;
-                let (name, path, dirty) = self
+                let (name, path, dirty, is_huge) = self
                     .buffers
                     .get(idx)
                     .map(|s| {
@@ -842,6 +842,7 @@ impl VzEditorApp {
                                 .map(|p| p.display().to_string())
                                 .unwrap_or_default(),
                             s.buffer.dirty,
+                            s.buffer.is_huge(),
                         )
                     })
                     .unwrap_or_default();
@@ -863,6 +864,16 @@ impl VzEditorApp {
                             ui.label(
                                 egui::RichText::new(
                                     "vz での未保存の変更は破棄されます（再読み込み後に「元に戻す」で戻せます）",
+                                )
+                                .font(FontId::monospace(13.0))
+                                .color(TEXT_WHITE),
+                            );
+                        }
+                        if is_huge {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "巨大ファイルは、対応付けを外して読み取りを止めています。「このまま」では編集を続けられません。",
                                 )
                                 .font(FontId::monospace(13.0))
                                 .color(TEXT_WHITE),
@@ -891,7 +902,15 @@ impl VzEditorApp {
                     if let Some(slot) = self.buffers.get_mut(idx) {
                         slot.ignored_stamp = Some(stamp);
                     }
-                    self.status_message = format!("外部での変更を読み込みませんでした: {name}");
+                    // 巨大ファイルは、ダイアログを出した時点で対応付けを外して読み取りを
+                    // 止めている。「このまま」では編集を続けられないので、再読み込みを促す。
+                    self.status_message = if is_huge {
+                        format!(
+                            "外部での変更を読み込みませんでした: {name}（対応付けを外したため、このまま編集はできません。再読み込みしてください）"
+                        )
+                    } else {
+                        format!("外部での変更を読み込みませんでした: {name}")
+                    };
                 } else if idx >= self.buffers.len() {
                     keep_modal = false;
                 }

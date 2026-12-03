@@ -295,6 +295,24 @@ impl TextBuffer {
         self.huge.as_mut()
     }
 
+    /// 巨大ファイルで、元ファイルが外部で変わったため読み取りを止めているか。
+    pub fn huge_external_changed(&self) -> bool {
+        self.huge.as_ref().is_some_and(HugeDoc::is_external_changed)
+    }
+
+    /// 巨大ファイルで、元ファイルの現在の状態を開いたときのものと比べる。
+    /// 違えば読み取りを止め、true を返す。巨大ファイルでなければ false。
+    pub fn check_huge_stamp(&mut self) -> bool {
+        self.huge.as_mut().is_some_and(HugeDoc::check_stamp)
+    }
+
+    /// 巨大ファイルで、元ファイルの対応付けを外して読み取りを止める。
+    pub fn detach_huge_backing(&mut self) {
+        if let Some(h) = self.huge.as_mut() {
+            h.detach_backing();
+        }
+    }
+
     /// 巨大ファイルの索引を取り込む（毎フレーム呼ぶ）。行が増えたら true。
     pub fn poll(&mut self) -> bool {
         let grew = self.huge.as_mut().is_some_and(HugeDoc::poll_index);
@@ -869,5 +887,34 @@ mod tests {
 
         buf.clear_selection();
         assert!(!buf.indent_selection(false));
+    }
+
+    #[test]
+    fn test_huge_stamp_check_and_detach() {
+        let dir = std::env::temp_dir().join(format!("vz_huge_stamp_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.txt");
+        fs::write(&path, "abc\ndef\n").unwrap();
+        let mut buf = TextBuffer::open_huge(&path).unwrap();
+        buf.huge_mut().unwrap().wait_index();
+        assert!(!buf.check_huge_stamp());
+        assert!(!buf.huge_external_changed());
+        assert_eq!(buf.line(0), "abc");
+        // 外部で書き換えると、読み取りが止まる
+        fs::write(&path, "changed longer content\n").unwrap();
+        assert!(buf.check_huge_stamp());
+        assert!(buf.huge_external_changed());
+        assert_eq!(buf.line(0), "");
+        // 再読み込みすると開き直して読める
+        buf.reload_from_disk().unwrap();
+        buf.huge_mut().unwrap().wait_index();
+        assert!(!buf.huge_external_changed());
+        assert_eq!(buf.line(0), "changed longer content");
+        // 手で外す場合も同じ
+        buf.detach_huge_backing();
+        assert!(buf.huge_external_changed());
+        assert_eq!(buf.line(0), "");
+        drop(buf);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

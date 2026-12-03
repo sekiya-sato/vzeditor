@@ -357,3 +357,60 @@ fn test_long_line_columns() {
     doc.insert(270_000, "X").unwrap();
     assert_eq!(doc.line_segment(0, 89_999, 3), "あXあ");
 }
+
+#[test]
+fn test_stamp_change_stops_reads() {
+    let dir = TempDir::new("stamp");
+    let path = dir.0.join("a.txt");
+    std::fs::write(&path, b"one\ntwo\nthree\n").unwrap();
+    let mut doc = HugeDoc::open_with_chunk(&path, 4096).unwrap();
+    doc.wait_index();
+    // 変わっていなければ、従来どおり読める
+    assert!(!doc.check_stamp());
+    assert!(!doc.is_external_changed());
+    assert_eq!(doc.line_text(0), "one");
+    assert_eq!(doc.read(0, 3).as_ref(), b"one");
+    // 外部で書き換える（サイズも変える）
+    std::fs::write(&path, b"changed content is longer\n").unwrap();
+    assert!(doc.check_stamp());
+    assert!(doc.is_external_changed());
+    // 読み取りは止まる
+    assert_eq!(doc.read(0, doc.len()).as_ref(), b"");
+    assert_eq!(doc.line_text(0), "");
+    assert_eq!(doc.line_start(1), None);
+    assert_eq!(doc.offset_to_pos(0), None);
+    // 編集もできない
+    assert_eq!(doc.insert(0, "x"), Err(EditError::ExternalChanged));
+    // 索引の取り込みも止まる
+    assert!(!doc.poll_index());
+}
+
+#[test]
+fn test_save_rejects_when_externally_changed() {
+    let dir = TempDir::new("stamp_save");
+    let path = dir.0.join("a.txt");
+    std::fs::write(&path, b"one\ntwo\n").unwrap();
+    let mut doc = HugeDoc::open_with_chunk(&path, 4096).unwrap();
+    doc.wait_index();
+    let (p, c) = (AtomicU64::new(0), AtomicBool::new(false));
+    // 変わっていなければ、同じファイルへ保存できる
+    doc.insert(0, "x").unwrap();
+    doc.snapshot();
+    let rev = doc.current_rev();
+    doc.doc_snapshot()
+        .save(&path, doc.encoding, &p, &c)
+        .unwrap();
+    doc.saved_as(doc.encoding, rev);
+    // 保存でスタンプが更新されるので、続けて保存できる
+    doc.doc_snapshot()
+        .save(&path, doc.encoding, &p, &c)
+        .unwrap();
+    // 外部で書き換えたら、同じファイルへの保存は止まる
+    let snap = doc.doc_snapshot();
+    std::fs::write(&path, b"external\n").unwrap();
+    assert!(snap.save(&path, doc.encoding, &p, &c).is_err());
+    // 別名への保存は止まらない（置き換えるのは別ファイルのため）
+    let out = dir.0.join("b.txt");
+    snap.save(&out, doc.encoding, &p, &c).unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "xone\ntwo\n");
+}

@@ -3874,3 +3874,38 @@ fn test_terminal_sends_tab_and_space_to_shell() {
     let _ = fs::remove_dir_all(&dir);
     assert!(ok, "画面: {screen}");
 }
+
+#[test]
+fn test_huge_external_change_detaches_on_dialog() {
+    let dir = fresh_test_dir("vz_huge_external");
+    let path = dir.join("big.txt");
+    fs::write(&path, "one\ntwo").unwrap();
+    let mut app = make_test_app();
+    let mut buffer = TextBuffer::open_huge(&path).unwrap();
+    buffer.huge_mut().unwrap().wait_index();
+    app.buffers = vec![BufferSlot::new(buffer)];
+    app.active_buf = 0;
+    assert!(!app.cur_buf().huge_external_changed());
+
+    fs::write(&path, "one\ntwo\nthree external").unwrap();
+    let ctx = egui::Context::default();
+    app.last_disk_check = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.check_external_changes(ctx)
+    });
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmReload { buf_idx: 0, .. })
+    ));
+    // ダイアログ表示中は読み取りが止まっている
+    assert!(app.cur_buf().huge_external_changed());
+    assert_eq!(app.cur_buf().line(0), "");
+
+    // 再読み込みすると開き直して読める
+    app.reload_buffer(0);
+    app.cur_buf_mut().huge_mut().unwrap().wait_index();
+    assert!(!app.cur_buf().huge_external_changed());
+    assert_eq!(app.cur_buf().line(2), "three external");
+
+    let _ = fs::remove_dir_all(&dir);
+}

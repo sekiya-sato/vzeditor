@@ -1,4 +1,5 @@
 use super::{body_piece, detect_layout, Backing, Piece, Src};
+use crate::buffer::{file_stamp, FileStamp};
 use crate::encoding::{TextEncoding, Transcoder};
 use std::borrow::Cow;
 use std::fs::File;
@@ -16,6 +17,11 @@ pub struct DocSnapshot {
     starts: Vec<u64>,
     pub encoding: TextEncoding,
     pub line_ending: &'static str,
+    /// 開いた元ファイルのパス（読み取り・検索・保存の直前にスタンプを確かめるため）。
+    /// Grep のように元ファイルが分からない写しでは None。
+    path: Option<PathBuf>,
+    /// 写しを作った時点の元ファイルの状態（更新日時, サイズ）。
+    opened_stamp: Option<FileStamp>,
 }
 
 impl DocSnapshot {
@@ -25,6 +31,8 @@ impl DocSnapshot {
         pieces: Vec<Piece>,
         encoding: TextEncoding,
         line_ending: &'static str,
+        path: Option<PathBuf>,
+        opened_stamp: Option<FileStamp>,
     ) -> Self {
         let mut starts = Vec::with_capacity(pieces.len());
         let mut acc = 0;
@@ -39,6 +47,8 @@ impl DocSnapshot {
             starts,
             encoding,
             line_ending,
+            path,
+            opened_stamp,
         }
     }
 
@@ -46,7 +56,34 @@ impl DocSnapshot {
     pub fn from_map(map: Arc<Backing>) -> Self {
         let (encoding, line_ending, base) = detect_layout(&map);
         let pieces = body_piece(base, map.len() as u64).into_iter().collect();
-        Self::new(vec![Some(map)], Vec::new(), pieces, encoding, line_ending)
+        Self::new(
+            vec![Some(map)],
+            Vec::new(),
+            pieces,
+            encoding,
+            line_ending,
+            None,
+            None,
+        )
+    }
+
+    /// 元ファイルが、写しを作った後に外部で変わっているか。
+    /// 元ファイルが分からない写しや、読めない（削除された場合を含む）ときは false。
+    pub fn stamp_changed(&self) -> bool {
+        match (&self.path, self.opened_stamp) {
+            (Some(path), Some(stamp)) => file_stamp(path).is_some_and(|now| now != stamp),
+            _ => false,
+        }
+    }
+
+    /// 元ファイルが外部で変わっていたら、読み取りを止める理由のエラーを返す。
+    pub fn check_stamp(&self) -> io::Result<()> {
+        if self.stamp_changed() {
+            return Err(io::Error::other(
+                "元ファイルが外部で変更されたため、読み取りを止めました。再読み込みしてください",
+            ));
+        }
+        Ok(())
     }
 
     pub fn len(&self) -> u64 {
@@ -100,6 +137,9 @@ impl DocSnapshot {
     /// 保存先と同じフォルダの一時ファイルへ順に書き出し、rename で置き換える。
     /// 元ファイルの対応付けは外さない（古い対応付けから読み続けられるので Undo も残る）。
     /// シンボリックリンクなら、リンク先の実体を置き換える。
+    /// 保存先が元ファイルと同じときは、書き出す直前にスタンプを確かめ、
+    /// 外部で変わっていたら書き出さない。別名で保存するときは、元ファイルの
+    /// スタンプは確かめない（置き換えるのは別ファイルのため）。
     pub fn save(
         &self,
         path: &Path,
@@ -108,6 +148,14 @@ impl DocSnapshot {
         cancel: &AtomicBool,
     ) -> io::Result<()> {
         let target = save_target(path)?;
+        // シンボリックリンクならリンク先で比べる
+        let same_target = self
+            .path
+            .as_deref()
+            .is_some_and(|p| save_target(p).is_ok_and(|t| t == target));
+        if same_target {
+            self.check_stamp()?;
+        }
         let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("vz");
         let temp = target.with_file_name(format!(".{name}.vzsave.tmp"));
         let result = (|| {
