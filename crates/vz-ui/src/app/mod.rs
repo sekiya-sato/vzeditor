@@ -259,7 +259,7 @@ enum MenuAction {
     // Search
     OpenSearch(SearchDialog),
     RepeatSearch(bool),
-    /// クリップボードの文字列を検索ダイアログに入れて次を検索（Alt+F3）
+    /// クリップボードの文字列を既定の検索条件で次を検索（Alt+F3）
     FindClipboard,
     ToggleSearchHighlight,
     ToggleSearchMarks,

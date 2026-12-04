@@ -813,45 +813,51 @@ impl VzEditorApp {
         }
     }
 
-    /// クリップボードの文字列（1 行目）を検索ダイアログに入れて次を検索する（Alt+F3）。
+    /// クリップボードの文字列（1 行目）を既定の検索条件で次を検索する（Alt+F3）。
     pub(super) fn find_clipboard_text(&mut self) {
         if self.mode != AppMode::Editor {
             return;
         }
         let text = self.clipboard_text();
-        self.find_text_in_dialog(&text);
+        self.find_text_with_default_options(&text);
     }
 
-    /// `text` の 1 行目を検索ダイアログの検索文字列にして次を検索する。
-    /// 見つかればダイアログを閉じて一致箇所へカーソルを移し、
-    /// 見つからなければ「見つかりません」を表示したままダイアログを残す。
-    pub(super) fn find_text_in_dialog(&mut self, text: &str) {
+    /// `text` の 1 行目を既定の検索条件（正規表現などはオフ、先頭／末尾から再検索はオン）で
+    /// 次を検索する。見つかれば一致箇所を選択してカーソルを移し、検索ダイアログは閉じる。
+    /// 見つからなければ「見つかりません」を表示した検索ダイアログを開く。
+    pub(super) fn find_text_with_default_options(&mut self, text: &str) {
         let query = text.lines().next().unwrap_or_default();
         if query.is_empty() {
             self.status_message = "クリップボードが空です".into();
             return;
         }
-        if self.search.dialog != Some(SearchDialog::Find) {
-            self.search.dialog = None;
-            self.open_search_dialog(SearchDialog::Find);
-        }
         self.search.query = query.to_string();
+        self.search.options = SearchOptions::default();
+        self.search.wrap = true;
         self.search.message.clear();
         let pattern = match self.search.pattern() {
             Ok(pattern) => pattern,
             Err(message) => {
-                self.search.message = message.clone();
                 self.status_message = message;
                 return;
             }
         };
         self.remember_query();
-        let show_miss = std::mem::replace(&mut self.search.show_miss, true);
+        let show_miss = std::mem::replace(&mut self.search.show_miss, false);
         let found = self.find_match(&pattern, false);
         self.search.show_miss = show_miss;
         if found {
             self.search.close();
+            return;
         }
+        if self.search.dialog != Some(SearchDialog::Find) {
+            self.search.close();
+            self.open_search_dialog(SearchDialog::Find);
+            // 選択中の文字列で上書きされないよう、開いた後に入れ直す。
+            self.search.query = query.to_string();
+        }
+        self.search.message = "一致する文字列が見つかりません".into();
+        self.status_message = self.search.message.clone();
     }
 
     pub(super) fn toggle_search_highlight(&mut self) {
@@ -1204,30 +1210,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_find_text_in_dialog_fills_query_and_finds_next() {
+    fn test_find_text_with_default_options() {
         let mut app = make_test_app();
         let mut buf = TextBuffer::new();
-        buf.insert_text("abc\nfoo bar\nfoo\n");
+        buf.insert_text("abc\nFoo a.c\nfoo\n");
         buf.move_doc_start();
         app.buffers[0] = BufferSlot::new(buf);
-        app.find_text_in_dialog("foo\nignored");
-        // 見つかればダイアログを閉じ、一致箇所へカーソルを移す。
+        // ダイアログで選んだ条件（正規表現・大文字小文字の区別）は使わず、既定の条件で探す。
+        app.search.options.regex = true;
+        app.search.options.case_sensitive = true;
+        app.search.wrap = false;
+        app.find_text_with_default_options("foo\nignored");
         assert_eq!(app.search.dialog, None);
         assert_eq!(app.search.query, "foo");
+        assert!(!app.search.options.regex && !app.search.options.case_sensitive);
+        assert!(app.search.wrap);
         assert_eq!(app.cur_buf().selection_range(), Some(((1, 0), (1, 3))));
         assert_eq!(app.cur_buf().cursor_pos(), (1, 3));
-        app.find_text_in_dialog("foo");
-        assert_eq!(app.cur_buf().selection_range(), Some(((2, 0), (2, 3))));
-        // 見つからなければ、表示を消す設定でも「見つかりません」を出してダイアログを残す。
+        // 「.」は文字どおりに探す（正規表現なら 1 行目の abc に一致する）。
+        app.find_text_with_default_options("a.c");
+        assert_eq!(app.cur_buf().selection_range(), Some(((1, 4), (1, 7))));
+        // 見つからなければ、表示を消す設定でも「見つかりません」の検索ダイアログを開く。
         app.search.show_miss = false;
-        app.find_text_in_dialog("zzz");
+        app.cur_buf_mut().select_range((2, 0), (2, 3));
+        app.find_text_with_default_options("zzz");
         assert_eq!(app.search.dialog, Some(SearchDialog::Find));
         assert_eq!(app.search.query, "zzz");
         assert_eq!(app.search.message, "一致する文字列が見つかりません");
         assert!(!app.search.show_miss);
+        // 開いたままのダイアログからでも、見つかれば閉じる。
+        app.find_text_with_default_options("abc");
+        assert_eq!(app.search.dialog, None);
+        assert_eq!(app.cur_buf().selection_range(), Some(((0, 0), (0, 3))));
         // 空なら何もしない。
-        app.search.close();
-        app.find_text_in_dialog("");
+        app.find_text_with_default_options("");
         assert_eq!(app.search.dialog, None);
         assert_eq!(app.status_message, "クリップボードが空です");
     }
