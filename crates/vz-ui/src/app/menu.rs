@@ -347,6 +347,12 @@ impl VzEditorApp {
                     enabled: in_editor,
                 },
                 MenuEntry::Item {
+                    label: "クリップボードの文字列を検索",
+                    shortcut: "Alt+F3",
+                    action: MenuAction::FindClipboard,
+                    enabled: in_editor,
+                },
+                MenuEntry::Item {
                     label: if self.search.highlight_enabled() {
                         "検索ハイライトをオフ"
                     } else {
@@ -812,6 +818,7 @@ impl VzEditorApp {
             MenuAction::ToggleOverwrite => self.toggle_overwrite_mode(),
             MenuAction::OpenSearch(dialog) => self.open_search_dialog(dialog),
             MenuAction::RepeatSearch(up) => self.repeat_search(up),
+            MenuAction::FindClipboard => self.find_clipboard_text(),
             MenuAction::ToggleSearchHighlight => {
                 self.execute_editor_action(EditorAction::ToggleSearchHighlight);
             }

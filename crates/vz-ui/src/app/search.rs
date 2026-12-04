@@ -813,6 +813,47 @@ impl VzEditorApp {
         }
     }
 
+    /// クリップボードの文字列（1 行目）を検索ダイアログに入れて次を検索する（Alt+F3）。
+    pub(super) fn find_clipboard_text(&mut self) {
+        if self.mode != AppMode::Editor {
+            return;
+        }
+        let text = self.clipboard_text();
+        self.find_text_in_dialog(&text);
+    }
+
+    /// `text` の 1 行目を検索ダイアログの検索文字列にして次を検索する。
+    /// 見つかればダイアログを閉じて一致箇所へカーソルを移し、
+    /// 見つからなければ「見つかりません」を表示したままダイアログを残す。
+    pub(super) fn find_text_in_dialog(&mut self, text: &str) {
+        let query = text.lines().next().unwrap_or_default();
+        if query.is_empty() {
+            self.status_message = "クリップボードが空です".into();
+            return;
+        }
+        if self.search.dialog != Some(SearchDialog::Find) {
+            self.search.dialog = None;
+            self.open_search_dialog(SearchDialog::Find);
+        }
+        self.search.query = query.to_string();
+        self.search.message.clear();
+        let pattern = match self.search.pattern() {
+            Ok(pattern) => pattern,
+            Err(message) => {
+                self.search.message = message.clone();
+                self.status_message = message;
+                return;
+            }
+        };
+        self.remember_query();
+        let show_miss = std::mem::replace(&mut self.search.show_miss, true);
+        let found = self.find_match(&pattern, false);
+        self.search.show_miss = show_miss;
+        if found {
+            self.search.close();
+        }
+    }
+
     pub(super) fn toggle_search_highlight(&mut self) {
         self.search.highlight_enabled = !self.search.highlight_enabled;
         self.status_message = if self.search.highlight_enabled {
@@ -1161,6 +1202,35 @@ impl VzEditorApp {
 mod tests {
     use super::super::tests::make_test_app;
     use super::*;
+
+    #[test]
+    fn test_find_text_in_dialog_fills_query_and_finds_next() {
+        let mut app = make_test_app();
+        let mut buf = TextBuffer::new();
+        buf.insert_text("abc\nfoo bar\nfoo\n");
+        buf.move_doc_start();
+        app.buffers[0] = BufferSlot::new(buf);
+        app.find_text_in_dialog("foo\nignored");
+        // 見つかればダイアログを閉じ、一致箇所へカーソルを移す。
+        assert_eq!(app.search.dialog, None);
+        assert_eq!(app.search.query, "foo");
+        assert_eq!(app.cur_buf().selection_range(), Some(((1, 0), (1, 3))));
+        assert_eq!(app.cur_buf().cursor_pos(), (1, 3));
+        app.find_text_in_dialog("foo");
+        assert_eq!(app.cur_buf().selection_range(), Some(((2, 0), (2, 3))));
+        // 見つからなければ、表示を消す設定でも「見つかりません」を出してダイアログを残す。
+        app.search.show_miss = false;
+        app.find_text_in_dialog("zzz");
+        assert_eq!(app.search.dialog, Some(SearchDialog::Find));
+        assert_eq!(app.search.query, "zzz");
+        assert_eq!(app.search.message, "一致する文字列が見つかりません");
+        assert!(!app.search.show_miss);
+        // 空なら何もしない。
+        app.search.close();
+        app.find_text_in_dialog("");
+        assert_eq!(app.search.dialog, None);
+        assert_eq!(app.status_message, "クリップボードが空です");
+    }
 
     fn app_with_text(text: &str) -> VzEditorApp {
         let mut app = make_test_app();

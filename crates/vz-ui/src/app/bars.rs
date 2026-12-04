@@ -858,7 +858,10 @@ mod tests {
             ]
         );
         assert!(assigned(&sakura(FKeyLayer::Ctrl)).is_empty());
-        assert_eq!(assigned(&sakura(FKeyLayer::Alt)), vec![(3, Quit)]);
+        assert_eq!(
+            assigned(&sakura(FKeyLayer::Alt)),
+            vec![(2, FindClipboard), (3, Quit)]
+        );
         for md in [false, true] {
             let vz = |layer| VzEditorApp::editor_fkeys(false, md, layer);
             let normal = vz(FKeyLayer::Normal);
@@ -871,6 +874,7 @@ mod tests {
             assert_eq!(vz(FKeyLayer::Ctrl)[2].1, Nop);
             assert_eq!(vz(FKeyLayer::Ctrl)[3].1, Nop);
             assert_eq!(vz(FKeyLayer::Ctrl)[4], normal[4]);
+            assert_eq!(vz(FKeyLayer::Alt)[2].1, FindClipboard);
             assert_eq!(vz(FKeyLayer::Alt)[3].1, Quit);
         }
         assert_eq!(sakura(FKeyLayer::Normal)[2].1, RepeatSearch(false));

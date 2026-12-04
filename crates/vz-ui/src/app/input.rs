@@ -71,6 +71,7 @@ impl VzEditorApp {
             EditorAction::BeginSelect => self.toggle_select_mode(),
             EditorAction::CloseBuffer => self.close_current_buffer(),
             EditorAction::RepeatSearch(up) => self.repeat_search(up),
+            EditorAction::FindClipboard => self.find_clipboard_text(),
             EditorAction::DuplicateLine => self.sakura_duplicate_line(),
             EditorAction::ToggleSearchHighlight => self.toggle_search_highlight(),
             EditorAction::OpenMenu => self.open_top_menu(TopMenu::File),

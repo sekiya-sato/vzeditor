@@ -59,7 +59,10 @@ impl VzEditorApp {
                     keys[9] = ("行複製", DuplicateLine);
                 }
                 FKeyLayer::Ctrl => {}
-                FKeyLayer::Alt => keys[3] = ("終了", Quit),
+                FKeyLayer::Alt => {
+                    keys[2] = ("貼付検索", FindClipboard);
+                    keys[3] = ("終了", Quit);
+                }
             }
             return keys;
         }
@@ -93,7 +96,7 @@ impl VzEditorApp {
                 keys[3] = NONE;
             }
             FKeyLayer::Alt => {
-                keys[2] = NONE;
+                keys[2] = ("貼付検索", FindClipboard);
                 keys[3] = ("終了", Quit);
             }
             FKeyLayer::Normal => {

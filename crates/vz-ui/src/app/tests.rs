@@ -1320,6 +1320,16 @@ fn test_window_style_keys_do_not_overlap() {
         window_style_key_action(Key::N, None, alt_shift),
         Some(MenuAction::RepeatSearch(true))
     );
+    // Alt+F3: クリップボードの文字列を検索（Alt+Shift+F3・Ctrl+F3 は対象外）
+    assert_eq!(
+        window_style_key_action(Key::F3, Some(Key::F3), alt),
+        Some(MenuAction::FindClipboard)
+    );
+    assert_eq!(
+        window_style_key_action(Key::F3, Some(Key::F3), alt_shift),
+        None
+    );
+    assert_eq!(window_style_key_action(Key::F3, Some(Key::F3), ctrl), None);
 
     // Alt+P: Markdown 切替（両方式共通）。Alt+Shift+P・Ctrl+P（印刷）は対象外。Alt+±は奪わない
     assert_eq!(

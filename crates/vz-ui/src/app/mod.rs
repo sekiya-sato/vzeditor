@@ -112,6 +112,8 @@ enum EditorAction {
     CloseBuffer,
     /// 次を検索（F3）または前を検索（Shift+F3）
     RepeatSearch(bool),
+    /// クリップボードの文字列を検索（Alt+F3）
+    FindClipboard,
     /// 行の複製（Shift+F10）
     DuplicateLine,
     CopySpecialLine,
@@ -257,6 +259,8 @@ enum MenuAction {
     // Search
     OpenSearch(SearchDialog),
     RepeatSearch(bool),
+    /// クリップボードの文字列を検索ダイアログに入れて次を検索（Alt+F3）
+    FindClipboard,
     ToggleSearchHighlight,
     ToggleSearchMarks,
     // Macro
@@ -994,6 +998,7 @@ fn window_style_key_action(
         return None;
     }
     match key {
+        Key::F3 => Some(MenuAction::FindClipboard),
         Key::T => Some(MenuAction::ToggleAlwaysOnTop),
         Key::W => Some(MenuAction::ToggleWordWrap),
         Key::S => Some(MenuAction::ToggleSplit),
