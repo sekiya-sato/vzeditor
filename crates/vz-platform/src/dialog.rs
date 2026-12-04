@@ -20,10 +20,16 @@ pub enum DialogResult {
     Unavailable {
         is_save: bool,
     },
+    /// 選んだフォルダ。None ならキャンセル。
+    Folder(Option<PathBuf>),
+    /// フォルダ選択のネイティブダイアログが使えない。
+    #[cfg_attr(windows, allow(dead_code))]
+    FolderUnavailable,
 }
 
 const SAVE_TITLE: &str = "VZ Editor - 名前を付けて保存";
 const OPEN_TITLE: &str = "VZ Editor - ファイルを開く";
+const FOLDER_TITLE: &str = "VZ Editor - プロジェクトのフォルダを選択";
 
 /// 名前を付けて保存ダイアログを非同期で開く。
 pub fn spawn_save_dialog(initial_path: Option<&Path>) -> Receiver<DialogResult> {
@@ -33,6 +39,11 @@ pub fn spawn_save_dialog(initial_path: Option<&Path>) -> Receiver<DialogResult> 
 /// ファイルを開くダイアログ（複数選択可）を非同期で開く。
 pub fn spawn_open_dialog(initial_dir: Option<&Path>) -> Receiver<DialogResult> {
     spawn_dialog(initial_dir, run_open_dialog)
+}
+
+/// フォルダ選択ダイアログを非同期で開く。
+pub fn spawn_folder_dialog(initial_dir: Option<&Path>) -> Receiver<DialogResult> {
+    spawn_dialog(initial_dir, run_folder_dialog)
 }
 
 /// ダイアログを別スレッドで開き、結果を受け取る Receiver を返す。
@@ -114,6 +125,15 @@ fn run_open_dialog(initial_dir: Option<&Path>) -> DialogResult {
     DialogResult::OpenPaths(dlg.pick_files().unwrap_or_default())
 }
 
+#[cfg(windows)]
+fn run_folder_dialog(initial_dir: Option<&Path>) -> DialogResult {
+    let mut dlg = rfd::FileDialog::new().set_title(FOLDER_TITLE);
+    if let Some(dir) = initial_dir {
+        dlg = dlg.set_directory(dir);
+    }
+    DialogResult::Folder(dlg.pick_folder())
+}
+
 // ---------------------------------------------------------------- macOS
 
 #[cfg(target_os = "macos")]
@@ -185,6 +205,25 @@ fn run_open_dialog(initial_dir: Option<&Path>) -> DialogResult {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn run_folder_dialog(initial_dir: Option<&Path>) -> DialogResult {
+    let mut script = format!(
+        "POSIX path of (choose folder with prompt {}",
+        applescript_quote(FOLDER_TITLE)
+    );
+    if let Some(d) = initial_dir {
+        script.push_str(&format!(
+            " default location (POSIX file {})",
+            applescript_quote(&d.to_string_lossy())
+        ));
+    }
+    script.push(')');
+    match run_osascript(&script) {
+        Some(out) => DialogResult::Folder(non_empty_path(&out)),
+        None => DialogResult::FolderUnavailable,
+    }
+}
+
 // ---------------------------------------------------------------- Linux / other Unix
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -249,4 +288,34 @@ fn run_open_dialog(initial_dir: Option<&Path>) -> DialogResult {
     }
 
     DialogResult::Unavailable { is_save: false }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn run_folder_dialog(initial_dir: Option<&Path>) -> DialogResult {
+    use std::process::Command;
+
+    let mut cmd = Command::new("zenity");
+    cmd.args([
+        "--file-selection",
+        "--directory",
+        &format!("--title={FOLDER_TITLE}"),
+    ]);
+    if let Some(p) = initial_dir {
+        cmd.arg(format!("--filename={}/", p.display()));
+    }
+    if let Some(out) = command_stdout(&mut cmd) {
+        return DialogResult::Folder(non_empty_path(&out));
+    }
+
+    let mut kcmd = Command::new("kdialog");
+    kcmd.arg("--getexistingdirectory");
+    match initial_dir {
+        Some(p) => kcmd.arg(p),
+        None => kcmd.arg("."),
+    };
+    if let Some(out) = command_stdout(&mut kcmd) {
+        return DialogResult::Folder(non_empty_path(&out));
+    }
+
+    DialogResult::FolderUnavailable
 }

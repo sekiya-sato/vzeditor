@@ -87,6 +87,8 @@ pub(super) fn make_test_app() -> VzEditorApp {
         active_browser: 0,
         browser_view_rect: None,
         browser_url_editing: false,
+        project_return_tab: None,
+        project_open_after_save: None,
     }
 }
 
@@ -1258,6 +1260,16 @@ fn test_window_style_keys_do_not_overlap() {
         None
     );
     assert_eq!(window_style_key_action(Key::P, Some(Key::P), ctrl), None);
+    // Alt+E: プロジェクトモード（両方式共通）。Alt+Shift+E・Ctrl+E は対象外
+    assert_eq!(
+        window_style_key_action(Key::E, Some(Key::E), alt),
+        Some(MenuAction::ToggleProjectMode)
+    );
+    assert_eq!(
+        window_style_key_action(Key::E, Some(Key::E), alt_shift),
+        None
+    );
+    assert_eq!(window_style_key_action(Key::E, Some(Key::E), ctrl), None);
     assert_eq!(
         window_style_key_action(Key::Minus, Some(Key::Minus), alt),
         None
@@ -3881,4 +3893,110 @@ fn test_terminal_sends_tab_and_space_to_shell() {
     app.terminal = None;
     let _ = fs::remove_dir_all(&dir);
     assert!(ok, "画面: {screen}");
+}
+
+#[test]
+fn test_project_tab_keeps_other_tabs_and_toggles_back() {
+    let dir = fresh_test_dir("vz_project_tab");
+    fs::write(dir.join("a.txt"), "aaa").unwrap();
+    let mut app = make_test_app();
+    let first_tab = app.cur_slot().tab_id;
+    app.project_return_tab = Some(first_tab);
+    app.open_project(dir.clone());
+    assert_eq!(app.buffers.len(), 2);
+    assert!(app.is_project_tab_active());
+    assert!(!app.cur_slot().is_untouched_untitled());
+
+    // Alt+E: 前のタブへ戻り、もう一度でプロジェクトタブへ
+    app.toggle_project_mode();
+    assert_eq!(app.cur_slot().tab_id, first_tab);
+    app.toggle_project_mode();
+    assert!(app.is_project_tab_active());
+    assert_eq!(app.buffers.len(), 2);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_project_open_file_replaces_single_buffer() {
+    let dir = fresh_test_dir("vz_project_open");
+    let a = dir.join("a.txt");
+    let b = dir.join("b.txt");
+    fs::write(&a, "aaa").unwrap();
+    fs::write(&b, "bbb").unwrap();
+    let mut app = make_test_app();
+    app.open_project(dir.clone());
+    let project_tab = app.cur_slot().tab_id;
+
+    app.project_open_file(a.clone());
+    assert_eq!(app.buffers.len(), 2);
+    assert_eq!(app.cur_buf().file_path.as_deref(), Some(a.as_path()));
+    assert_eq!(app.cur_slot().tab_id, project_tab);
+    assert!(app.cur_slot().project.is_some());
+
+    // 未保存なら確認を出し、差し替えない
+    app.cur_buf_mut().insert_text("x");
+    app.project_open_file(b.clone());
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmProjectReplace { .. })
+    ));
+    assert_eq!(app.cur_buf().file_path.as_deref(), Some(a.as_path()));
+
+    // 保存して開く: 保存してから b に差し替える
+    app.filer_modal = None;
+    app.save_and_open_in_project(b.clone());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "xaaa");
+    assert_eq!(app.cur_buf().file_path.as_deref(), Some(b.as_path()));
+    assert_eq!(app.buffers.len(), 2);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_project_open_file_already_open_in_other_tab() {
+    let dir = fresh_test_dir("vz_project_dup");
+    let a = dir.join("a.txt");
+    fs::write(&a, "aaa").unwrap();
+    let mut app = make_test_app();
+    assert!(app.open_file_in_buffer(a.clone()));
+    app.open_project(dir.clone());
+    assert_eq!(app.buffers.len(), 3);
+
+    // 保存済みの別タブは閉じて、プロジェクトタブで開く
+    app.project_open_file(a.clone());
+    assert_eq!(app.buffers.len(), 2);
+    assert!(app.is_project_tab_active());
+    assert_eq!(app.cur_buf().file_path.as_deref(), Some(a.as_path()));
+
+    // 未保存の別タブがあれば、そのタブへ切り替える
+    let mut app = make_test_app();
+    assert!(app.open_file_in_buffer(a.clone()));
+    app.cur_buf_mut().insert_text("x");
+    app.open_project(dir.clone());
+    app.project_open_file(a.clone());
+    assert_eq!(app.buffers.len(), 3);
+    assert!(!app.is_project_tab_active());
+    assert_eq!(app.cur_buf().file_path.as_deref(), Some(a.as_path()));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_project_new_file_in_selected_folder() {
+    let dir = fresh_test_dir("vz_project_new");
+    fs::create_dir(dir.join("sub")).unwrap();
+    let mut app = make_test_app();
+    app.open_project(dir.clone());
+    let sub = dir.join("sub");
+    if let Some(tree) = app.cur_slot_mut().project.as_mut() {
+        tree.select(sub.clone());
+    }
+    let current = app.cur_slot().project.as_ref().unwrap().current_dir();
+    assert_eq!(current, sub);
+    let created = create_file(&current, "new.txt").unwrap();
+    app.project_after_create(&created);
+    app.project_open_file(created.clone());
+    let tree = app.cur_slot().project.as_ref().unwrap();
+    assert!(tree.is_expanded(&sub));
+    assert_eq!(tree.selected(), Some(created.as_path()));
+    assert_eq!(app.cur_buf().file_path.as_deref(), Some(created.as_path()));
+    fs::remove_dir_all(&dir).unwrap();
 }

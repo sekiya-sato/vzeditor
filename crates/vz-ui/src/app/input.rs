@@ -160,6 +160,7 @@ impl VzEditorApp {
                     dir,
                     input: String::new(),
                     just_opened: true,
+                    project: false,
                 });
             }
             FilerAction::Copy | FilerAction::Move => {
@@ -191,6 +192,7 @@ impl VzEditorApp {
                     dir,
                     input: String::new(),
                     just_opened: true,
+                    project: false,
                 });
             }
             FilerAction::CycleSort => {

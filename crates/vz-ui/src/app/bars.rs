@@ -378,8 +378,16 @@ impl VzEditorApp {
                             Some(path) if self.history.is_favorite_file(path) => "★",
                             _ => "",
                         };
-                        let title =
-                            format!("{}:{favorite_mark}{name}{dirty_mark}{view_mark}", idx + 1);
+                        // プロジェクトタブは「[P]ルート名:ファイル名」
+                        let project_mark = slot
+                            .project
+                            .as_ref()
+                            .map(|t| format!("[P]{}:", file_name_or_path(t.root())))
+                            .unwrap_or_default();
+                        let title = format!(
+                            "{}:{project_mark}{favorite_mark}{name}{dirty_mark}{view_mark}",
+                            idx + 1
+                        );
                         let response = ui
                             .push_id(slot.tab_id, |ui| {
                                 strip_tab(

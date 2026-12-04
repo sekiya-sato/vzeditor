@@ -15,6 +15,7 @@ mod keys;
 mod macros;
 mod menu;
 mod print;
+mod project_view;
 mod release;
 mod restore;
 mod search;
@@ -264,6 +265,8 @@ enum MenuAction {
     LoadMacro,
     // Tools
     ToggleMarkdownView,
+    /// プロジェクトモード（Alt+E。フォルダツリーとエディターのタブ）
+    ToggleProjectMode,
     FontZoomIn,
     FontZoomOut,
     FontReset,
@@ -334,11 +337,14 @@ enum FilerModal {
         dir: PathBuf,
         input: String,
         just_opened: bool,
+        /// プロジェクトのツリーから作る（作ったファイルはプロジェクトタブで開く）
+        project: bool,
     },
     NewDir {
         dir: PathBuf,
         input: String,
         just_opened: bool,
+        project: bool,
     },
     ConfirmCopyOrMove {
         is_move: bool,
@@ -350,6 +356,11 @@ enum FilerModal {
     },
     ConfirmCloseBuffer {
         buf_idx: usize,
+        name: String,
+    },
+    /// プロジェクトタブの未保存のファイルを、ツリーで選んだ path に差し替える前の確認
+    ConfirmProjectReplace {
+        path: PathBuf,
         name: String,
     },
     ConfirmQuit,
@@ -421,6 +432,8 @@ struct BufferSlot {
     huge: huge::HugeBufferState,
     /// 上下分割表示（分割していなければ None）
     split: Option<split::SplitView>,
+    /// プロジェクトタブならフォルダツリー（左に表示し、右はこのバッファ 1 つだけ）
+    project: Option<vz_core::project::ProjectTree>,
 }
 
 impl BufferSlot {
@@ -438,11 +451,13 @@ impl BufferSlot {
             conflict_of: None,
             huge: huge::HugeBufferState::default(),
             split: None,
+            project: None,
         }
     }
 
     fn is_untouched_untitled(&self) -> bool {
         self.buffer.file_path.is_none()
+            && self.project.is_none()
             && !self.buffer.dirty
             && matches!(self.buffer.text_lines(), [line] if line.is_empty())
     }
@@ -570,6 +585,10 @@ pub struct VzEditorApp {
     browser_view_rect: Option<Rect>,
     /// URL 欄に入力中（ページの読み込みで書き換えない）
     browser_url_editing: bool,
+    /// プロジェクトタブから Alt+E で戻るタブ（tab_id）
+    project_return_tab: Option<usize>,
+    /// プロジェクトタブで「保存して開く」の保存完了を待っているファイル
+    project_open_after_save: Option<PathBuf>,
 }
 
 /// 起動時に戻す状態。
@@ -712,6 +731,8 @@ impl VzEditorApp {
             active_browser: 0,
             browser_view_rect: None,
             browser_url_editing: false,
+            project_return_tab: None,
+            project_open_after_save: None,
         };
         let session_dir = session::session_dir();
         if let Some(dir) = &session_dir {
@@ -966,6 +987,7 @@ fn window_style_key_action(
         Key::N => Some(MenuAction::RepeatSearch(false)),
         // Markdown 編集 / ビュー切替（両方式共通。Ctrl+P は印刷）
         Key::P => Some(MenuAction::ToggleMarkdownView),
+        Key::E => Some(MenuAction::ToggleProjectMode),
         _ => None,
     }
 }
@@ -1044,6 +1066,7 @@ impl eframe::App for VzEditorApp {
         self.poll_print(ctx);
         self.continue_save_and_quit(ctx);
         self.continue_save_and_close();
+        self.continue_project_open();
         self.start_pending_terminal(ctx);
         self.poll_terminal();
         self.handle_events(ctx);
@@ -1059,6 +1082,7 @@ impl eframe::App for VzEditorApp {
 
         match self.mode {
             AppMode::Editor => {
+                self.render_project_panel(ctx);
                 if self.is_markdown_view() {
                     self.render_markdown_canvas(ctx);
                 } else {

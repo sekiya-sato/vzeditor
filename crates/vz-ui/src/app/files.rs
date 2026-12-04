@@ -503,6 +503,15 @@ impl VzEditorApp {
             DialogResult::OpenPaths(_) => {
                 self.status_message = "ファイルを開くのをキャンセルしました".to_string();
             }
+            DialogResult::Folder(Some(dir)) => self.open_project(dir),
+            DialogResult::Folder(None) => {
+                self.status_message = "フォルダの選択をキャンセルしました".to_string();
+            }
+            DialogResult::FolderUnavailable => {
+                // 選択ダイアログが無い環境: ファイラーの現在のフォルダをルートにする
+                let dir = self.filer.active_pane().current_dir.clone();
+                self.open_project(dir);
+            }
             DialogResult::Unavailable { is_save } => {
                 let initial = self
                     .cur_buf()

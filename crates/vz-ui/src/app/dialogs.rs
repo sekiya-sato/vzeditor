@@ -48,6 +48,7 @@ impl VzEditorApp {
                         ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 読み込み (マクロメニュー)"),
                         ("Ctrl+Tab / Ctrl+Shift+Tab", "バッファ切替"),
                         ("Ctrl+Shift+V / Alt+P", "Markdown 編集 / ビュー切替"),
+                        ("Alt+E", "プロジェクトモード (左にフォルダツリーのタブ) / 前のタブへ戻る"),
                         ("Ctrl+P", "印刷（A4 縦 / 横。確認ダイアログでプリンター・ページを選ぶ）"),
                         ("Ctrl++ / Ctrl+- / Ctrl+0", "フォントサイズ (Ctrl+ホイールも可)"),
                         ("Esc", "選択解除 / 2画面ファイラーへ切替"),
@@ -93,6 +94,7 @@ impl VzEditorApp {
                         ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 読み込み (マクロメニュー)"),
                         ("Ctrl+Tab / Ctrl+Shift+Tab", "複数バッファ（裏画面）切替"),
                         ("Alt+P / Ctrl+K+V", "Markdown 編集 / ビュー（プレビュー）切替"),
+                        ("Alt+E", "プロジェクトモード (左にフォルダツリーのタブ) / 前のタブへ戻る"),
                         ("Ctrl+P", "印刷（A4 縦 / 横。確認ダイアログでプリンター・ページを選ぶ）"),
                         ("Ctrl++ / Ctrl+- / Ctrl+0", "フォントサイズ拡大 / 縮小 / リセット"),
                         ("Ctrl+K → D / F10", "上書き保存（無題の場合は保存ダイアログ）"),
@@ -405,6 +407,7 @@ impl VzEditorApp {
                 dir,
                 input,
                 just_opened,
+                project,
             } => {
                 let (do_submit, do_cancel) = name_input_dialog(
                     ctx,
@@ -421,7 +424,12 @@ impl VzEditorApp {
                     match create_file(dir, input) {
                         Ok(created_path) => {
                             self.filer.refresh_both();
-                            self.open_file_in_buffer(created_path);
+                            if *project {
+                                self.project_after_create(&created_path);
+                                self.project_open_file(created_path);
+                            } else {
+                                self.open_file_in_buffer(created_path);
+                            }
                         }
                         Err(e) => {
                             self.status_message = format!("新規作成エラー: {e}");
@@ -437,6 +445,7 @@ impl VzEditorApp {
                 dir,
                 input,
                 just_opened,
+                project,
             } => {
                 let (do_submit, do_cancel) = name_input_dialog(
                     ctx,
@@ -453,6 +462,9 @@ impl VzEditorApp {
                     match create_dir(dir, input) {
                         Ok(created_dir) => {
                             self.filer.refresh_both();
+                            if *project {
+                                self.project_after_create(&created_dir);
+                            }
                             self.status_message =
                                 format!("フォルダを作成しました: {}", created_dir.display());
                         }
@@ -646,6 +658,51 @@ impl VzEditorApp {
                 } else if do_cancel {
                     keep_modal = false;
                     self.status_message = "ファイルを閉じるのをキャンセルしました".to_string();
+                }
+            }
+
+            FilerModal::ConfirmProjectReplace { path, name } => {
+                let mut do_save_open = false;
+                let mut do_open = false;
+                let mut do_cancel = false;
+                modal_window(ctx, "ファイルを切り替える確認", TEXT_AMBER).show(ctx, |ui| {
+                    ui.set_min_width(380.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "「{name}」には未保存の変更があります。保存してから「{}」を開きますか？",
+                            file_name_or_path(path)
+                        ))
+                        .font(FontId::monospace(13.5))
+                        .color(TEXT_AMBER),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(primary_button("保存して開く (Enter / Y)")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y))
+                        {
+                            do_save_open = true;
+                        }
+                        if ui.button("保存せずに開く (N)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::N))
+                        {
+                            do_open = true;
+                        }
+                        if ui.button("キャンセル (ESC)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
+                            do_cancel = true;
+                        }
+                    });
+                });
+                if do_save_open {
+                    keep_modal = false;
+                    self.save_and_open_in_project(std::mem::take(path));
+                } else if do_open {
+                    keep_modal = false;
+                    self.load_into_project(std::mem::take(path));
+                } else if do_cancel {
+                    keep_modal = false;
+                    self.status_message = "ファイルの切り替えをキャンセルしました".to_string();
                 }
             }
 

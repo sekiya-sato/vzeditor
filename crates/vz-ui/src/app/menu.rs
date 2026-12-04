@@ -400,6 +400,16 @@ impl VzEditorApp {
                     enabled: in_editor,
                 },
                 MenuEntry::Item {
+                    label: if self.is_project_tab_active() {
+                        "プロジェクトモードから戻る"
+                    } else {
+                        "プロジェクトモード"
+                    },
+                    shortcut: "Alt+E",
+                    action: MenuAction::ToggleProjectMode,
+                    enabled: true,
+                },
+                MenuEntry::Item {
                     label: if self.mode == AppMode::Terminal {
                         "ターミナルから戻る"
                     } else {
@@ -789,6 +799,7 @@ impl VzEditorApp {
                     self.toggle_markdown_view();
                 }
             }
+            MenuAction::ToggleProjectMode => self.toggle_project_mode(),
             MenuAction::FontZoomIn => self.zoom_in_font(),
             MenuAction::FontZoomOut => self.zoom_out_font(),
             MenuAction::FontReset => self.reset_font_size(),
