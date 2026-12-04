@@ -837,6 +837,54 @@ impl VzEditorApp {
                     None => {}
                 }
             }
+            FilerModal::ConfirmSendBuffer {
+                target,
+                opts,
+                lines,
+            } => {
+                let (target, opts, lines) = (*target, *opts, *lines);
+                let verb = if opts.paste_only {
+                    "貼り付け"
+                } else {
+                    "送信"
+                };
+                let mut do_send = false;
+                let mut do_cancel = false;
+                modal_window(ctx, format!("{verb}の確認"), TEXT_AMBER).show(ctx, |ui| {
+                    ui.set_min_width(380.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "選択範囲がありません。バッファ全体（{lines} 行）を {} へ{verb}しますか？",
+                            target.label()
+                        ))
+                        .font(FontId::monospace(13.5))
+                        .color(TEXT_AMBER),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(primary_button(&format!("{verb}する (Enter / Y)")))
+                            .clicked()
+                            || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y))
+                        {
+                            do_send = true;
+                        }
+                        if ui.button("キャンセル (N / ESC)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::N) || i.key_pressed(Key::Escape))
+                        {
+                            do_cancel = true;
+                        }
+                    });
+                });
+                if do_send {
+                    keep_modal = false;
+                    self.send_buffer_text(target, opts);
+                } else if do_cancel {
+                    keep_modal = false;
+                    self.status_message = format!("{verb}を取り消しました");
+                }
+            }
+
             FilerModal::ConfirmQuit => {
                 let mut do_save_quit = false;
                 let mut do_quit = false;

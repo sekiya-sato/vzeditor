@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// バッファ全体を送るとき、この行数以上なら送る前に確認する。
+pub(super) const SEND_CONFIRM_LINES: usize = 20;
+
 impl VzEditorApp {
     pub(super) fn open_tortoisegit_sync(&mut self) {
         let result = self
@@ -63,6 +66,30 @@ impl VzEditorApp {
                 target.label()
             );
             self.pending_send = Some(spawn_send(target, String::new(), false));
+            return;
+        }
+        if self.cur_buf().selection_range().is_none() {
+            let lines = self.send_text(false).map_or(0, |text| text.lines().count());
+            if lines >= SEND_CONFIRM_LINES {
+                self.filer_modal = Some(FilerModal::ConfirmSendBuffer {
+                    target,
+                    opts,
+                    lines,
+                });
+                self.status_message = format!(
+                    "選択範囲がありません。バッファ全体（{lines} 行）を {} へ送るか確認してください",
+                    target.label()
+                );
+                return;
+            }
+        }
+        self.send_buffer_text(target, opts);
+    }
+
+    /// 本文（選択範囲かバッファ全体）を確認なしで送る。
+    pub(super) fn send_buffer_text(&mut self, target: SendTarget, opts: SendOptions) {
+        if self.pending_send.is_some() {
+            self.status_message = "送信中です。完了までお待ちください".to_string();
             return;
         }
         let Some(text) = self.send_text(opts.with_location) else {

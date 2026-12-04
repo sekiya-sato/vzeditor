@@ -4242,3 +4242,44 @@ fn test_session_restores_project_tab() {
     assert!(!app3.project_line_numbers);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn test_send_whole_buffer_over_limit_asks_first() {
+    let mut app = make_test_app();
+    let text: String = (1..=send::SEND_CONFIRM_LINES)
+        .map(|i| {
+            format!(
+                "line {i}
+"
+            )
+        })
+        .collect();
+    app.cur_buf_mut().insert_text(&text);
+    app.cur_buf_mut().clear_selection();
+    app.start_send(SendTarget::ClaudeCode, SendOptions::default());
+    // 送らずに確認画面を出す（本文の行数は末尾の空行を除いて数える）
+    assert!(app.pending_send.is_none());
+    match &app.filer_modal {
+        Some(FilerModal::ConfirmSendBuffer { target, lines, .. }) => {
+            assert_eq!(*target, SendTarget::ClaudeCode);
+            assert_eq!(*lines, send::SEND_CONFIRM_LINES + 3);
+        }
+        other => panic!("確認画面が出ていない: {other:?}"),
+    }
+    // キャンセルすると送らずに閉じる
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        events: vec![Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        }],
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| app.render_filer_modal(ctx));
+    assert!(app.filer_modal.is_none());
+    assert!(app.pending_send.is_none());
+    assert_eq!(app.status_message, "送信を取り消しました");
+}

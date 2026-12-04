@@ -372,6 +372,12 @@ enum FilerModal {
         name: String,
     },
     ConfirmQuit,
+    /// 選択範囲が無く、バッファ全体（`lines` 行）を他アプリへ送る前の確認
+    ConfirmSendBuffer {
+        target: SendTarget,
+        opts: SendOptions,
+        lines: usize,
+    },
     /// 巨大ファイルの保存でハードリンクが切れる。保存するか確認する
     ConfirmHardLinkSave {
         path: PathBuf,
