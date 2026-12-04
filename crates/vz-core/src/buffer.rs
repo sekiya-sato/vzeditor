@@ -4,6 +4,7 @@ mod movement;
 
 use crate::encoding::TextEncoding;
 use crate::huge::{HugeDoc, HUGE_FILE_THRESHOLD};
+use history::LineUndo;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs;
@@ -150,14 +151,6 @@ pub(crate) fn normalize_newlines(s: &str) -> Cow<'_, str> {
     }
 }
 
-#[derive(Debug, Clone)]
-struct UndoSnapshot {
-    lines: Vec<String>,
-    cursor_line: usize,
-    cursor_col: usize,
-    dirty: bool,
-}
-
 /// コピー・切り取りでクリップボードへ渡す上限（巨大ファイル）
 pub const CLIPBOARD_LIMIT: u64 = 16 << 20;
 
@@ -184,8 +177,8 @@ pub struct TextBuffer {
     pub revision: u64,
     pub encoding: TextEncoding,
     pub line_ending: &'static str,
-    undo_stack: VecDeque<UndoSnapshot>,
-    redo_stack: Vec<UndoSnapshot>,
+    undo_stack: VecDeque<LineUndo>,
+    redo_stack: Vec<LineUndo>,
     /// 範囲選択の起点（行, 文字位置）。カーソルとの間が選択範囲。None なら選択なし。
     /// サクラ互換の編集操作と、両方式の検索結果の選択に使う。
     pub anchor: Option<(usize, usize)>,
@@ -384,10 +377,8 @@ impl TextBuffer {
         }
         let stamp = file_stamp(&path);
         let (lines, line_ending, encoding) = read_document(&path)?;
-        let mut snap = self.current_snapshot();
-        snap.dirty = true;
-        self.push_undo(snap);
-        self.lines = lines;
+        self.mark_history_dirty();
+        self.replace_document_lines(lines, true);
         self.line_ending = line_ending;
         self.encoding = encoding;
         self.disk_stamp = stamp;
@@ -402,19 +393,12 @@ impl TextBuffer {
             self.error = Some("巨大ファイルでは内容を丸ごと置き換えられません".into());
             return;
         }
-        // 元の行は複製せず、そのまま Undo の履歴へ移す
         let lines = if lines.is_empty() {
             vec![String::new()]
         } else {
             lines
         };
-        let old = std::mem::replace(&mut self.lines, lines);
-        self.push_undo(UndoSnapshot {
-            lines: old,
-            cursor_line: self.cursor_line,
-            cursor_col: self.cursor_col,
-            dirty: self.dirty,
-        });
+        self.replace_document_lines(lines, self.dirty);
         self.dirty = true;
         self.after_replace_all();
     }
@@ -452,13 +436,7 @@ impl TextBuffer {
         self.disk_stamp = file_stamp(path);
         self.file_path = Some(path.to_path_buf());
         self.dirty = false;
-        // Mark previous undo snapshots as dirty since they differ from the newly saved file
-        for snap in &mut self.undo_stack {
-            snap.dirty = true;
-        }
-        for snap in &mut self.redo_stack {
-            snap.dirty = true;
-        }
+        self.mark_history_dirty();
         Ok(())
     }
 

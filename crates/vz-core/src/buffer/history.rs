@@ -1,28 +1,79 @@
 //! 通常ファイルと巨大ファイルの Undo / Redo。
 
-use super::{TextBuffer, UndoSnapshot, MAX_UNDO_HISTORY};
+use super::{TextBuffer, TextPos, MAX_UNDO_HISTORY};
+use std::ops::Range;
+
+/// 現在の start から remove_count 行を、保存していた lines に戻す。
+/// 取り出した行は複製せず、逆向きの履歴へ移す。
+pub(super) struct LineUndo {
+    start: usize,
+    remove_count: usize,
+    lines: Vec<String>,
+    cursor: TextPos,
+    dirty: bool,
+}
 
 impl TextBuffer {
-    pub(super) fn current_snapshot(&self) -> UndoSnapshot {
-        UndoSnapshot {
-            lines: self.lines.clone(),
-            cursor_line: self.cursor_line,
-            cursor_col: self.cursor_col,
-            dirty: self.dirty,
-        }
+    /// range 内の既存行だけを編集する。行の増減もこの範囲で起きる。
+    pub(super) fn edit_lines(&mut self, range: Range<usize>, edit: impl FnOnce(&mut Self)) {
+        let start = range.start;
+        let unchanged_count = self.lines.len() - range.len();
+        let lines = self.lines[range].to_vec();
+        let cursor = self.cursor_pos();
+        let dirty = self.dirty;
+        edit(self);
+        self.push_undo(LineUndo {
+            start,
+            remove_count: self.lines.len() - unchanged_count,
+            lines,
+            cursor,
+            dirty,
+        });
     }
 
-    pub(super) fn push_undo_snapshot(&mut self) {
-        self.push_undo(self.current_snapshot());
+    /// 全文の入れ替えでは前後の共通行を除き、外した行だけを履歴に移す。
+    pub(super) fn replace_document_lines(&mut self, lines: Vec<String>, dirty: bool) {
+        let start = self
+            .lines
+            .iter()
+            .zip(&lines)
+            .take_while(|(old, new)| old == new)
+            .count();
+        let suffix = self.lines[start..]
+            .iter()
+            .rev()
+            .zip(lines[start..].iter().rev())
+            .take_while(|(old, new)| old == new)
+            .count();
+        let end = self.lines.len() - suffix;
+        let remove_count = lines.len() - suffix - start;
+        let removed = self
+            .lines
+            .splice(start..end, lines.into_iter().skip(start).take(remove_count))
+            .collect();
+        self.push_undo(LineUndo {
+            start,
+            remove_count,
+            lines: removed,
+            cursor: self.cursor_pos(),
+            dirty,
+        });
     }
 
     /// アンドゥ履歴に積む（上限を超えたら古いものから捨てる）。リドゥ履歴は消す。
-    pub(super) fn push_undo(&mut self, snap: UndoSnapshot) {
+    fn push_undo(&mut self, entry: LineUndo) {
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
             self.undo_stack.pop_front();
         }
-        self.undo_stack.push_back(snap);
+        self.undo_stack.push_back(entry);
         self.redo_stack.clear();
+    }
+
+    /// 保存や再読み込みでディスク上の基準が変わったとき、履歴側の状態を未保存にする。
+    pub(super) fn mark_history_dirty(&mut self) {
+        for entry in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            entry.dirty = true;
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -64,8 +115,8 @@ impl TextBuffer {
         let Some(prev) = self.undo_stack.pop_back() else {
             return false;
         };
-        self.redo_stack.push(self.current_snapshot());
-        self.restore_snapshot(prev);
+        let inverse = self.apply_line_undo(prev);
+        self.redo_stack.push(inverse);
         true
     }
 
@@ -77,18 +128,136 @@ impl TextBuffer {
         let Some(next) = self.redo_stack.pop() else {
             return false;
         };
-        self.undo_stack.push_back(self.current_snapshot());
-        self.restore_snapshot(next);
+        let inverse = self.apply_line_undo(next);
+        self.undo_stack.push_back(inverse);
         true
     }
 
-    fn restore_snapshot(&mut self, snap: UndoSnapshot) {
+    fn apply_line_undo(&mut self, entry: LineUndo) -> LineUndo {
+        let cursor = self.cursor_pos();
+        let dirty = self.dirty;
+        let remove_count = entry.lines.len();
+        let lines = self
+            .lines
+            .splice(entry.start..entry.start + entry.remove_count, entry.lines)
+            .collect();
         self.anchor = None;
-        self.lines = snap.lines;
-        self.cursor_line = snap.cursor_line;
-        self.cursor_col = snap.cursor_col;
-        self.dirty = snap.dirty;
+        (self.cursor_line, self.cursor_col) = entry.cursor;
+        self.dirty = entry.dirty;
         self.preferred_visual_col = None;
         self.revision = self.revision.wrapping_add(1);
+        LineUndo {
+            start: entry.start,
+            remove_count,
+            lines,
+            cursor,
+            dirty,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TextBuffer;
+    use std::fs;
+
+    #[test]
+    fn undo_redo_across_save_point() {
+        let dir = std::env::temp_dir().join(format!("vz-undo-save-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("saved.txt");
+        let mut buf = TextBuffer::new();
+        buf.insert_text("a");
+        buf.save_to_path(&path).unwrap();
+        buf.insert_text("b");
+
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["a"]);
+        assert!(!buf.dirty);
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), [""]);
+        assert!(buf.dirty);
+        assert!(buf.redo());
+        assert_eq!(buf.text_lines(), ["a"]);
+        assert!(!buf.dirty);
+        assert!(buf.redo());
+        assert_eq!(buf.text_lines(), ["ab"]);
+        assert!(buf.dirty);
+
+        assert!(buf.undo());
+        buf.insert_text("c");
+        assert!(!buf.can_redo());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reload_marks_earlier_states_dirty() {
+        let dir = std::env::temp_dir().join(format!("vz-undo-reload-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("reload.txt");
+        fs::write(&path, "old").unwrap();
+        let mut buf = TextBuffer::from_file(&path).unwrap();
+        buf.insert_text("x");
+        fs::write(&path, "new").unwrap();
+        buf.reload_from_disk().unwrap();
+
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["xold"]);
+        assert!(buf.dirty);
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["old"]);
+        assert!(buf.dirty);
+        assert!(buf.redo());
+        assert!(buf.redo());
+        assert_eq!(buf.text_lines(), ["new"]);
+        assert!(!buf.dirty);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn line_edits_restore_the_affected_range_and_cursor() {
+        let mut buf = TextBuffer::from_lines(["先頭", "ab", "cd", "末尾"].map(String::from).into());
+        buf.select_range((1, 1), (2, 1));
+        buf.overwrite_text("日\r\n本\r語");
+        assert_eq!(buf.text_lines(), ["先頭", "a日", "本", "語d", "末尾"]);
+        let entry = buf.undo_stack.back().unwrap();
+        assert_eq!((entry.start, entry.remove_count), (1, 3));
+        assert_eq!(entry.lines, ["ab", "cd"]);
+        buf.set_cursor(4, 1);
+
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["先頭", "ab", "cd", "末尾"]);
+        assert_eq!(buf.cursor_pos(), (2, 1));
+        assert!(buf.anchor.is_none());
+        assert!(buf.redo());
+        assert_eq!(buf.text_lines(), ["先頭", "a日", "本", "語d", "末尾"]);
+        assert_eq!(buf.cursor_pos(), (4, 1));
+
+        buf.duplicate_line();
+        buf.delete_current_line();
+        assert!(buf.undo());
+        assert_eq!(
+            buf.text_lines(),
+            ["先頭", "a日", "本", "語d", "末尾", "末尾"]
+        );
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["先頭", "a日", "本", "語d", "末尾"]);
+        assert!(buf.redo());
+        assert!(buf.redo());
+        assert_eq!(buf.text_lines(), ["先頭", "a日", "本", "語d", "末尾"]);
+    }
+
+    #[test]
+    fn replace_all_keeps_only_the_changed_middle() {
+        let mut buf = TextBuffer::from_lines(["before", "old", "after"].map(String::from).into());
+        buf.replace_all(["before", "new", "line", "after"].map(String::from).into());
+        let entry = buf.undo_stack.back().unwrap();
+        assert_eq!((entry.start, entry.remove_count), (1, 2));
+        assert_eq!(entry.lines, ["old"]);
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["before", "old", "after"]);
+        assert!(buf.redo());
+        assert_eq!(buf.text_lines(), ["before", "new", "line", "after"]);
     }
 }

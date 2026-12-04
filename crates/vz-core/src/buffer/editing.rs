@@ -71,10 +71,12 @@ impl TextBuffer {
             }
             return;
         }
-        self.push_undo_snapshot();
-        // 選択中なら選択範囲を置き換える（アンドゥは1回）
-        self.delete_selection_internal();
-        self.insert_text_internal(text);
+        let (start, end) = self.selection_or_cursor();
+        self.edit_lines(start.0..end.0 + 1, |buf| {
+            // 選択中なら選択範囲を置き換える（アンドゥは1回）
+            buf.delete_selection_internal();
+            buf.insert_text_internal(text);
+        });
     }
 
     /// 上書きモードの文字入力。カーソル位置から入力文字数ぶんを置き換える（改行は上書きしない）。
@@ -91,15 +93,17 @@ impl TextBuffer {
             self.huge_replace(start, end, text, false);
             return;
         }
-        self.push_undo_snapshot();
-        if !self.delete_selection_internal() {
-            let first_len = first_line_chars(text);
-            let line = &mut self.lines[self.cursor_line];
-            let start = char_to_byte_idx(line, self.cursor_col);
-            let end = char_to_byte_idx(line, self.cursor_col + first_len);
-            line.replace_range(start..end, "");
-        }
-        self.insert_text_internal(text);
+        let (start, end) = self.selection_or_cursor();
+        self.edit_lines(start.0..end.0 + 1, |buf| {
+            if !buf.delete_selection_internal() {
+                let first_len = first_line_chars(text);
+                let line = &mut buf.lines[buf.cursor_line];
+                let start = char_to_byte_idx(line, buf.cursor_col);
+                let end = char_to_byte_idx(line, buf.cursor_col + first_len);
+                line.replace_range(start..end, "");
+            }
+            buf.insert_text_internal(text);
+        });
     }
 
     fn insert_text_internal(&mut self, text: &str) {
@@ -130,11 +134,13 @@ impl TextBuffer {
             self.huge_replace(start, end, "\n", false);
             return;
         }
-        self.push_undo_snapshot();
-        self.delete_selection_internal();
-        self.preferred_visual_col = None;
-        self.insert_newline_internal();
-        self.mark_edited();
+        let (start, end) = self.selection_or_cursor();
+        self.edit_lines(start.0..end.0 + 1, |buf| {
+            buf.delete_selection_internal();
+            buf.preferred_visual_col = None;
+            buf.insert_newline_internal();
+            buf.mark_edited();
+        });
     }
 
     /// 改行して、現在行の行頭の空白（タブ・半角スペース）を新しい行の先頭に写す（自動インデント）。
@@ -150,20 +156,22 @@ impl TextBuffer {
             self.huge_replace(start, end, &format!("\n{indent}"), false);
             return;
         }
-        self.push_undo_snapshot();
-        self.delete_selection_internal();
-        self.preferred_visual_col = None;
-        let indent: String = self.lines[self.cursor_line]
-            .chars()
-            .take(self.cursor_col)
-            .take_while(|c| matches!(c, '\t' | ' '))
-            .collect();
-        self.insert_newline_internal();
-        if !indent.is_empty() {
-            self.lines[self.cursor_line].insert_str(0, &indent);
-            self.cursor_col = indent.chars().count();
-        }
-        self.mark_edited();
+        let (start, end) = self.selection_or_cursor();
+        self.edit_lines(start.0..end.0 + 1, |buf| {
+            buf.delete_selection_internal();
+            buf.preferred_visual_col = None;
+            let indent: String = buf.lines[buf.cursor_line]
+                .chars()
+                .take(buf.cursor_col)
+                .take_while(|c| matches!(c, '\t' | ' '))
+                .collect();
+            buf.insert_newline_internal();
+            if !indent.is_empty() {
+                buf.lines[buf.cursor_line].insert_str(0, &indent);
+                buf.cursor_col = indent.chars().count();
+            }
+            buf.mark_edited();
+        });
     }
 
     fn insert_newline_internal(&mut self) {
@@ -192,22 +200,24 @@ impl TextBuffer {
             self.huge_replace(prev, (line, col), "", false);
             return;
         }
+        let row = self.cursor_line;
         if self.cursor_col > 0 {
-            self.push_undo_snapshot();
-            let line = &mut self.lines[self.cursor_line];
-            let start = char_to_byte_idx(line, self.cursor_col - 1);
-            let end = char_to_byte_idx(line, self.cursor_col);
-            line.replace_range(start..end, "");
-            self.cursor_col -= 1;
-            self.mark_edited();
-        } else if self.cursor_line > 0 {
-            self.push_undo_snapshot();
-            let current = self.lines.remove(self.cursor_line);
-            self.cursor_line -= 1;
-            let prev_len = self.line_char_len(self.cursor_line);
-            self.lines[self.cursor_line].push_str(&current);
-            self.cursor_col = prev_len;
-            self.mark_edited();
+            self.edit_lines(row..row + 1, |buf| {
+                let line = &mut buf.lines[row];
+                let start = char_to_byte_idx(line, buf.cursor_col - 1);
+                let end = char_to_byte_idx(line, buf.cursor_col);
+                line.replace_range(start..end, "");
+                buf.cursor_col -= 1;
+                buf.mark_edited();
+            });
+        } else if row > 0 {
+            self.edit_lines(row - 1..row + 1, |buf| {
+                let current = buf.lines.remove(row);
+                buf.cursor_line -= 1;
+                buf.cursor_col = buf.line_char_len(buf.cursor_line);
+                buf.lines[buf.cursor_line].push_str(&current);
+                buf.mark_edited();
+            });
         }
     }
 
@@ -230,19 +240,22 @@ impl TextBuffer {
             self.set_cursor(line, col);
             return;
         }
-        let len = self.line_char_len(self.cursor_line);
+        let row = self.cursor_line;
+        let len = self.line_char_len(row);
         if self.cursor_col < len {
-            self.push_undo_snapshot();
-            let line = &mut self.lines[self.cursor_line];
-            let start = char_to_byte_idx(line, self.cursor_col);
-            let end = char_to_byte_idx(line, self.cursor_col + 1);
-            line.replace_range(start..end, "");
-            self.mark_edited();
-        } else if self.cursor_line + 1 < self.lines.len() {
-            self.push_undo_snapshot();
-            let next = self.lines.remove(self.cursor_line + 1);
-            self.lines[self.cursor_line].push_str(&next);
-            self.mark_edited();
+            self.edit_lines(row..row + 1, |buf| {
+                let line = &mut buf.lines[row];
+                let start = char_to_byte_idx(line, buf.cursor_col);
+                let end = char_to_byte_idx(line, buf.cursor_col + 1);
+                line.replace_range(start..end, "");
+                buf.mark_edited();
+            });
+        } else if row + 1 < self.lines.len() {
+            self.edit_lines(row..row + 2, |buf| {
+                let next = buf.lines.remove(row + 1);
+                buf.lines[row].push_str(&next);
+                buf.mark_edited();
+            });
         }
     }
 
@@ -268,24 +281,21 @@ impl TextBuffer {
             }
             return;
         }
-        if self.lines.len() == 1 {
-            if !self.lines[0].is_empty() {
-                self.push_undo_snapshot();
-                self.lines[0].clear();
-                self.cursor_col = 0;
-                self.mark_edited();
-            }
+        if self.lines.len() == 1 && self.lines[0].is_empty() {
             return;
         }
 
-        self.push_undo_snapshot();
-        self.lines.remove(self.cursor_line);
-        if self.cursor_line >= self.lines.len() {
-            self.cursor_line = self.lines.len() - 1;
-        }
-        let max_col = self.line_char_len(self.cursor_line);
-        self.cursor_col = self.cursor_col.min(max_col);
-        self.mark_edited();
+        let row = self.cursor_line;
+        self.edit_lines(row..row + 1, |buf| {
+            if buf.lines.len() == 1 {
+                buf.lines[0].clear();
+            } else {
+                buf.lines.remove(row);
+            }
+            buf.cursor_line = row.min(buf.lines.len() - 1);
+            buf.cursor_col = buf.cursor_col.min(buf.line_char_len(buf.cursor_line));
+            buf.mark_edited();
+        });
     }
 
     // --- 範囲選択（サクラ互換） ---
@@ -432,11 +442,12 @@ impl TextBuffer {
             .filter_map(|i| shift(&self.lines[i]).map(|s| (i, s)))
             .collect();
         if !changed.is_empty() {
-            self.push_undo_snapshot();
-            for (i, s) in changed {
-                self.lines[i] = s;
-            }
-            self.mark_edited();
+            self.edit_lines(first..last + 1, |buf| {
+                for (i, s) in changed {
+                    buf.lines[i] = s;
+                }
+                buf.mark_edited();
+            });
         }
         let new_end = keep_end.unwrap_or((last, self.line_char_len(last)));
         self.select_range((first, 0), new_end);
@@ -516,16 +527,18 @@ impl TextBuffer {
 
     /// 選択範囲を削除する。削除したら true。
     pub fn delete_selection(&mut self) -> bool {
-        if !self.has_selection() {
+        let Some((start, end)) = self.selection_range() else {
             self.anchor = None;
             return false;
-        }
+        };
         if self.huge.is_some() {
-            let (start, end) = self.selection_or_cursor();
             return self.huge_replace(start, end, "", false);
         }
-        self.push_undo_snapshot();
-        self.delete_selection_internal()
+        self.edit_lines(start.0..end.0 + 1, |buf| {
+            buf.anchor = None;
+            buf.delete_range_internal(start, end);
+        });
+        true
     }
 
     /// 範囲を削除する（アンドゥ記録あり）。削除した文字列を返す。
@@ -538,9 +551,10 @@ impl TextBuffer {
         if self.huge.is_some() {
             return self.huge_replace(start, end, "", false).then_some(text);
         }
-        self.push_undo_snapshot();
-        self.anchor = None;
-        self.delete_range_internal(start, end);
+        self.edit_lines(start.0..end.0 + 1, |buf| {
+            buf.anchor = None;
+            buf.delete_range_internal(start, end);
+        });
         Some(text)
     }
 
@@ -555,13 +569,15 @@ impl TextBuffer {
             }
             return;
         }
-        self.push_undo_snapshot();
-        self.anchor = None;
-        let line = self.lines[self.cursor_line].clone();
-        self.lines.insert(self.cursor_line + 1, line);
-        self.cursor_line += 1;
-        self.cursor_col = self.cursor_col.min(self.line_char_len(self.cursor_line));
-        self.mark_edited();
+        let next = self.cursor_line + 1;
+        self.edit_lines(next..next, |buf| {
+            buf.anchor = None;
+            let line = buf.lines[buf.cursor_line].clone();
+            buf.lines.insert(next, line);
+            buf.cursor_line = next;
+            buf.cursor_col = buf.cursor_col.min(buf.line_char_len(next));
+            buf.mark_edited();
+        });
     }
 
     /// 指定行の選択部分（開始文字位置, 終了文字位置, 行末の改行も選択されているか）。
