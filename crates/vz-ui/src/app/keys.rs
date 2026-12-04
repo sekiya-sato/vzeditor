@@ -121,15 +121,31 @@ impl VzEditorApp {
         self.save_settings();
     }
 
-    /// 編集メニュー / Alt+Shift+L: 行番号の表示を切り替えて保存する（両方式共通）。
+    /// 表示中のタブで行番号を出すか（プロジェクトタブはタブ専用の状態）。
+    pub(super) fn line_numbers_visible(&self) -> bool {
+        if self.cur_slot().project.is_some() {
+            self.project_line_numbers
+        } else {
+            self.show_line_numbers
+        }
+    }
+
+    /// 編集メニュー / Alt+Shift+L: 行番号の表示を切り替える（両方式共通）。
+    /// 通常のタブは設定に保存し、プロジェクトタブはそのタブだけ切り替える（保存しない）。
     pub(super) fn toggle_line_numbers(&mut self) {
-        self.show_line_numbers = !self.show_line_numbers;
-        self.status_message = if self.show_line_numbers {
+        let shown = if self.cur_slot().project.is_some() {
+            self.project_line_numbers = !self.project_line_numbers;
+            self.project_line_numbers
+        } else {
+            self.show_line_numbers = !self.show_line_numbers;
+            self.save_settings();
+            self.show_line_numbers
+        };
+        self.status_message = if shown {
             "行番号: 表示".to_string()
         } else {
             "行番号: 非表示".to_string()
         };
-        self.save_settings();
     }
 
     /// Enter・Ctrl+M の改行。自動インデントがオンなら行頭のタブ・半角スペースを引き継ぐ。

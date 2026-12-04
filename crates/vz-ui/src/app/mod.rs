@@ -541,6 +541,8 @@ pub struct VzEditorApp {
     auto_indent: bool,
     /// 行番号を表示する（編集メニュー / Alt+Shift+L で切替、既定オン。設定に保存）
     show_line_numbers: bool,
+    /// プロジェクトタブの行番号（タブを作るときは非表示。保存しない）
+    project_line_numbers: bool,
     /// フレームの最後にクリップボードへ書き出す文字列（ctx を持たない処理から使う）
     clipboard_out: Option<String>,
 
@@ -704,6 +706,7 @@ impl VzEditorApp {
             overwrite_mode: false,
             auto_indent: settings.auto_indent,
             show_line_numbers: settings.line_numbers,
+            project_line_numbers: false,
             clipboard_out: None,
             release_watcher: None,
             release_startup: None,

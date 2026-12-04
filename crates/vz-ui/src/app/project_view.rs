@@ -15,6 +15,11 @@ enum TreeAction {
     ChangeRoot,
 }
 
+const TOOL_BUTTON_W: f32 = 26.0;
+const TOOL_BUTTON_GAP: f32 = 2.0;
+/// ツリーの幅の初期値と最小値: ツールバーのボタン 5 個が並ぶ幅（左右の余白 4 と枠線を含む）。
+const PROJECT_PANEL_MIN_W: f32 = TOOL_BUTTON_W * 5.0 + TOOL_BUTTON_GAP * 4.0 + 10.0;
+
 /// ツールバーのアイコン（絵文字はフォントで形が崩れるので線で描く）。
 #[derive(Clone, Copy)]
 enum ToolIcon {
@@ -171,6 +176,8 @@ impl VzEditorApp {
             let mut slot = BufferSlot::new(TextBuffer::new());
             slot.project = Some(tree);
             self.add_buffer_slot(slot);
+            // プロジェクトタブは行番号を隠して始める（Alt+Shift+L で表示）
+            self.project_line_numbers = false;
         }
         self.status_message = format!("プロジェクト: {}", root.display());
     }
@@ -307,8 +314,8 @@ impl VzEditorApp {
 
         egui::SidePanel::left("project_tree")
             .resizable(true)
-            .default_width(260.0)
-            .width_range(140.0..=800.0)
+            .default_width(PROJECT_PANEL_MIN_W)
+            .width_range(PROJECT_PANEL_MIN_W..=800.0)
             .frame(
                 egui::Frame::NONE
                     .fill(bg(BG_GUTTER))
@@ -318,7 +325,7 @@ impl VzEditorApp {
             .show(ctx, |ui| {
                 ui.multiply_opacity(window_style::text_alpha());
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing.x = TOOL_BUTTON_GAP;
                     let buttons = [
                         (
                             ToolIcon::NewFile,
@@ -347,7 +354,8 @@ impl VzEditorApp {
                         ),
                     ];
                     for (icon, tip, act) in buttons {
-                        let resp = ui.add(egui::Button::new("").min_size(Vec2::new(26.0, 22.0)));
+                        let resp =
+                            ui.add(egui::Button::new("").min_size(Vec2::new(TOOL_BUTTON_W, 22.0)));
                         paint_tool_icon(ui.painter(), resp.rect.shrink2(Vec2::new(6.0, 4.0)), icon);
                         if resp.on_hover_text(tip).clicked() {
                             action = Some(act);

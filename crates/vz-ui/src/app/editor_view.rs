@@ -320,7 +320,8 @@ impl VzEditorApp {
 
         let gutter_pad = (self.font_size * 1.1).clamp(14.0, 28.0);
         // 行番号を隠しても、行マークの印を出す細い欄は残す
-        let gutter_w = if self.show_line_numbers {
+        let show_line_numbers = self.line_numbers_visible();
+        let gutter_w = if show_line_numbers {
             (gutter_text_w + gutter_pad).max(48.0)
         } else {
             8.0
@@ -788,7 +789,7 @@ impl VzEditorApp {
                         TEXT_CYAN,
                     );
                 }
-                if self.show_line_numbers {
+                if show_line_numbers {
                     let num_str = format!("{:>width$}", line_idx + 1, width = line_digits);
                     gutter_painter.text(
                         Pos2::new(gutter_rect.max.x - 8.0, y + self.line_height * 0.5),

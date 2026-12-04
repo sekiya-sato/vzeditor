@@ -297,7 +297,7 @@ impl VzEditorApp {
                     enabled: true,
                 },
                 MenuEntry::Item {
-                    label: if self.show_line_numbers {
+                    label: if self.line_numbers_visible() {
                         "行番号を非表示"
                     } else {
                         "行番号を表示"

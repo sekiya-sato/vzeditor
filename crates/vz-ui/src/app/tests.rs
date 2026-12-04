@@ -61,6 +61,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         overwrite_mode: false,
         auto_indent: true,
         show_line_numbers: true,
+        project_line_numbers: false,
         clipboard_out: None,
         release_watcher: None,
         release_startup: None,
@@ -4029,15 +4030,12 @@ fn test_project_new_file_in_selected_folder() {
 }
 
 #[test]
-fn test_line_numbers_toggle_widens_text_area_in_project_tab() {
+fn test_project_tab_starts_without_line_numbers_and_narrow_tree() {
     let dir = fresh_test_dir("vz_line_numbers");
     let path = dir.join("long.txt");
     fs::write(&path, "x".repeat(400)).unwrap();
     let mut app = make_test_app();
     app.word_wrap = true;
-    app.open_project(dir.clone());
-    app.project_open_file(path);
-    assert!(app.show_line_numbers);
     let ctx = egui::Context::default();
     let alt_shift = egui::Modifiers {
         alt: true,
@@ -4058,17 +4056,45 @@ fn test_line_numbers_toggle_widens_text_area_in_project_tab() {
         });
         app.wrap_cols
     };
-    let with_numbers = render(&mut app, Vec::new());
-    // Alt+Shift+L で隠すと、行番号の欄の分だけ折り返し幅が広がる
-    render(&mut app, vec![term_key_event(Key::L, alt_shift)]);
-    assert!(!app.show_line_numbers);
-    let without_numbers = render(&mut app, Vec::new());
-    assert!(
-        without_numbers > with_numbers,
-        "{without_numbers} / {with_numbers}"
-    );
-    app.toggle_line_numbers();
+    let normal_tab = app.cur_slot().tab_id;
+    let normal_with_numbers = render(&mut app, Vec::new());
+
+    // プロジェクトタブは行番号なしで始まり、通常のタブの設定は変えない
+    app.open_project(dir.clone());
+    app.project_open_file(path);
+    assert!(!app.line_numbers_visible());
     assert!(app.show_line_numbers);
-    assert_eq!(render(&mut app, Vec::new()), with_numbers);
+    let project_without = render(&mut app, Vec::new());
+    // ツリーはツールバーのボタンが並ぶ幅で始まる
+    let tree =
+        egui::containers::panel::PanelState::load(&ctx, egui::Id::new("project_tree")).unwrap();
+    assert!(
+        (148.0..=152.0).contains(&tree.rect.width()),
+        "{}",
+        tree.rect.width()
+    );
+
+    // Alt+Shift+L はプロジェクトタブだけ切り替える
+    render(&mut app, vec![term_key_event(Key::L, alt_shift)]);
+    assert!(app.line_numbers_visible());
+    assert!(app.show_line_numbers);
+    let project_with = render(&mut app, Vec::new());
+    assert!(
+        project_without > project_with,
+        "{project_without} / {project_with}"
+    );
+
+    // 通常のタブへ戻ると、通常の設定のまま
+    let idx = app
+        .buffers
+        .iter()
+        .position(|s| s.tab_id == normal_tab)
+        .unwrap();
+    app.switch_buffer_to(idx);
+    assert!(app.line_numbers_visible());
+    assert_eq!(render(&mut app, Vec::new()), normal_with_numbers);
+    app.toggle_line_numbers();
+    assert!(!app.show_line_numbers);
+    assert!(render(&mut app, Vec::new()) > normal_with_numbers);
     fs::remove_dir_all(&dir).unwrap();
 }
