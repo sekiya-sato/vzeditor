@@ -68,6 +68,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         last_disk_check: std::time::Instant::now(),
         conflict_queue: Vec::new(),
         word_wrap: false,
+        syntax_highlight: true,
         print_setup: PageSetup::default(),
         print_printer: None,
         pending_print: None,
@@ -91,6 +92,43 @@ pub(super) fn make_test_app() -> VzEditorApp {
         browser_url_editing: false,
         project_return_tab: None,
         project_open_after_save: None,
+    }
+}
+
+#[test]
+fn edit_menu_and_common_shortcut_switch_syntax_highlight() {
+    let mut app = make_test_app();
+    let ctx = app.egui_ctx.clone();
+    let entries = app.build_menu_entries(TopMenu::Edit);
+    assert!(entries.windows(2).any(|pair| matches!(
+        pair,
+        [
+            MenuEntry::Item {
+                action: MenuAction::ToggleSyntaxHighlight,
+                shortcut: "Alt+Shift+H",
+                ..
+            },
+            MenuEntry::Item {
+                action: MenuAction::ToggleAutoIndent,
+                ..
+            },
+        ]
+    )));
+    assert!(app.syntax_highlight);
+    app.execute_menu_action(&ctx, MenuAction::ToggleSyntaxHighlight);
+    assert!(!app.syntax_highlight);
+
+    let modifiers = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
+    for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+        app.key_scheme = scheme;
+        let was_enabled = app.syntax_highlight;
+        let input = egui::RawInput {
+            modifiers,
+            events: vec![key_with(Key::H, modifiers)],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.handle_events(ctx));
+        assert_eq!(app.syntax_highlight, !was_enabled);
     }
 }
 
@@ -1263,6 +1301,13 @@ fn test_window_style_keys_do_not_overlap() {
     );
     assert_eq!(window_style_key_action(Key::P, Some(Key::P), ctrl), None);
     // Alt+Shift+L: 行番号の表示切替（両方式共通）。Alt+L・Ctrl+L（マクロの読み込み）は対象外
+    assert_eq!(
+        window_style_key_action(Key::H, Some(Key::H), alt_shift),
+        Some(MenuAction::ToggleSyntaxHighlight)
+    );
+    assert_eq!(window_style_key_action(Key::H, Some(Key::H), alt), None);
+    assert_eq!(window_style_key_action(Key::H, Some(Key::H), ctrl), None);
+
     assert_eq!(
         window_style_key_action(Key::L, Some(Key::L), alt_shift),
         Some(MenuAction::ToggleLineNumbers)
@@ -3795,6 +3840,7 @@ fn test_terminal_leaves_editor_only_alt_keys_to_shell() {
                 term_key_event(Key::W, alt),
                 term_key_event(Key::S, alt),
                 term_key_event(Key::O, alt),
+                term_key_event(Key::H, alt | egui::Modifiers::SHIFT),
             ],
             modifiers: alt,
             ..Default::default()
@@ -3804,7 +3850,8 @@ fn test_terminal_leaves_editor_only_alt_keys_to_shell() {
             left = ctx.input(|i| i.events.clone());
         },
     );
-    assert_eq!(left.len(), 3);
+    assert_eq!(left.len(), 4);
+    assert!(app.syntax_highlight);
     assert_eq!(app.word_wrap, wrap);
     // Alt+Shift+L（行番号）もシェルへ送る
     let alt_shift = egui::Modifiers {

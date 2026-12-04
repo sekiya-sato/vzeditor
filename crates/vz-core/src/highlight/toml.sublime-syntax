@@ -1,0 +1,49 @@
+%YAML 1.2
+---
+name: TOML
+file_extensions: [toml]
+scope: source.toml
+contexts:
+  main:
+    - match: >-
+        ^\s*((?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"[^"]*"|'[^']*'))*)\s*(?==)
+      captures:
+        1: support.type.property-name.toml
+    - match: '#.*'
+      scope: comment.line.toml
+    - match: '"""'
+      scope: string.quoted.toml
+      push: multiline-basic
+    - match: "'''"
+      scope: string.quoted.toml
+      push: multiline-literal
+    - match: '"'
+      scope: string.quoted.toml
+      push: basic
+    - match: "'"
+      scope: string.quoted.toml
+      push: literal
+    - match: '\b(?:true|false)\b'
+      scope: constant.language.toml
+    - match: '\b\d{4}-\d\d-\d\d(?:[Tt ]\d\d:\d\d:\d\d(?:\.\d+)?(?:[Zz]|[+-]\d\d:\d\d)?)?|\b\d\d:\d\d:\d\d(?:\.\d+)?'
+      scope: constant.numeric.date.toml
+    - match: '(?<![\w.])[+-]?(?:0x[A-Fa-f0-9_]+|0o[0-7_]+|0b[01_]+|\d[\d_]*(?:\.[\d_]+)?(?:[Ee][+-]?[\d_]+)?|inf|nan)\b'
+      scope: constant.numeric.toml
+  basic:
+    - meta_scope: string.quoted.toml
+    - match: '\\.'
+    - match: '"|$'
+      pop: true
+  literal:
+    - meta_scope: string.quoted.toml
+    - match: "'|$"
+      pop: true
+  multiline-basic:
+    - meta_scope: string.quoted.block.toml
+    - match: '\\.'
+    - match: '"""'
+      pop: true
+  multiline-literal:
+    - meta_scope: string.quoted.block.toml
+    - match: "'''"
+      pop: true

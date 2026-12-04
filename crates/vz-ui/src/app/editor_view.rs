@@ -5,32 +5,65 @@ use super::*;
 use crate::markdown::{parse_markdown, render_markdown_view, MdBlock};
 use egui::{text::LayoutJob, TextFormat};
 use std::ops::Range;
+use std::time::Duration;
+use vz_core::highlight::HighlightSpan;
 
-fn search_hit_text_job(
+fn editor_text_job(
     line: &str,
     span: Range<usize>,
     hits: &[(usize, usize)],
     selection: Range<usize>,
     font_id: &FontId,
+    (syntax, segment_byte): (&[HighlightSpan], usize),
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let normal = TextFormat::simple(font_id.clone(), TEXT_WHITE);
     let matched = TextFormat::simple(font_id.clone(), SEARCH_HIT_FG);
+    let append_text = |job: &mut LayoutJob, range: Range<usize>| {
+        let start = segment_byte + range.start;
+        let end = segment_byte + range.end;
+        let first = syntax.partition_point(|token| token.bytes.end <= start);
+        let mut next = range.start;
+        for token in syntax[first..]
+            .iter()
+            .take_while(|token| token.bytes.start < end)
+        {
+            let from = token.bytes.start.max(start) - segment_byte;
+            let to = token.bytes.end.min(end) - segment_byte;
+            if next < from {
+                job.append(
+                    &expand_tabs_for_display(&line[next..from]),
+                    0.0,
+                    normal.clone(),
+                );
+            }
+            job.append(
+                &expand_tabs_for_display(&line[from..to]),
+                0.0,
+                TextFormat::simple(font_id.clone(), syntax_color(token.kind)),
+            );
+            next = to;
+        }
+        if next < range.end {
+            job.append(
+                &expand_tabs_for_display(&line[next..range.end]),
+                0.0,
+                normal.clone(),
+            );
+        }
+    };
     let mut next = span.start;
 
     for &(from, to) in hits {
         let from = from.max(span.start);
         let to = to.min(span.end);
-        for hit in [from..to.min(selection.start), from.max(selection.end)..to] {
+        for mut hit in [from..to.min(selection.start), from.max(selection.end)..to] {
+            hit.start = hit.start.max(next);
             if hit.is_empty() {
                 continue;
             }
             if next < hit.start {
-                job.append(
-                    &expand_tabs_for_display(&line[next..hit.start]),
-                    0.0,
-                    normal.clone(),
-                );
+                append_text(&mut job, next..hit.start);
             }
             job.append(
                 &expand_tabs_for_display(&line[hit.start..hit.end]),
@@ -41,7 +74,7 @@ fn search_hit_text_job(
         }
     }
     if next < span.end {
-        job.append(&expand_tabs_for_display(&line[next..span.end]), 0.0, normal);
+        append_text(&mut job, next..span.end);
     }
     job
 }
@@ -742,6 +775,14 @@ impl VzEditorApp {
         let last_row = ((scroll_y + f64::from(viewport_h)) / line_h).ceil() as usize;
         let end_row = (last_row + 1).min(total_rows);
 
+        let colorize = self.syntax_highlight && !huge;
+        if colorize && first_row < end_row {
+            let visible = row_to_line(first_row).0..row_to_line(end_row - 1).0 + 1;
+            let slot = self.cur_slot_mut();
+            if slot.syntax.advance(&slot.buffer, visible) {
+                ctx.request_repaint_after(Duration::from_millis(8));
+            }
+        }
         let editor_painter = ui.painter_at(editor_rect);
         let gutter_painter = ui.painter_at(gutter_rect);
         let cur_line_now = self.cur_buf().cursor_line;
@@ -752,6 +793,7 @@ impl VzEditorApp {
             .as_ref()
             .filter(|(rev, _)| *rev == self.cur_buf().revision)
             .map(|(_, lines)| lines);
+        let syntax = colorize.then(|| &self.cur_slot().syntax);
         let highlight = self.search.highlight();
         let multiline_highlights = self.search.multiline_highlights(self.cur_slot());
 
@@ -883,20 +925,22 @@ impl VzEditorApp {
                 paint_background(x0, x1, SELECTION_BG);
             }
 
+            let tokens = syntax.map_or(&[][..], |cache| cache.spans(line_idx));
             let layout_text = |span: Range<usize>| {
-                if hits.is_empty() {
+                if hits.is_empty() && tokens.is_empty() {
                     editor_painter.layout_no_wrap(
                         expand_tabs_for_display(&line[span]),
                         font_id.clone(),
                         TEXT_WHITE,
                     )
                 } else {
-                    editor_painter.layout_job(search_hit_text_job(
+                    editor_painter.layout_job(editor_text_job(
                         line,
                         span,
                         &hits,
                         selection.clone(),
                         &font_id,
+                        (tokens, segment_byte),
                     ))
                 }
             };
@@ -1224,7 +1268,14 @@ mod tests {
         let font = FontId::monospace(16.0);
         let hits = [("前".len(), "前猫\t犬".len())];
         let selection = "前猫".len().."前猫\t".len();
-        let job = search_hit_text_job(line, 0..line.len(), &hits, selection.clone(), &font);
+        let job = editor_text_job(
+            line,
+            0..line.len(),
+            &hits,
+            selection.clone(),
+            &font,
+            (&[], 0),
+        );
         let runs: Vec<_> = job
             .sections
             .iter()
@@ -1241,10 +1292,66 @@ mod tests {
             ]
         );
 
-        let after_ime =
-            search_hit_text_job(line, "前猫\t".len()..line.len(), &hits, selection, &font);
+        let after_ime = editor_text_job(
+            line,
+            "前猫\t".len()..line.len(),
+            &hits,
+            selection,
+            &font,
+            (&[], 0),
+        );
         assert_eq!(after_ime.text, "犬後");
         assert_eq!(after_ime.sections[0].format.color, SEARCH_HIT_FG);
         assert_eq!(after_ime.sections[1].format.color, TEXT_WHITE);
+    }
+
+    #[test]
+    fn syntax_under_search_selection_and_wrapped_ime_keeps_byte_positions() {
+        use vz_core::highlight::HighlightKind;
+        let segment = "猫\t犬";
+        let offset = "行頭 ".len();
+        let font = FontId::monospace(16.0);
+        let tokens = [HighlightSpan {
+            bytes: 0..offset + segment.len(),
+            kind: HighlightKind::String,
+        }];
+        let selection = "猫".len().."猫\t".len();
+        let hits = [(0, segment.len())];
+        let job = editor_text_job(
+            segment,
+            0..segment.len(),
+            &hits,
+            selection.clone(),
+            &font,
+            (&tokens, offset),
+        );
+        let runs: Vec<_> = job
+            .sections
+            .iter()
+            .map(|section| (&job.text[section.byte_range.clone()], section.format.color))
+            .collect();
+        assert_eq!(
+            runs,
+            [
+                ("猫", SEARCH_HIT_FG),
+                ("    ", syntax_color(HighlightKind::String)),
+                ("犬", SEARCH_HIT_FG),
+            ]
+        );
+
+        let after_ime = editor_text_job(
+            segment,
+            selection.start..segment.len(),
+            &hits,
+            selection,
+            &font,
+            (&tokens, offset),
+        );
+        assert_eq!(after_ime.text, "    犬");
+        assert_eq!(
+            after_ime.sections[0].format.color,
+            syntax_color(HighlightKind::String)
+        );
+        assert_eq!(after_ime.sections[1].format.color, SEARCH_HIT_FG);
     }
 }

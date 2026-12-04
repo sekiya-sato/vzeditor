@@ -168,6 +168,17 @@ pub(super) const FILER_ROW_MARKED: Color32 = Color32::from_rgb(62, 54, 18);
 pub(super) const FILER_ROW_MARKED_CURSOR: Color32 = Color32::from_rgb(88, 76, 24);
 
 pub(super) const TEXT_WHITE: Color32 = Color32::from_rgb(234, 244, 255);
+pub(super) fn syntax_color(kind: vz_core::highlight::HighlightKind) -> Color32 {
+    use vz_core::highlight::HighlightKind::*;
+    match kind {
+        Keyword => Color32::from_rgb(136, 202, 255),
+        String => Color32::from_rgb(255, 194, 145),
+        Comment => Color32::from_rgb(159, 202, 166),
+        Number => Color32::from_rgb(231, 181, 251),
+        Type => Color32::from_rgb(113, 225, 214),
+    }
+}
+
 pub(super) const TEXT_CYAN: Color32 = Color32::from_rgb(112, 232, 255);
 pub(super) const TEXT_DIM_CYAN: Color32 = Color32::from_rgb(88, 146, 204);
 pub(super) const TEXT_CR_MARK: Color32 = Color32::from_rgb(56, 110, 168);

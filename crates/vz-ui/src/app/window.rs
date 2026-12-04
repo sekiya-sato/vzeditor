@@ -27,6 +27,7 @@ impl VzEditorApp {
             font_size: self.font_size,
             key_scheme: self.key_scheme,
             word_wrap: self.word_wrap,
+            syntax_highlight: self.syntax_highlight,
             auto_indent: self.auto_indent,
             line_numbers: self.show_line_numbers,
             print_landscape: self.print_setup.orientation == Orientation::Landscape,
@@ -276,6 +277,7 @@ impl VzEditorApp {
                                 MenuAction::OpenSearch(_)
                                     | MenuAction::RepeatSearch(_)
                                     | MenuAction::ToggleMarkdownView
+                                    | MenuAction::ToggleSyntaxHighlight
                             )
                         {
                             return true;

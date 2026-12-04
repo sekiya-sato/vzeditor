@@ -60,6 +60,7 @@ pub struct Settings {
     pub auto_indent: bool,
     /// 行番号を表示する（既定オン）
     pub line_numbers: bool,
+    pub syntax_highlight: bool,
     /// 印刷の用紙を横向きにする（false = A4 縦）
     pub print_landscape: bool,
     /// 印刷の本文の文字サイズ（ポイント。範囲は vz_core::print で収める）
@@ -81,6 +82,7 @@ impl Default for Settings {
             word_wrap: false,
             auto_indent: true,
             line_numbers: true,
+            syntax_highlight: true,
             print_landscape: false,
             print_font_size: 10,
             print_page_numbers: true,
@@ -108,6 +110,7 @@ impl Settings {
                 "word_wrap" => s.word_wrap = value == "true",
                 "auto_indent" => s.auto_indent = value != "false",
                 "line_numbers" => s.line_numbers = value != "false",
+                "syntax_highlight" => s.syntax_highlight = value != "false",
                 "key_scheme" => {
                     s.key_scheme = if value == "vz" {
                         KeyScheme::Vz
@@ -143,7 +146,7 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nkey_scheme={}\nword_wrap={}\nauto_indent={}\nline_numbers={}\n",
+            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nkey_scheme={}\nword_wrap={}\nauto_indent={}\nline_numbers={}\nsyntax_highlight={}\n",
             self.opacity,
             self.text_opacity,
             self.always_on_top,
@@ -151,7 +154,8 @@ impl Settings {
             self.key_scheme.as_str(),
             self.word_wrap,
             self.auto_indent,
-            self.line_numbers
+            self.line_numbers,
+            self.syntax_highlight
         );
         text.push_str(&format!(
             "print_orientation={}\nprint_font_size={}\nprint_page_numbers={}\n",
@@ -239,6 +243,7 @@ mod tests {
             word_wrap: true,
             auto_indent: false,
             line_numbers: false,
+            syntax_highlight: false,
             print_landscape: true,
             print_font_size: 12,
             print_page_numbers: false,
@@ -252,6 +257,7 @@ mod tests {
             }),
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
+        assert!(Settings::parse("line_numbers=false").syntax_highlight);
         let no_window = Settings { window: None, ..s };
         assert_eq!(Settings::parse(&no_window.serialize()), no_window);
     }

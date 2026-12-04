@@ -24,7 +24,11 @@ impl TextBuffer {
         let breaks = self.breaks[range].to_vec();
         let cursor = self.cursor_pos();
         let dirty = self.dirty;
+        let revision = self.revision;
         edit(self);
+        if self.revision != revision {
+            self.record_line_change(revision, start);
+        }
         debug_assert_eq!(self.lines.len(), self.breaks.len());
         self.push_undo(LineUndo {
             start,
@@ -72,6 +76,7 @@ impl TextBuffer {
                 breaks.into_iter().skip(start).take(remove_count),
             )
             .collect();
+        self.bump_line_revision(start);
         self.push_undo(LineUndo {
             start,
             remove_count,
@@ -168,7 +173,7 @@ impl TextBuffer {
         (self.cursor_line, self.cursor_col) = entry.cursor;
         self.dirty = entry.dirty;
         self.preferred_visual_col = None;
-        self.revision = self.revision.wrapping_add(1);
+        self.bump_line_revision(entry.start);
         LineUndo {
             start: entry.start,
             remove_count,

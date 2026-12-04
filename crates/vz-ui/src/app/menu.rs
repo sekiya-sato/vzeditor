@@ -287,6 +287,16 @@ impl VzEditorApp {
                 },
                 MenuEntry::Separator,
                 MenuEntry::Item {
+                    label: if self.syntax_highlight {
+                        "シンタックスハイライトを解除"
+                    } else {
+                        "シンタックスハイライトを有効にする"
+                    },
+                    shortcut: "Alt+Shift+H",
+                    action: MenuAction::ToggleSyntaxHighlight,
+                    enabled: true,
+                },
+                MenuEntry::Item {
                     label: if self.auto_indent {
                         "自動インデントを解除"
                     } else {
@@ -785,6 +795,10 @@ impl VzEditorApp {
             MenuAction::DeleteLine => self.execute_editor_action(EditorAction::DeleteLine),
             MenuAction::MoveLineStart => self.execute_editor_action(EditorAction::MoveLineStart),
             MenuAction::MoveLineEnd => self.execute_editor_action(EditorAction::MoveLineEnd),
+            MenuAction::ToggleSyntaxHighlight => {
+                self.syntax_highlight = !self.syntax_highlight;
+                self.save_settings();
+            }
             MenuAction::ToggleAutoIndent => self.toggle_auto_indent(),
             MenuAction::ToggleLineNumbers => self.toggle_line_numbers(),
             MenuAction::ToggleOverwrite => self.toggle_overwrite_mode(),

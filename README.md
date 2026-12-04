@@ -33,6 +33,7 @@ LZ Editor（コミット `adab5d2` まで）から受け継いだ機能に、VZ 
 | VZ 風の画面 | 濃紺の画面、行番号、ファンクションキーのガイド | LZ |
 | 2画面ファイラー | `Esc` で切り替え。マークしたファイルの反対側へのコピー・移動、名前の変更、削除、並べ替え | LZ |
 | 複数ファイル | ファイルごとにカーソル・スクロール位置を保持し、タブで切り替え | LZ |
+| シンタックスハイライト | Rust / C# / Markdown / JSON / TOML を編集画面で色分け。既定オンで「編集」または `Alt+Shift+H` から切替 | VZ |
 | Markdown ビュー | `Alt+P` でプレビュー（見出し・表・リスト・コードブロック）。別の `.md` へのリンクは VZ で開く | LZ |
 | 日本語 | システムの日本語フォントと IME 入力、`Ctrl++` / `Ctrl+-` / `Ctrl+0` で文字サイズ | LZ |
 | キー割り当て | サクラ互換（既定）と VZ 互換を切り替え | VZ |
@@ -76,6 +77,7 @@ vz [オプション] [ファイル...]
 | `Alt+N` / `Alt+Shift+N` | 次を検索 / 前を検索 |
 | `Alt+P` | Markdown 編集 / ビューの切替 |
 | `Alt+W` | 折り返し表示の切替 |
+| `Alt+Shift+H` | シンタックスハイライトの切替（起動時は前回の状態、既定はオン） |
 | `Alt+Shift+L` | 行番号の表示 / 非表示（起動時は前回の状態、既定は表示） |
 | `F4`・`Alt+S` / `Alt+O` | 上下分割の切替 / もう一方のペインへ（境界のルーラーをドラッグで高さを変更） |
 | `Alt+T` | 最前面固定の切替 |
@@ -288,7 +290,7 @@ Wayland で OS がタイトルバーを付けない環境（GNOME など）で�
 
 | ファイル | 内容 |
 | :--- | :--- |
-| `settings.ini` | キー割り当て・透過・最前面・折り返し・自動インデント・行番号・文字サイズ・ウィンドウ位置・印刷の設定 |
+| `settings.ini` | キー割り当て・透過・最前面・折り返し・シンタックスハイライト・自動インデント・行番号・文字サイズ・ウィンドウ位置・印刷の設定 |
 | `history.ini` | ファイル・フォルダーの履歴、お気に入り、検索・置換・Grep の入力履歴 |
 | `macros.ini` | 保存したキーマクロ |
 | `webview` | 簡易ブラウザの Cookie など |
@@ -327,12 +329,13 @@ cargo build --release
 
 Windows では macOS 版のリンクと実行ができないため、手元では型チェックまで行い、テスト・ビルド・起動は GitHub Actions で確認します。
 
-型チェックには Clang が要ります（依存の `objc2-exception-helper` が Objective-C をコンパイルするため）。Visual Studio Installer で「Windows 用 C++ Clang コンパイラ」を追加し、次のように実行します（パスは VS 2026 Community の例）。
+型チェックには Clang と macOS SDK が必要です。`objc2-exception-helper` は Objective-C をコンパイルし、シンタックスハイライトで使う `onig_sys` は SDK の C ヘッダーを参照します。Visual Studio Installer で「Windows 用 C++ Clang コンパイラ」を追加し、SDK の場所を `SDKROOT` に指定して実行します（Clang のパスは VS 2026 Community の例）。
 
 ```powershell
 $llvm = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\bin'
 $env:CC_aarch64_apple_darwin = "$llvm\clang.exe"
 $env:AR_aarch64_apple_darwin = "$llvm\llvm-ar.exe"
+$env:SDKROOT = 'C:\path\to\MacOSX.sdk'
 cargo check --all-targets --target aarch64-apple-darwin
 ```
 

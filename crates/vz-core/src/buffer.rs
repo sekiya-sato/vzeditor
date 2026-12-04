@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use unicode_width::UnicodeWidthChar;
@@ -276,6 +277,8 @@ pub struct TextBuffer {
     pub dirty: bool,
     /// Monotonically increasing revision incremented on every text mutation (for view caches)
     pub revision: u64,
+    // 最近の編集位置。離れていたタブは古い結果を破棄して再開する。
+    line_changes: VecDeque<(Range<u64>, usize)>,
     pub encoding: TextEncoding,
     pub line_ending: &'static str,
     undo_stack: VecDeque<LineUndo>,
@@ -310,6 +313,7 @@ impl TextBuffer {
             file_path: None,
             dirty: false,
             revision: 0,
+            line_changes: VecDeque::new(),
             encoding: TextEncoding::Utf8,
             line_ending: "\n",
             undo_stack: VecDeque::new(),
@@ -589,10 +593,43 @@ impl TextBuffer {
         self.after_replace_all();
     }
 
+    fn bump_line_revision(&mut self, start: usize) {
+        let before = self.revision;
+        self.revision = self.revision.wrapping_add(1);
+        self.record_line_change(before, start);
+    }
+
+    fn record_line_change(&mut self, before: u64, start: usize) {
+        const LIMIT: usize = 16;
+        if self.line_changes.len() == LIMIT {
+            self.line_changes.pop_front();
+        }
+        self.line_changes.push_back((before..self.revision, start));
+    }
+
+    /// 指定の版以降で変更された最初の行。履歴の範囲外なら先頭から見直す。
+    pub(crate) fn first_changed_line(&self, since: u64) -> Option<usize> {
+        if since == self.revision {
+            return None;
+        }
+        let mut current = self.revision;
+        let mut first = usize::MAX;
+        for (revisions, start) in self.line_changes.iter().rev() {
+            if revisions.end != current {
+                break;
+            }
+            first = first.min(*start);
+            current = revisions.start;
+            if current == since {
+                return Some(first);
+            }
+        }
+        Some(0)
+    }
+
     /// 内容を丸ごと入れ替えた後の共通処理（選択解除、カーソルを範囲内へ）。
     fn after_replace_all(&mut self) {
         self.anchor = None;
-        self.revision = self.revision.wrapping_add(1);
         let (line, col) = (self.cursor_line, self.cursor_col);
         self.set_cursor(line, col);
     }

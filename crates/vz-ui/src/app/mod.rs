@@ -248,6 +248,7 @@ enum MenuAction {
     DeleteLine,
     MoveLineStart,
     MoveLineEnd,
+    ToggleSyntaxHighlight,
     /// 改行時の自動インデントの切替（設定に保存）
     ToggleAutoIndent,
     /// 行番号の表示 / 非表示（Alt+Shift+L。設定に保存）
@@ -416,6 +417,7 @@ enum FilerModal {
 }
 
 struct BufferSlot {
+    syntax: vz_core::highlight::HighlightCache,
     /// 同名のタブや、ドラッグ中に位置が変わったタブも識別する。
     tab_id: usize,
     buffer: TextBuffer,
@@ -443,6 +445,7 @@ impl BufferSlot {
         static NEXT_TAB_ID: AtomicUsize = AtomicUsize::new(0);
         Self {
             tab_id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed),
+            syntax: vz_core::highlight::HighlightCache::default(),
             wrap: None,
             search_marks: None,
             buffer,
@@ -555,6 +558,7 @@ pub struct VzEditorApp {
 
     /// 長い行をウィンドウ幅で折り返して表示する（Alt+W）
     word_wrap: bool,
+    syntax_highlight: bool,
     /// 印刷の設定（向き・文字サイズ・ページ番号。確認ダイアログで変え、settings.ini に保存する）
     print_setup: PageSetup,
     /// このプロセスで最後に印刷したプリンター（次の印刷ダイアログで最初に選ぶ）
@@ -713,6 +717,7 @@ impl VzEditorApp {
             last_disk_check: std::time::Instant::now(),
             conflict_queue: Vec::new(),
             word_wrap: settings.word_wrap,
+            syntax_highlight: settings.syntax_highlight,
             print_setup: PageSetup {
                 orientation: if settings.print_landscape {
                     Orientation::Landscape
@@ -967,6 +972,9 @@ fn window_style_key_action(
         }
         if key == Key::L {
             return Some(MenuAction::ToggleLineNumbers);
+        }
+        if key == Key::H {
+            return Some(MenuAction::ToggleSyntaxHighlight);
         }
         // 文字の不透明度: 物理キーで判定（無ければ論理キー）
         let phys = physical_key.unwrap_or(key);
