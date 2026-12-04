@@ -250,6 +250,8 @@ enum MenuAction {
     MoveLineEnd,
     /// 改行時の自動インデントの切替（設定に保存）
     ToggleAutoIndent,
+    /// 行番号の表示 / 非表示（Alt+Shift+L。設定に保存）
+    ToggleLineNumbers,
     ToggleOverwrite,
     // Search
     OpenSearch(SearchDialog),
@@ -537,6 +539,8 @@ pub struct VzEditorApp {
     overwrite_mode: bool,
     /// 改行で行頭のタブ・半角スペースを引き継ぐ（編集メニューで切替、既定オン）
     auto_indent: bool,
+    /// 行番号を表示する（編集メニュー / Alt+Shift+L で切替、既定オン。設定に保存）
+    show_line_numbers: bool,
     /// フレームの最後にクリップボードへ書き出す文字列（ctx を持たない処理から使う）
     clipboard_out: Option<String>,
 
@@ -699,6 +703,7 @@ impl VzEditorApp {
             select_mode: false,
             overwrite_mode: false,
             auto_indent: settings.auto_indent,
+            show_line_numbers: settings.line_numbers,
             clipboard_out: None,
             release_watcher: None,
             release_startup: None,
@@ -956,6 +961,9 @@ fn window_style_key_action(
         }
         if key == Key::F4 {
             return Some(MenuAction::SaveStateAndQuit);
+        }
+        if key == Key::L {
+            return Some(MenuAction::ToggleLineNumbers);
         }
         // 文字の不透明度: 物理キーで判定（無ければ論理キー）
         let phys = physical_key.unwrap_or(key);

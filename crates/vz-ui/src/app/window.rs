@@ -28,6 +28,7 @@ impl VzEditorApp {
             key_scheme: self.key_scheme,
             word_wrap: self.word_wrap,
             auto_indent: self.auto_indent,
+            line_numbers: self.show_line_numbers,
             print_landscape: self.print_setup.orientation == Orientation::Landscape,
             print_font_size: self.print_setup.font_pt,
             print_page_numbers: self.print_setup.page_numbers,
@@ -262,6 +263,7 @@ impl VzEditorApp {
                             && matches!(
                                 action,
                                 MenuAction::ToggleWordWrap
+                                    | MenuAction::ToggleLineNumbers
                                     | MenuAction::ToggleSplit
                                     | MenuAction::SwitchSplitPane
                             )

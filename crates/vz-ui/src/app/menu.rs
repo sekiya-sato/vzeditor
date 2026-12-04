@@ -297,6 +297,16 @@ impl VzEditorApp {
                     enabled: true,
                 },
                 MenuEntry::Item {
+                    label: if self.show_line_numbers {
+                        "行番号を非表示"
+                    } else {
+                        "行番号を表示"
+                    },
+                    shortcut: "Alt+Shift+L",
+                    action: MenuAction::ToggleLineNumbers,
+                    enabled: true,
+                },
+                MenuEntry::Item {
                     label: if self.overwrite_mode {
                         "挿入モードに戻す"
                     } else {
@@ -776,6 +786,7 @@ impl VzEditorApp {
             MenuAction::MoveLineStart => self.execute_editor_action(EditorAction::MoveLineStart),
             MenuAction::MoveLineEnd => self.execute_editor_action(EditorAction::MoveLineEnd),
             MenuAction::ToggleAutoIndent => self.toggle_auto_indent(),
+            MenuAction::ToggleLineNumbers => self.toggle_line_numbers(),
             MenuAction::ToggleOverwrite => self.toggle_overwrite_mode(),
             MenuAction::OpenSearch(dialog) => self.open_search_dialog(dialog),
             MenuAction::RepeatSearch(up) => self.repeat_search(if up {

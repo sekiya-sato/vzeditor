@@ -121,6 +121,17 @@ impl VzEditorApp {
         self.save_settings();
     }
 
+    /// 編集メニュー / Alt+Shift+L: 行番号の表示を切り替えて保存する（両方式共通）。
+    pub(super) fn toggle_line_numbers(&mut self) {
+        self.show_line_numbers = !self.show_line_numbers;
+        self.status_message = if self.show_line_numbers {
+            "行番号: 表示".to_string()
+        } else {
+            "行番号: 非表示".to_string()
+        };
+        self.save_settings();
+    }
+
     /// Enter・Ctrl+M の改行。自動インデントがオンなら行頭のタブ・半角スペースを引き継ぐ。
     pub(super) fn insert_newline_key(&mut self) {
         if self.auto_indent {

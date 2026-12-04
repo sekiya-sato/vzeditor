@@ -319,7 +319,12 @@ impl VzEditorApp {
         let wrap_reserve_w = half_cell_w;
 
         let gutter_pad = (self.font_size * 1.1).clamp(14.0, 28.0);
-        let gutter_w = (gutter_text_w + gutter_pad).max(48.0);
+        // 行番号を隠しても、行マークの印を出す細い欄は残す
+        let gutter_w = if self.show_line_numbers {
+            (gutter_text_w + gutter_pad).max(48.0)
+        } else {
+            8.0
+        };
         let top_pad = 6.0;
         let left_pad = (self.font_size * 0.625).clamp(8.0, 18.0);
 
@@ -783,14 +788,16 @@ impl VzEditorApp {
                         TEXT_CYAN,
                     );
                 }
-                let num_str = format!("{:>width$}", line_idx + 1, width = line_digits);
-                gutter_painter.text(
-                    Pos2::new(gutter_rect.max.x - 8.0, y + self.line_height * 0.5),
-                    Align2::RIGHT_CENTER,
-                    num_str,
-                    FontId::monospace(gutter_font_size),
-                    if is_current { TEXT_CYAN } else { TEXT_DIM_CYAN },
-                );
+                if self.show_line_numbers {
+                    let num_str = format!("{:>width$}", line_idx + 1, width = line_digits);
+                    gutter_painter.text(
+                        Pos2::new(gutter_rect.max.x - 8.0, y + self.line_height * 0.5),
+                        Align2::RIGHT_CENTER,
+                        num_str,
+                        FontId::monospace(gutter_font_size),
+                        if is_current { TEXT_CYAN } else { TEXT_DIM_CYAN },
+                    );
+                }
             }
 
             let text_origin_x = editor_rect.min.x + left_pad - scroll_x;

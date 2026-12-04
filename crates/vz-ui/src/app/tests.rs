@@ -60,6 +60,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         select_mode: false,
         overwrite_mode: false,
         auto_indent: true,
+        show_line_numbers: true,
         clipboard_out: None,
         release_watcher: None,
         release_startup: None,
@@ -1260,6 +1261,13 @@ fn test_window_style_keys_do_not_overlap() {
         None
     );
     assert_eq!(window_style_key_action(Key::P, Some(Key::P), ctrl), None);
+    // Alt+Shift+L: 行番号の表示切替（両方式共通）。Alt+L・Ctrl+L（マクロの読み込み）は対象外
+    assert_eq!(
+        window_style_key_action(Key::L, Some(Key::L), alt_shift),
+        Some(MenuAction::ToggleLineNumbers)
+    );
+    assert_eq!(window_style_key_action(Key::L, Some(Key::L), alt), None);
+    assert_eq!(window_style_key_action(Key::L, Some(Key::L), ctrl), None);
     // Alt+E: プロジェクトモード（両方式共通）。Alt+Shift+E・Ctrl+E は対象外
     assert_eq!(
         window_style_key_action(Key::E, Some(Key::E), alt),
@@ -3797,6 +3805,25 @@ fn test_terminal_leaves_editor_only_alt_keys_to_shell() {
     );
     assert_eq!(left.len(), 3);
     assert_eq!(app.word_wrap, wrap);
+    // Alt+Shift+L（行番号）もシェルへ送る
+    let alt_shift = egui::Modifiers {
+        alt: true,
+        shift: true,
+        ..Default::default()
+    };
+    let _ = ctx.run(
+        egui::RawInput {
+            events: vec![term_key_event(Key::L, alt_shift)],
+            modifiers: alt_shift,
+            ..Default::default()
+        },
+        |ctx| {
+            app.handle_window_style_keys(ctx);
+            left = ctx.input(|i| i.events.clone());
+        },
+    );
+    assert_eq!(left.len(), 1);
+    assert!(app.show_line_numbers);
     // エディターでは今まで通り VZ が取る
     app.mode = AppMode::Editor;
     let _ = ctx.run(
@@ -3998,5 +4025,50 @@ fn test_project_new_file_in_selected_folder() {
     assert!(tree.is_expanded(&sub));
     assert_eq!(tree.selected(), Some(created.as_path()));
     assert_eq!(app.cur_buf().file_path.as_deref(), Some(created.as_path()));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_line_numbers_toggle_widens_text_area_in_project_tab() {
+    let dir = fresh_test_dir("vz_line_numbers");
+    let path = dir.join("long.txt");
+    fs::write(&path, "x".repeat(400)).unwrap();
+    let mut app = make_test_app();
+    app.word_wrap = true;
+    app.open_project(dir.clone());
+    app.project_open_file(path);
+    assert!(app.show_line_numbers);
+    let ctx = egui::Context::default();
+    let alt_shift = egui::Modifiers {
+        alt: true,
+        shift: true,
+        ..Default::default()
+    };
+    let render = |app: &mut VzEditorApp, events: Vec<Event>| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0))),
+            events,
+            modifiers: alt_shift,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.handle_window_style_keys(ctx);
+            app.render_project_panel(ctx);
+            app.render_editor_canvas(ctx);
+        });
+        app.wrap_cols
+    };
+    let with_numbers = render(&mut app, Vec::new());
+    // Alt+Shift+L で隠すと、行番号の欄の分だけ折り返し幅が広がる
+    render(&mut app, vec![term_key_event(Key::L, alt_shift)]);
+    assert!(!app.show_line_numbers);
+    let without_numbers = render(&mut app, Vec::new());
+    assert!(
+        without_numbers > with_numbers,
+        "{without_numbers} / {with_numbers}"
+    );
+    app.toggle_line_numbers();
+    assert!(app.show_line_numbers);
+    assert_eq!(render(&mut app, Vec::new()), with_numbers);
     fs::remove_dir_all(&dir).unwrap();
 }
