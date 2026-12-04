@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use walkdir::WalkDir;
 
-const RESULT_LIMIT: usize = 2_000;
+pub const RESULT_LIMIT: usize = 2_000;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum GrepOutput {
@@ -45,6 +45,7 @@ pub struct GrepResults {
     pub root: PathBuf,
     pub hits: Vec<GrepHit>,
     pub skipped: usize,
+    pub skipped_binary_lines: usize,
     pub limited: bool,
 }
 
@@ -111,17 +112,18 @@ pub fn grep(pattern: &SearchPattern, options: &GrepOptions, cancelled: &AtomicBo
         }
         if batch.len() == BATCH || (done && !batch.is_empty()) {
             let room = RESULT_LIMIT - results.hits.len();
-            let found: Vec<std::io::Result<Vec<GrepHit>>> = batch
+            let found: Vec<_> = batch
                 .par_iter()
                 .map(|(path, huge)| grep_file(path, *huge, &matchers, options, room + 1, cancelled))
                 .collect();
             batch.clear();
             for hits in found {
-                let Ok(hits) = hits else {
+                let Ok(file) = hits else {
                     results.skipped += 1;
                     continue;
                 };
-                results.hits.extend(hits);
+                results.skipped_binary_lines += file.skipped_binary_lines;
+                results.hits.extend(file.hits);
                 if results.hits.len() > RESULT_LIMIT {
                     results.hits.truncate(RESULT_LIMIT);
                     results.limited = true;
@@ -140,6 +142,12 @@ struct Matchers {
     sjis: Matcher,
 }
 
+#[derive(Default)]
+struct FileHits {
+    hits: Vec<GrepHit>,
+    skipped_binary_lines: usize,
+}
+
 /// バイナリ判定で調べる先頭のバイト数（git の buffer_is_binary と同じ）
 const BINARY_CHECK_LEN: usize = 8000;
 
@@ -149,7 +157,7 @@ fn binary_error() -> std::io::Error {
 
 /// 1 つのファイルを調べる（行は 0 始まり、桁は文字位置）。一致が limit 件になったら止める。
 /// バイナリは git と同じく先頭 8000 バイトの NUL で判定し、全体を読む前に飛ばす。
-/// それ以降の NUL は ripgrep と同じく一致した行（出力する行）だけで調べる。バイナリはエラー（飛ばした数）にする。
+/// それ以降は出力対象の行に NUL があれば、行だけを読み飛ばす。
 fn grep_file(
     path: &Path,
     huge: bool,
@@ -157,8 +165,8 @@ fn grep_file(
     options: &GrepOptions,
     limit: usize,
     cancelled: &AtomicBool,
-) -> std::io::Result<Vec<GrepHit>> {
-    let mut hits = Vec::new();
+) -> std::io::Result<FileHits> {
+    let mut result = FileHits::default();
     let mut file = std::fs::File::open(path)?;
     let snap = if huge {
         // 巨大ファイルは全体を読み込まず、読み取り専用で対応付けて調べる
@@ -181,14 +189,14 @@ fn grep_file(
             // 空のファイルも 1 つの空の行として扱う
             let found = matchers.utf8.is_match(b"");
             if found != (options.output == GrepOutput::NonMatch) {
-                hits.push(GrepHit {
+                result.hits.push(GrepHit {
                     path: path.to_path_buf(),
                     line: 0,
                     col: 0,
                     text: String::new(),
                 });
             }
-            return Ok(hits);
+            return Ok(result);
         }
         // 通常のファイルは全体で文字コードを判定する（エディターで開くときと同じ）
         let encoding = TextEncoding::detect(&bytes, false);
@@ -200,7 +208,6 @@ fn grep_file(
         TextEncoding::ShiftJis => &matchers.sjis,
         _ => &matchers.utf8,
     };
-    let mut binary = false;
     scan_lines(
         &snap,
         matcher,
@@ -209,22 +216,19 @@ fn grep_file(
         cancelled,
         |hit| {
             if hit.nul {
-                binary = true;
-                return false;
+                result.skipped_binary_lines += 1;
+                return true;
             }
-            hits.push(GrepHit {
+            result.hits.push(GrepHit {
                 path: path.to_path_buf(),
                 line: hit.line,
                 col: hit.col,
                 text: hit.text,
             });
-            !options.first_only && hits.len() < limit
+            !options.first_only && result.hits.len() < limit
         },
     );
-    if binary {
-        return Err(binary_error());
-    }
-    Ok(hits)
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -367,7 +371,7 @@ mod tests {
         // 先頭 8000 バイトに NUL → 読まずに飛ばす
         fs::write(root.join("a.bin"), format!("cat\0{pad}")).unwrap();
         // 後半の NUL が出力する行にある → 飛ばす
-        fs::write(root.join("b.bin"), format!("{pad}cat\0\n")).unwrap();
+        fs::write(root.join("b.bin"), format!("{pad}cat\0cat\ncat\n")).unwrap();
         // 後半の NUL が出力しない行にある → テキストとして調べる（git・ripgrep と同じ）
         fs::write(root.join("c.txt"), format!("{pad}cat\n\0\n")).unwrap();
         // 一致部分の出力でも、行に NUL があれば飛ばす
@@ -377,10 +381,13 @@ mod tests {
                 &options(&root, output, false),
                 &AtomicBool::new(false),
             );
-            assert_eq!(results.skipped, 2);
-            assert_eq!(results.hits.len(), 1);
-            assert!(results.hits[0].path.ends_with("c.txt"));
-            assert_eq!(results.hits[0].line, BINARY_CHECK_LEN);
+            assert_eq!(results.skipped, 1);
+            assert_eq!(results.skipped_binary_lines, 1);
+            assert_eq!(results.hits.len(), 2);
+            assert!(results.hits[0].path.ends_with("b.bin"));
+            assert_eq!(results.hits[0].line, BINARY_CHECK_LEN + 1);
+            assert!(results.hits[1].path.ends_with("c.txt"));
+            assert_eq!(results.hits[1].line, BINARY_CHECK_LEN);
         }
         fs::remove_dir_all(root).unwrap();
     }

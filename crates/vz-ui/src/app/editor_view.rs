@@ -747,6 +747,7 @@ impl VzEditorApp {
             .filter(|(rev, _)| *rev == self.cur_buf().revision)
             .map(|(_, lines)| lines);
         let highlight = self.search.highlight();
+        let multiline_highlights = self.search.multiline_highlights(self.cur_slot());
 
         for row_idx in first_row..end_row {
             let (line_idx, seg) = row_to_line(row_idx);
@@ -758,8 +759,8 @@ impl VzEditorApp {
             let line_len = full_line.chars().count();
             let (seg_start, seg_end) = seg_range(line_idx, seg, line_len);
             let last_seg = is_last_seg(line_idx, seg);
-            let line = &full_line
-                [char_to_byte_idx(&full_line, seg_start)..char_to_byte_idx(&full_line, seg_end)];
+            let segment_byte = char_to_byte_idx(&full_line, seg_start);
+            let line = &full_line[segment_byte..char_to_byte_idx(&full_line, seg_end)];
 
             if is_current {
                 let line_bg_rect = Rect::from_min_size(
@@ -840,13 +841,19 @@ impl VzEditorApp {
             };
 
             // 検索語のハイライト（表示中の行だけ照合する。巨大ファイルは読んだ窓の中だけ）
-            let mut hits = highlight.map_or_else(Vec::new, |pattern| {
+            let hits = highlight.map_or_else(Vec::new, |pattern| {
+                if pattern.is_multiline() {
+                    return multiline_highlights.map_or_else(Vec::new, |cached| {
+                        cached.ranges(line_idx, segment_byte, line)
+                    });
+                }
                 highlight_ranges(pattern, &full_line, seg_start, seg_end)
+                    .into_iter()
+                    .map(|(from, to)| (char_to_byte_idx(line, from), char_to_byte_idx(line, to)))
+                    .collect()
             });
-            for (from, to) in &mut hits {
-                *from = char_to_byte_idx(line, *from);
-                *to = char_to_byte_idx(line, *to);
-                paint_background(x_of(*from), x_of(*to), SEARCH_HIT_BG);
+            for &(from, to) in &hits {
+                paint_background(x_of(from), x_of(to), SEARCH_HIT_BG);
             }
 
             // 範囲選択の背景（この表示行の範囲に切り詰める）

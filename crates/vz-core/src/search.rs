@@ -1,15 +1,20 @@
-//! エディターと Grep で共有する行単位の検索・置換。
+//! エディターと Grep で共有する検索・置換。
+
+mod multiline;
+
+pub use multiline::MultilineHighlights;
 
 use crate::buffer::{char_to_byte_idx, normalize_newlines, TextBuffer, TextPos};
 use regex::{Regex, RegexBuilder};
 
 pub type TextRange = (TextPos, TextPos);
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct SearchOptions {
     pub case_sensitive: bool,
     pub whole_word: bool,
     pub regex: bool,
+    pub multiline: bool,
 }
 
 #[derive(Clone)]
@@ -17,6 +22,7 @@ pub struct SearchPattern {
     regex: Regex,
     expand_captures: bool,
     case_insensitive: bool,
+    multiline: bool,
 }
 
 impl SearchPattern {
@@ -24,22 +30,25 @@ impl SearchPattern {
         if query.is_empty() {
             return Err("検索条件を入力してください".into());
         }
+        let query = normalize_newlines(query);
         let mut pattern = if options.regex {
-            query.to_owned()
+            query.into_owned()
         } else {
-            regex::escape(query)
+            regex::escape(&query)
         };
         if options.whole_word {
             pattern = format!(r"\b{{start-half}}(?:{pattern})\b{{end-half}}");
         }
         let regex = RegexBuilder::new(&pattern)
             .case_insensitive(!options.case_sensitive)
+            .multi_line(options.multiline)
             .build()
             .map_err(|err| format!("正規表現エラー: {err}"))?;
         Ok(Self {
             regex,
             expand_captures: options.regex,
             case_insensitive: !options.case_sensitive,
+            multiline: options.multiline,
         })
     }
 
@@ -50,6 +59,10 @@ impl SearchPattern {
 
     pub fn case_insensitive(&self) -> bool {
         self.case_insensitive
+    }
+
+    pub fn is_multiline(&self) -> bool {
+        self.multiline
     }
 
     /// 置換文字列の $1 などを展開するか（正規表現のとき）。
@@ -67,6 +80,9 @@ impl SearchPattern {
 
     /// 一致する行の番号（昇順）。
     pub fn matching_lines(&self, lines: &[String]) -> Vec<usize> {
+        if self.multiline {
+            return self.multiline_matching_lines(lines);
+        }
         lines
             .iter()
             .enumerate()
@@ -75,6 +91,9 @@ impl SearchPattern {
     }
 
     pub fn find(&self, buf: &TextBuffer, up: bool, wrap: bool) -> Option<TextRange> {
+        if self.multiline {
+            return self.find_multiline(buf, up, wrap);
+        }
         let cursor = buf.cursor_pos();
         let (start, end) = buf.selection_range().unwrap_or((cursor, cursor));
         let origin = if up { start } else { end };
@@ -159,6 +178,9 @@ impl SearchPattern {
         if buf.is_huge() {
             // 巨大ファイルは別の経路（作業ファイルへの書き出し）で置換する
             return 0;
+        }
+        if self.multiline {
+            return self.replace_all_multiline(buf, scope, &replacement);
         }
         let last = buf.lines.len() - 1;
         let (start, end) = scope.unwrap_or(((0, 0), (last, buf.line_char_len(last))));

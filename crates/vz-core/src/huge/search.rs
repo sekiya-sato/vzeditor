@@ -404,25 +404,32 @@ pub fn scan_lines(
             let mut stop = false;
             let (mut scan_pos, mut scan_line) = (0usize, line_base);
             let mut last_line = usize::MAX;
+            let (mut line_start, mut line_end) = (0, 0);
+            let mut nul = false;
             m.for_each(chunk, |a, b| {
                 scan_line = line_of(a, scan_pos, scan_line);
                 scan_pos = a;
-                if !each_match && scan_line == last_line {
-                    return true;
+                if scan_line == last_line {
+                    // NUL が混ざる行は、該当部分モードでも行ごとに一度だけ渡す。
+                    if !each_match || nul {
+                        return true;
+                    }
+                } else {
+                    last_line = scan_line;
+                    line_start = memchr::memrchr(b'\n', &chunk[..a]).map_or(0, |i| i + 1);
+                    line_end = memchr::memchr(b'\n', &chunk[a..]).map_or(chunk.len(), |i| a + i);
+                    if chunk[line_start..line_end].last() == Some(&b'\r') {
+                        line_end -= 1;
+                    }
+                    nul = memchr::memchr(0, &chunk[line_start..line_end]).is_some();
                 }
-                last_line = scan_line;
-                let ls = memchr::memrchr(b'\n', &chunk[..a]).map_or(0, |i| i + 1);
-                let le = memchr::memchr(b'\n', &chunk[a..]).map_or(chunk.len(), |i| a + i);
-                let mut text = &chunk[ls..le];
-                if text.last() == Some(&b'\r') {
-                    text = &text[..text.len() - 1];
-                }
-                let col = super::count_chars(enc, &chunk[ls..a]);
-                let nul = memchr::memchr(0, text).is_some();
+                let col = super::count_chars(enc, &chunk[line_start..a]);
                 // 一致ごとの出力では一致した文字列、行ごとの出力では行を返す（通常の Grep と同じ）
-                if each_match {
-                    text = &chunk[a..b];
-                }
+                let text = if each_match {
+                    &chunk[a..b]
+                } else {
+                    &chunk[line_start..line_end]
+                };
                 if !f(LineHit {
                     line: scan_line,
                     col,

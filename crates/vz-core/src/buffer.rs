@@ -106,7 +106,7 @@ fn load_document(path: &Path) -> io::Result<(NormalDocument, TextEncoding)> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LineBreak {
+pub(crate) enum LineBreak {
     Default,
     Lf,
     CrLf,
@@ -576,6 +576,14 @@ impl TextBuffer {
         }
         lines.extend_from_slice(&self.lines[next..]);
         breaks.extend_from_slice(&self.breaks[next..]);
+        self.apply_search_replacement(lines, breaks);
+    }
+
+    pub(crate) fn search_line_breaks(&self) -> &[LineBreak] {
+        &self.breaks
+    }
+
+    pub(crate) fn apply_search_replacement(&mut self, lines: Vec<String>, breaks: Vec<LineBreak>) {
         self.replace_document_lines(lines, breaks, self.dirty);
         self.dirty = true;
         self.after_replace_all();

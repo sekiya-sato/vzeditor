@@ -4,7 +4,7 @@ use super::*;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 use vz_core::grep::{self, GrepOptions, GrepOutput, GrepResults};
-use vz_core::search::{SearchOptions, SearchPattern};
+use vz_core::search::{MultilineHighlights, SearchOptions, SearchPattern};
 
 pub(super) const HISTORY_HINT: &str = "入力欄を空にして ↑ で履歴を表示し、↓ で空欄まで戻ります";
 
@@ -72,6 +72,25 @@ struct GrepJob {
     cancelled: Arc<AtomicBool>,
 }
 
+struct HighlightJob {
+    tab_id: usize,
+    revision: u64,
+    cancelled: Arc<AtomicBool>,
+    state: HighlightState,
+}
+
+enum HighlightState {
+    Waiting(std::time::Instant),
+    Running(Receiver<Option<MultilineHighlights>>),
+    Done(Option<MultilineHighlights>),
+}
+
+impl Drop for HighlightJob {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Drop for GrepJob {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
@@ -128,6 +147,7 @@ pub(super) struct SearchState {
     display_row: bool,
     /// 最後に実行した検索の条件。一致箇所を画面でハイライトする。
     highlight: Option<SearchPattern>,
+    multiline_job: Option<HighlightJob>,
     highlight_enabled: bool,
 }
 
@@ -160,6 +180,7 @@ impl Default for SearchState {
             line: String::new(),
             display_row: false,
             highlight: None,
+            multiline_job: None,
             highlight_enabled: true,
         }
     }
@@ -186,6 +207,85 @@ impl SearchState {
     /// 表示がオンで、検索を実行済みの場合だけ描画に使う条件を返す。
     pub(super) fn highlight(&self) -> Option<&SearchPattern> {
         self.highlight.as_ref().filter(|_| self.highlight_enabled)
+    }
+
+    fn set_highlight(&mut self, pattern: &SearchPattern) {
+        let same = self.highlight.as_ref().is_some_and(|last| {
+            last.regex_source() == pattern.regex_source()
+                && last.case_insensitive() == pattern.case_insensitive()
+                && last.is_multiline() == pattern.is_multiline()
+        });
+        if !same {
+            self.multiline_job = None;
+        }
+        self.highlight = Some(pattern.clone());
+    }
+
+    pub(super) fn poll_multiline_highlight(&mut self, ctx: &egui::Context, slot: &BufferSlot) {
+        use std::time::{Duration, Instant};
+
+        let Some(pattern) = self.highlight.as_ref().filter(|pattern| {
+            self.highlight_enabled && pattern.is_multiline() && !slot.buffer.is_huge()
+        }) else {
+            self.multiline_job = None;
+            return;
+        };
+        let job = self.multiline_job.get_or_insert_with(|| HighlightJob {
+            tab_id: slot.tab_id,
+            revision: slot.buffer.revision,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            state: HighlightState::Waiting(Instant::now() + Duration::from_millis(100)),
+        });
+        if job.tab_id != slot.tab_id || job.revision != slot.buffer.revision {
+            self.multiline_job = None;
+            ctx.request_repaint();
+            return;
+        }
+        match &job.state {
+            HighlightState::Waiting(at) if Instant::now() < *at => {
+                ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+            }
+            HighlightState::Waiting(_) => {
+                // 編集が落ち着いてから本文の写しを一度だけ作り、正規表現の照合は描画の外で行う。
+                let text = slot.buffer.text_lines().join("\n");
+                let pattern = pattern.clone();
+                let cancelled = Arc::clone(&job.cancelled);
+                let ctx = ctx.clone();
+                let (send, receive) = mpsc::channel();
+                let worker = std::thread::Builder::new()
+                    .name("vz-search-highlight".into())
+                    .spawn(move || {
+                        let result = MultilineHighlights::build(&pattern, &text, &cancelled);
+                        let _ = send.send(result);
+                        ctx.request_repaint();
+                    });
+                job.state = if worker.is_ok() {
+                    HighlightState::Running(receive)
+                } else {
+                    HighlightState::Done(None)
+                };
+            }
+            HighlightState::Running(receive) => match receive.try_recv() {
+                Ok(result) => job.state = HighlightState::Done(result),
+                Err(TryRecvError::Disconnected) => job.state = HighlightState::Done(None),
+                Err(TryRecvError::Empty) => {}
+            },
+            HighlightState::Done(_) => {}
+        }
+    }
+
+    pub(super) fn multiline_highlights(&self, slot: &BufferSlot) -> Option<&MultilineHighlights> {
+        let job = self.multiline_job.as_ref()?;
+        if job.tab_id != slot.tab_id
+            || job.revision != slot.buffer.revision
+            || slot.buffer.is_huge()
+        {
+            return None;
+        }
+        match &job.state {
+            HighlightState::Done(result) => result.as_ref(),
+            _ => None,
+        }
     }
 
     fn render(
@@ -288,6 +388,7 @@ impl SearchState {
                                         &mut self.query,
                                         &mut self.query_history,
                                         &history.queries,
+                                        self.options.multiline && dialog != SearchDialog::Grep,
                                     );
                                     focus_and_select(ui, focus, field, self.query.chars().count());
                                 });
@@ -301,6 +402,7 @@ impl SearchState {
                                                 &mut self.replace,
                                                 &mut self.replace_history,
                                                 &history.replacements,
+                                                self.options.multiline,
                                             );
                                         });
                                     });
@@ -326,6 +428,12 @@ impl SearchState {
                                         "大文字・小文字を区別",
                                     ));
                                     ui.add(themed_checkbox(&mut self.options.regex, "正規表現"));
+                                    if dialog != SearchDialog::Grep {
+                                        ui.add(themed_checkbox(
+                                            &mut self.options.multiline,
+                                            "複数行",
+                                        ));
+                                    }
                                 });
                                 if dialog == SearchDialog::Grep {
                                     self.render_grep_options(ui, current_dir, &history.grep_roots);
@@ -421,6 +529,7 @@ impl SearchState {
                 &mut self.root,
                 &mut self.root_history,
                 roots,
+                false,
             );
         });
         ui.horizontal_wrapped(|ui| {
@@ -471,10 +580,19 @@ impl SearchState {
         ui.separator();
         let mut summary = format!("{}件", results.hits.len());
         if results.limited {
-            summary.push_str("（表示上限）");
+            summary.push_str(&format!(
+                "（{}件で打ち切り。条件を絞ってください）",
+                grep::RESULT_LIMIT
+            ));
         }
         if results.skipped > 0 {
-            summary.push_str(&format!("　読み飛ばし {}件", results.skipped));
+            summary.push_str(&format!("　読み飛ばし {}ファイル", results.skipped));
+        }
+        if results.skipped_binary_lines > 0 {
+            summary.push_str(&format!(
+                "　NUL混じり {}行を読み飛ばし",
+                results.skipped_binary_lines
+            ));
         }
         ui.label(summary);
         let height = (ui.ctx().screen_rect().height() * 0.35).min(260.0);
@@ -553,6 +671,7 @@ fn history_field(
     value: &mut String,
     history: &mut InputHistory,
     latest_entries: &[String],
+    multiline: bool,
 ) -> egui::Response {
     let id = ui.make_persistent_id(id);
     let mut recalled = false;
@@ -586,11 +705,14 @@ fn history_field(
             .set_char_range(Some(egui::text::CCursorRange::one(end)));
         state.store(ui.ctx(), id);
     }
-    let field = ui.add(
+    let edit = if multiline {
+        egui::TextEdit::multiline(value)
+            .desired_rows(2)
+            .return_key(None)
+    } else {
         egui::TextEdit::singleline(value)
-            .id(id)
-            .desired_width(f32::INFINITY),
-    );
+    };
+    let field = ui.add(edit.id(id).desired_width(f32::INFINITY));
     if field.changed() {
         history.position = None;
     }
@@ -677,7 +799,12 @@ impl VzEditorApp {
     }
 
     fn find_match(&mut self, pattern: &SearchPattern, direction: SearchDirection) -> bool {
-        self.search.highlight = Some(pattern.clone());
+        if pattern.is_multiline() && self.cur_buf().is_huge() {
+            self.search.message = "巨大ファイルでは複数行検索は使えません".into();
+            self.status_message = self.search.message.clone();
+            return false;
+        }
+        self.search.set_highlight(pattern);
         if self.cur_buf().is_huge() {
             // 巨大ファイルは裏のスレッドで探し、見つかったら選択する
             self.start_huge_find(pattern, direction, self.search.wrap);
@@ -762,6 +889,9 @@ impl VzEditorApp {
     }
 
     fn replace_match(&mut self, pattern: &SearchPattern, all: bool) -> Result<(), String> {
+        if pattern.is_multiline() && self.cur_buf().is_huge() {
+            return Err("巨大ファイルでは複数行検索・置換は使えません".into());
+        }
         let replacement = if self.search.clipboard {
             self.clipboard_text()
         } else {
@@ -784,10 +914,19 @@ impl VzEditorApp {
         } else {
             let cursor = self.cur_buf().cursor_pos();
             let (start, end) = selection.unwrap_or((cursor, cursor));
-            let output = if start.0 == end.0
-                && (selection.is_some() || self.cur_buf().anchor == Some(cursor))
-            {
-                pattern.replacement_for(&self.cur_buf().line(start.0), start.1, end.1, &replacement)
+            let output = if selection.is_some() || self.cur_buf().anchor == Some(cursor) {
+                if pattern.is_multiline() {
+                    pattern.replacement_for_range(self.cur_buf(), (start, end), &replacement)
+                } else if start.0 == end.0 {
+                    pattern.replacement_for(
+                        &self.cur_buf().line(start.0),
+                        start.1,
+                        end.1,
+                        &replacement,
+                    )
+                } else {
+                    None
+                }
             } else {
                 None
             };
@@ -881,7 +1020,14 @@ impl VzEditorApp {
     }
 
     fn start_grep(&mut self, ctx: &egui::Context) -> Result<(), String> {
-        let pattern = self.search.pattern()?;
+        if self.search.query.contains(['\r', '\n']) {
+            return Err("Grep の検索条件は1行で指定してください".into());
+        }
+        let options = SearchOptions {
+            multiline: false,
+            ..self.search.options
+        };
+        let pattern = SearchPattern::new(&self.search.query, &options)?;
         let root = Path::new(self.search.root.trim());
         if root.as_os_str().is_empty() {
             return Err("検索場所を指定してください".into());
@@ -1076,6 +1222,68 @@ mod tests {
             app.handle_events(ctx);
             app.render_search_dialog(ctx);
         });
+    }
+
+    #[test]
+    fn multiline_query_accepts_paste_and_enter_starts_search() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_text("foo\nbar\nbaz");
+        app.open_search_dialog(SearchDialog::Find);
+        app.search.options.multiline = true;
+        input_frame(&ctx, &mut app, vec![]);
+        input_frame(&ctx, &mut app, vec![Event::Paste("foo\nbar".into())]);
+        assert_eq!(app.search.query, "foo\nbar");
+        input_frame(
+            &ctx,
+            &mut app,
+            vec![key_event(Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.cur_buf().selection_range(), Some(((0, 0), (1, 3))));
+    }
+
+    #[test]
+    fn multiline_single_replace_accepts_zero_width_match() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_text("foo\nbar");
+        app.open_search_dialog(SearchDialog::Replace);
+        app.search.options.multiline = true;
+        app.search.options.regex = true;
+        app.search.auto_close = false;
+        app.search.query = "^".into();
+        app.search.replace = ">".into();
+        app.perform_search_action(&ctx, DialogAction::Find(SearchDirection::Down))
+            .unwrap();
+        assert_eq!(app.cur_buf().anchor, Some((0, 0)));
+        app.perform_search_action(&ctx, DialogAction::Replace)
+            .unwrap();
+        assert_eq!(app.cur_buf().text_lines(), [">foo", "bar"]);
+        assert_eq!(app.cur_buf().cursor_pos(), (1, 0));
+    }
+
+    #[test]
+    fn multiline_highlight_rejects_other_tabs_and_revisions() {
+        let mut app = app_with_text("foo\nbar");
+        let pattern = SearchPattern::new(
+            "foo\nbar",
+            &SearchOptions {
+                multiline: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let result = MultilineHighlights::build(&pattern, "foo\nbar", &cancelled);
+        app.search.multiline_job = Some(HighlightJob {
+            tab_id: app.cur_slot().tab_id,
+            revision: app.cur_buf().revision,
+            cancelled,
+            state: HighlightState::Done(result),
+        });
+        assert!(app.search.multiline_highlights(app.cur_slot()).is_some());
+        let other = BufferSlot::new(TextBuffer::from_text("other"));
+        assert!(app.search.multiline_highlights(&other).is_none());
+        app.cur_buf_mut().insert_text("x");
+        assert!(app.search.multiline_highlights(app.cur_slot()).is_none());
     }
 
     fn key_event(key: Key, modifiers: egui::Modifiers) -> Event {

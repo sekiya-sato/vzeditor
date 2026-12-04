@@ -1048,6 +1048,9 @@ impl eframe::App for VzEditorApp {
         self.poll_terminal();
         self.handle_events(ctx);
         self.poll_huge_buffers(ctx);
+        if let Some(slot) = self.buffers.get(self.active_buf) {
+            self.search.poll_multiline_highlight(ctx, slot);
+        }
 
         self.render_menu_bar(ctx);
         self.render_status_bar(ctx);
