@@ -277,6 +277,8 @@ impl VzEditorApp {
                                 MenuAction::OpenSearch(_)
                                     | MenuAction::RepeatSearch(_)
                                     | MenuAction::FindClipboard
+                                    | MenuAction::SortLines(_)
+                                    | MenuAction::TrimWhitespace(_)
                                     | MenuAction::ToggleMarkdownView
                                     | MenuAction::ToggleSyntaxHighlight
                                     | MenuAction::OpenTortoiseGitSync

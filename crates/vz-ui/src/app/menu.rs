@@ -287,6 +287,31 @@ impl VzEditorApp {
                 },
                 MenuEntry::Separator,
                 MenuEntry::Item {
+                    label: "選択行を昇順に並べ替え",
+                    shortcut: "Alt+A",
+                    action: MenuAction::SortLines(false),
+                    enabled: can_edit && self.cur_buf().selection_spans_lines(),
+                },
+                MenuEntry::Item {
+                    label: "選択行を降順に並べ替え",
+                    shortcut: "Alt+D",
+                    action: MenuAction::SortLines(true),
+                    enabled: can_edit && self.cur_buf().selection_spans_lines(),
+                },
+                MenuEntry::Item {
+                    label: "行頭の空白を削除",
+                    shortcut: "Alt+L",
+                    action: MenuAction::TrimWhitespace(true),
+                    enabled: can_edit,
+                },
+                MenuEntry::Item {
+                    label: "行末の空白を削除",
+                    shortcut: "Alt+Shift+R",
+                    action: MenuAction::TrimWhitespace(false),
+                    enabled: can_edit,
+                },
+                MenuEntry::Separator,
+                MenuEntry::Item {
                     label: if self.syntax_highlight {
                         "シンタックスハイライトを解除"
                     } else {
@@ -809,6 +834,8 @@ impl VzEditorApp {
             MenuAction::DeleteLine => self.execute_editor_action(EditorAction::DeleteLine),
             MenuAction::MoveLineStart => self.execute_editor_action(EditorAction::MoveLineStart),
             MenuAction::MoveLineEnd => self.execute_editor_action(EditorAction::MoveLineEnd),
+            MenuAction::SortLines(desc) => self.sort_selected_lines(desc),
+            MenuAction::TrimWhitespace(leading) => self.trim_line_whitespace(leading),
             MenuAction::ToggleSyntaxHighlight => {
                 self.syntax_highlight = !self.syntax_highlight;
                 self.save_settings();

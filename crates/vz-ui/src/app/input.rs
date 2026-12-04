@@ -484,6 +484,18 @@ impl VzEditorApp {
                         self.need_scroll_to_cursor = true;
                         continue;
                     }
+                    // 複数行にかかる選択中の Space / Shift+Space は SPACE インデント・逆インデント
+                    if key == Key::Space
+                        && !ctrl
+                        && !modifiers.alt
+                        && !in_md_view
+                        && self.prefix == PrefixKey::None
+                        && self.cur_buf_mut().space_indent_selection(modifiers.shift)
+                    {
+                        suppress_text_this_frame = true;
+                        self.need_scroll_to_cursor = true;
+                        continue;
+                    }
 
                     // VZ の通常キー操作を再開するときは検索結果の選択を解除する。
                     self.cur_buf_mut().clear_selection();

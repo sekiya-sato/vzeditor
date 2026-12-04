@@ -871,6 +871,23 @@ mod tests {
         buf.save_to_path(&path).unwrap();
         assert!(!buf.dirty);
         assert_eq!(fs::read_to_string(&path).unwrap(), "abcxyz\r\n  def\r\nghi");
+        // 選択行の並べ替え・空白削除・インデントも同じ API で動く
+        buf.select_range((0, 1), (2, 1));
+        assert!(buf.sort_selected_lines(true));
+        assert_eq!((buf.line(0), buf.line(1)), ("ghi".into(), "abcxyz".into()));
+        assert_eq!(buf.line(2), "  def");
+        assert_eq!(buf.selection_range(), Some(((0, 0), (2, 5))));
+        assert!(buf.trim_line_whitespace(true));
+        assert_eq!(buf.line(2), "def");
+        assert!(buf.space_indent_selection(false));
+        assert_eq!(buf.line(0), " ghi");
+        buf.clear_selection();
+        buf.set_cursor(0, 0);
+        assert!(buf.trim_line_whitespace(true));
+        assert_eq!(buf.line(0), "ghi");
+        assert!(buf.undo() && buf.undo() && buf.undo() && buf.undo());
+        assert_eq!(buf.line(0), "abcxyz");
+        assert_eq!(buf.line(1), "  def");
         // Shift_JIS ではない文字コードなので、絵文字も入る
         buf.insert_text("😀");
         assert_eq!(buf.take_error(), None);
@@ -1116,5 +1133,69 @@ mod tests {
 
         buf.clear_selection();
         assert!(!buf.indent_selection(false));
+    }
+
+    #[test]
+    fn test_space_indent_selection() {
+        let mut buf = TextBuffer::new();
+        buf.insert_text("one\n two\nthree");
+        // 1 行の中の選択では何もしない
+        buf.select_range((0, 0), (0, 2));
+        assert!(!buf.space_indent_selection(false));
+        // 終点が行頭の行は対象外
+        buf.select_range((0, 1), (2, 0));
+        assert!(buf.space_indent_selection(false));
+        assert_eq!(buf.lines, vec![" one", "  two", "three"]);
+        assert_eq!(buf.selection_range(), Some(((0, 0), (2, 0))));
+        assert!(buf.space_indent_selection(true));
+        assert!(buf.space_indent_selection(true));
+        assert_eq!(buf.lines, vec!["one", "two", "three"]);
+        buf.undo();
+        assert_eq!(buf.lines, vec!["one", " two", "three"]);
+    }
+
+    #[test]
+    fn test_sort_selected_lines() {
+        let mut buf = TextBuffer::new();
+        buf.insert_text("pear\napple\nBanana\nzzz");
+        buf.select_range((0, 0), (0, 3));
+        assert!(!buf.sort_selected_lines(false));
+        buf.clear_selection();
+        assert!(!buf.sort_selected_lines(false));
+
+        // 最終行（終点が行頭）は並べ替えない
+        buf.select_range((0, 2), (3, 0));
+        assert!(buf.sort_selected_lines(false));
+        assert_eq!(buf.lines, vec!["Banana", "apple", "pear", "zzz"]);
+        assert_eq!(buf.selection_range(), Some(((0, 0), (3, 0))));
+        assert!(buf.sort_selected_lines(true));
+        assert_eq!(buf.lines, vec!["pear", "apple", "Banana", "zzz"]);
+        buf.undo();
+        assert_eq!(buf.lines, vec!["Banana", "apple", "pear", "zzz"]);
+        buf.undo();
+        assert_eq!(buf.lines, vec!["pear", "apple", "Banana", "zzz"]);
+    }
+
+    #[test]
+    fn test_trim_line_whitespace() {
+        let mut buf = TextBuffer::new();
+        buf.insert_text(" \t\u{3000}a b \t\n  c  \n d\u{3000}");
+        // 選択なしは現在行だけ。カーソルは消した分だけ左へ
+        buf.set_cursor(0, 4);
+        assert!(buf.trim_line_whitespace(true));
+        assert_eq!(buf.lines, vec!["a b \t", "  c  ", " d\u{3000}"]);
+        assert_eq!(buf.cursor_pos(), (0, 1));
+        assert!(!buf.has_selection());
+        assert!(buf.trim_line_whitespace(false));
+        assert_eq!(buf.lines[0], "a b");
+
+        buf.select_range((1, 1), (2, 2));
+        assert!(buf.trim_line_whitespace(false));
+        assert_eq!(buf.lines, vec!["a b", "  c", " d"]);
+        assert_eq!(buf.selection_range(), Some(((1, 0), (2, 2))));
+        assert!(buf.trim_line_whitespace(true));
+        assert_eq!(buf.lines, vec!["a b", "c", "d"]);
+        buf.undo();
+        assert_eq!(buf.lines, vec!["a b", "  c", " d"]);
     }
 }

@@ -175,6 +175,39 @@ impl VzEditorApp {
         }
     }
 
+    /// 選択行の並べ替え（Alt+A 昇順 / Alt+D 降順。両方式共通）。
+    pub(super) fn sort_selected_lines(&mut self, desc: bool) {
+        if self.mode != AppMode::Editor || self.view_mode_guard() {
+            return;
+        }
+        if self.cur_buf_mut().sort_selected_lines(desc) {
+            self.need_scroll_to_cursor = true;
+            self.status_message = if desc {
+                "選択行を降順に並べ替えました"
+            } else {
+                "選択行を昇順に並べ替えました"
+            }
+            .to_string();
+        } else {
+            self.status_message = "並べ替える行を 2 行以上選択してください".to_string();
+        }
+    }
+
+    /// 選択行（選択なしは現在行）の行頭 / 行末の空白削除（Alt+L / Alt+Shift+R。両方式共通）。
+    pub(super) fn trim_line_whitespace(&mut self, leading: bool) {
+        if self.mode != AppMode::Editor || self.view_mode_guard() {
+            return;
+        }
+        self.cur_buf_mut().trim_line_whitespace(leading);
+        self.need_scroll_to_cursor = true;
+        self.status_message = if leading {
+            "行頭の空白を削除しました"
+        } else {
+            "行末の空白を削除しました"
+        }
+        .to_string();
+    }
+
     /// 貼り付ける文字列（システムのクリップボード、取れなければ内部クリップボード）。
     pub(super) fn clipboard_text(&self) -> String {
         clipboard::read_text().unwrap_or_else(|| self.internal_clipboard.clone())
@@ -483,6 +516,10 @@ impl VzEditorApp {
             }
             Key::Tab if !shift => {
                 self.cur_buf_mut().insert_text("\t");
+            }
+            // 複数行にかかる選択中の Space / Shift+Space は選択行の SPACE インデント・逆インデント
+            Key::Space if self.cur_buf_mut().space_indent_selection(shift) => {
+                return true;
             }
             Key::Insert => {
                 self.toggle_overwrite_mode();

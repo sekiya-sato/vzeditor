@@ -1309,7 +1309,11 @@ fn test_window_style_keys_do_not_overlap() {
         assert_eq!(window_style_key_action(key, Some(key), ctrl), None);
         assert_eq!(
             window_style_key_action(key, Some(key), alt_shift),
-            (cfg!(windows) && key == Key::G).then_some(MenuAction::OpenTortoiseGitSync)
+            match key {
+                Key::G => cfg!(windows).then_some(MenuAction::OpenTortoiseGitSync),
+                Key::R => Some(MenuAction::TrimWhitespace(false)),
+                _ => None,
+            }
         );
     }
     assert_eq!(
@@ -1341,7 +1345,7 @@ fn test_window_style_keys_do_not_overlap() {
         None
     );
     assert_eq!(window_style_key_action(Key::P, Some(Key::P), ctrl), None);
-    // Alt+Shift+L: 行番号の表示切替（両方式共通）。Alt+L・Ctrl+L（マクロの読み込み）は対象外
+    // Alt+Shift+L: 行番号の表示切替（両方式共通）。Alt+L は行頭の空白削除、Ctrl+L（マクロの読み込み）は対象外
     assert_eq!(
         window_style_key_action(Key::H, Some(Key::H), alt_shift),
         Some(MenuAction::ToggleSyntaxHighlight)
@@ -1353,8 +1357,25 @@ fn test_window_style_keys_do_not_overlap() {
         window_style_key_action(Key::L, Some(Key::L), alt_shift),
         Some(MenuAction::ToggleLineNumbers)
     );
-    assert_eq!(window_style_key_action(Key::L, Some(Key::L), alt), None);
     assert_eq!(window_style_key_action(Key::L, Some(Key::L), ctrl), None);
+    // Alt+A / Alt+D: 選択行の昇順 / 降順の並べ替え、Alt+L / Alt+Shift+R: 行頭 / 行末の空白削除
+    for (key, mods, action) in [
+        (Key::A, alt, MenuAction::SortLines(false)),
+        (Key::D, alt, MenuAction::SortLines(true)),
+        (Key::L, alt, MenuAction::TrimWhitespace(true)),
+        (Key::R, alt_shift, MenuAction::TrimWhitespace(false)),
+    ] {
+        assert_eq!(window_style_key_action(key, Some(key), mods), Some(action));
+        assert_eq!(window_style_key_action(key, Some(key), ctrl), None);
+    }
+    assert_eq!(
+        window_style_key_action(Key::A, Some(Key::A), alt_shift),
+        None
+    );
+    assert_eq!(
+        window_style_key_action(Key::D, Some(Key::D), alt_shift),
+        None
+    );
     // Alt+E: プロジェクトモード（両方式共通）。Alt+Shift+E・Ctrl+E は対象外
     assert_eq!(
         window_style_key_action(Key::E, Some(Key::E), alt),
@@ -3147,6 +3168,75 @@ fn test_tab_indents_selected_lines_both_schemes() {
         app.cur_buf_mut().set_cursor(2, 1);
         run_editor(&ctx, &mut app, none, vec![key_with(Key::Tab, none)]);
         assert_eq!(app.cur_buf().line(2), "c\t");
+    }
+}
+
+/// Space / Shift+Space（複数行の選択時）、Alt+A / Alt+D、Alt+L / Alt+Shift+R を両方式で確かめる。
+#[test]
+fn test_selected_line_edits_both_schemes() {
+    let ctx = egui::Context::default();
+    let (none, shift) = (mods(false, false), mods(false, true));
+    let alt = egui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    let alt_shift = egui::Modifiers {
+        alt: true,
+        shift: true,
+        ..Default::default()
+    };
+    let space = |m| vec![key_with(Key::Space, m), Event::Text(" ".into())];
+    let lines = |app: &VzEditorApp| -> Vec<String> {
+        (0..app.cur_buf().line_count())
+            .map(|i| app.cur_buf().line(i).to_string())
+            .collect()
+    };
+    for sakura in [true, false] {
+        let mut app = make_sakura_app("pear  \n  apple\nfig");
+        if !sakura {
+            app.key_scheme = KeyScheme::Vz;
+        }
+        // 1 行の中の選択では Space は空白で置き換える（サクラ互換）
+        if sakura {
+            app.cur_buf_mut().select_range((2, 0), (2, 1));
+            run_editor(&ctx, &mut app, none, space(none));
+            assert_eq!(app.cur_buf().line(2), " ig");
+            app.cur_buf_mut().undo();
+        }
+        app.cur_buf_mut().select_range((0, 1), (2, 1));
+        run_editor(&ctx, &mut app, none, space(none));
+        assert_eq!(
+            lines(&app),
+            [" pear  ", "   apple", " fig"],
+            "sakura={sakura}"
+        );
+        run_editor(&ctx, &mut app, shift, space(shift));
+        assert_eq!(lines(&app), ["pear  ", "  apple", "fig"], "sakura={sakura}");
+
+        // Alt 系は窓全体の共通キー（handle_events）で処理する
+        let run_alt = |app: &mut VzEditorApp, key: Key, m: egui::Modifiers| {
+            let input = egui::RawInput {
+                events: vec![key_with(key, m)],
+                modifiers: m,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| app.handle_events(ctx));
+        };
+        run_alt(&mut app, Key::D, alt);
+        assert_eq!(lines(&app), ["pear  ", "fig", "  apple"], "sakura={sakura}");
+        run_alt(&mut app, Key::A, alt);
+        assert_eq!(lines(&app), ["  apple", "fig", "pear  "], "sakura={sakura}");
+        run_alt(&mut app, Key::L, alt);
+        assert_eq!(lines(&app), ["apple", "fig", "pear  "], "sakura={sakura}");
+        run_alt(&mut app, Key::R, alt_shift);
+        assert_eq!(lines(&app), ["apple", "fig", "pear"], "sakura={sakura}");
+        assert!(app.cur_buf().has_selection(), "sakura={sakura}");
+
+        // 選択なしの並べ替えは何もしない
+        app.cur_buf_mut().clear_selection();
+        run_alt(&mut app, Key::D, alt);
+        assert_eq!(lines(&app), ["apple", "fig", "pear"], "sakura={sakura}");
+        assert!(app.status_message.contains("2 行以上"), "sakura={sakura}");
     }
 }
 

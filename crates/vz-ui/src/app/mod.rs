@@ -250,6 +250,10 @@ enum MenuAction {
     DeleteLine,
     MoveLineStart,
     MoveLineEnd,
+    /// 選択行の並べ替え（Alt+A 昇順 / Alt+D 降順。true で降順）
+    SortLines(bool),
+    /// 選択行（選択なしは現在行）の空白削除（Alt+L 行頭 / Alt+Shift+R 行末。true で行頭）
+    TrimWhitespace(bool),
     ToggleSyntaxHighlight,
     /// 改行時の自動インデントの切替（設定に保存）
     ToggleAutoIndent,
@@ -987,6 +991,9 @@ fn window_style_key_action(
         if key == Key::H {
             return Some(MenuAction::ToggleSyntaxHighlight);
         }
+        if key == Key::R {
+            return Some(MenuAction::TrimWhitespace(false));
+        }
         if key == Key::G && cfg!(windows) {
             return Some(MenuAction::OpenTortoiseGitSync);
         }
@@ -1022,6 +1029,9 @@ fn window_style_key_action(
         // Markdown 編集 / ビュー切替（両方式共通。Ctrl+P は印刷）
         Key::P => Some(MenuAction::ToggleMarkdownView),
         Key::E => Some(MenuAction::ToggleProjectMode),
+        Key::A => Some(MenuAction::SortLines(false)),
+        Key::D => Some(MenuAction::SortLines(true)),
+        Key::L => Some(MenuAction::TrimWhitespace(true)),
         _ => None,
     }
 }

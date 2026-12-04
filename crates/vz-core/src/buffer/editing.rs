@@ -414,58 +414,143 @@ impl TextBuffer {
     /// または空白4つまでを除く）。終点が行頭なら、その行は含めない。
     /// 選択が無ければ何もせず false。処理後は対象行全体を選択する。
     pub fn indent_selection(&mut self, outdent: bool) -> bool {
-        let Some((start, end)) = self.selection_range() else {
+        self.rewrite_selected_lines(false, |lines| {
+            for line in lines {
+                if !outdent {
+                    line.insert(0, '\t');
+                } else if line.starts_with('\t') {
+                    line.remove(0);
+                } else {
+                    let n = line.bytes().take(4).take_while(|&b| b == b' ').count();
+                    line.drain(..n);
+                }
+            }
+        })
+    }
+
+    /// 複数行にかかる選択の各行の先頭に空白 1 つを足す（outdent なら先頭の空白 1 つを除く）。
+    /// 選択が 1 行に収まるときは何もせず false（サクラの SPACE インデント）。
+    pub fn space_indent_selection(&mut self, outdent: bool) -> bool {
+        if !self.selection_spans_lines() {
             return false;
+        }
+        self.rewrite_selected_lines(false, |lines| {
+            for line in lines {
+                if !outdent {
+                    line.insert(0, ' ');
+                } else if line.starts_with(' ') {
+                    line.remove(0);
+                }
+            }
+        })
+    }
+
+    /// 選択が 2 行以上にかかるか（終点が行頭なら、その行は含めない）。
+    pub fn selection_spans_lines(&self) -> bool {
+        self.selected_line_span()
+            .is_some_and(|(first, last, _)| last > first)
+    }
+
+    /// 選択範囲にかかる行を並べ替える（desc なら降順）。2 行以上の選択が無ければ false。
+    pub fn sort_selected_lines(&mut self, desc: bool) -> bool {
+        if !self.selection_spans_lines() {
+            return false;
+        }
+        self.rewrite_selected_lines(false, |lines| {
+            if desc {
+                lines.sort_by(|a, b| b.cmp(a));
+            } else {
+                lines.sort();
+            }
+        })
+    }
+
+    /// 選択範囲にかかる各行（選択が無ければ現在行）の行頭（leading）または行末の
+    /// 空白（半角・全角の空白と TAB）を除く。
+    pub fn trim_line_whitespace(&mut self, leading: bool) -> bool {
+        let is_space = |c: char| matches!(c, ' ' | '\t' | '\u{3000}');
+        let had_selection = self.has_selection();
+        let (line, col) = self.cursor_pos();
+        let removed = if leading {
+            self.line(line).chars().take_while(|&c| is_space(c)).count()
+        } else {
+            0
         };
-        let first = start.0;
+        let done = self.rewrite_selected_lines(true, |lines| {
+            for line in lines {
+                let kept = if leading {
+                    line.trim_start_matches(is_space)
+                } else {
+                    line.trim_end_matches(is_space)
+                };
+                if kept.len() != line.len() {
+                    *line = kept.to_string();
+                }
+            }
+        });
+        if done && !had_selection {
+            self.set_cursor(line, col.saturating_sub(removed));
+        }
+        done
+    }
+
+    /// 選択範囲にかかる行（先頭行, 最終行, 選択を残す終点）。終点が行頭なら、その行は含めず、
+    /// 選択の終点をその位置のまま残す。選択が無ければ None。
+    fn selected_line_span(&self) -> Option<(usize, usize, Option<TextPos>)> {
+        let (start, end) = self.selection_range()?;
         let last = if end.1 == 0 && end.0 > start.0 {
             end.0 - 1
         } else {
             end.0
         };
-        let shift = |line: &str| -> Option<String> {
-            if !outdent {
-                return Some(format!("\t{line}"));
-            }
-            let rest = line.strip_prefix('\t').unwrap_or_else(|| {
-                let n = line.bytes().take(4).take_while(|&b| b == b' ').count();
-                &line[n..]
-            });
-            (rest.len() != line.len()).then(|| rest.to_string())
+        Some((start.0, last, (end.0 > last).then_some(end)))
+    }
+
+    /// 選択範囲にかかる行（選択が無く current_line なら現在行）を edit で書き換え、
+    /// 1 回の操作として履歴に残す。edit は行の数を変えない。選択があれば対象行全体を選択し直す。
+    /// 対象が無ければ false。
+    fn rewrite_selected_lines(
+        &mut self,
+        current_line: bool,
+        edit: impl FnOnce(&mut [String]),
+    ) -> bool {
+        let (first, last, keep_end, selected) = match self.selected_line_span() {
+            Some((first, last, keep_end)) => (first, last, keep_end, true),
+            None if current_line => (self.cursor_line, self.cursor_line, None, false),
+            None => return false,
         };
         let range_end = (last, self.line_char_len(last));
-        // 終点が次の行頭なら、その位置のまま選択を残す
-        let keep_end = (end.0 > last).then_some(end);
         if self.huge.is_some() {
             let text = self.text_in_range((first, 0), range_end);
             if (last > first || range_end.1 > 0) && text.is_empty() {
                 self.error = Some("選択範囲が大きすぎます".to_string());
                 return true;
             }
-            let lines: Vec<String> = text
-                .split('\n')
-                .map(|l| shift(l).unwrap_or_else(|| l.to_string()))
-                .collect();
+            let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+            edit(&mut lines);
             let new_text = lines.join("\n");
             if new_text != text && self.huge_replace((first, 0), range_end, &new_text, false) {
                 let len = lines.last().map_or(0, |l| l.chars().count());
-                self.select_range((first, 0), keep_end.unwrap_or((last, len)));
+                if selected {
+                    self.select_range((first, 0), keep_end.unwrap_or((last, len)));
+                }
             }
             return true;
         }
-        let changed: Vec<(usize, String)> = (first..=last)
-            .filter_map(|i| shift(&self.lines[i]).map(|s| (i, s)))
-            .collect();
-        if !changed.is_empty() {
+        let mut lines = self.lines[first..=last].to_vec();
+        edit(&mut lines);
+        if lines[..] != self.lines[first..=last] {
             self.edit_lines(first..last + 1, |buf| {
-                for (i, s) in changed {
-                    buf.lines[i] = s;
+                for (dst, src) in buf.lines[first..=last].iter_mut().zip(lines) {
+                    *dst = src;
                 }
                 buf.mark_edited();
             });
         }
-        let new_end = keep_end.unwrap_or((last, self.line_char_len(last)));
-        self.select_range((first, 0), new_end);
+        if selected {
+            let new_end = keep_end.unwrap_or((last, self.line_char_len(last)));
+            self.select_range((first, 0), new_end);
+        }
         true
     }
 
