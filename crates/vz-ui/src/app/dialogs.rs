@@ -192,29 +192,48 @@ impl VzEditorApp {
                 } else {
                     &[]
                 };
+                let all_rows = || rows.iter().chain(editor_rows).chain(&menu_rows);
+                let font = FontId::monospace(13.5);
+                let (key_max, desc_max) = ui.fonts(|f| {
+                    let width = |text: &str| {
+                        f.layout_no_wrap(text.to_owned(), font.clone(), TEXT_WHITE).size().x
+                    };
+                    all_rows().fold((0.0f32, 0.0f32), |(k, d), &(key, desc)| {
+                        (k.max(width(key)), d.max(width(desc)))
+                    })
+                });
+                // 画面に収まる幅で、ショートカットは切らずに説明を折り返す。
+                let (key_w, desc_w) =
+                    help_column_widths(ctx.screen_rect().width(), key_max, desc_max);
                 egui::ScrollArea::vertical()
                     .id_salt("vz_help_scroll")
                     .max_height(max_h)
                     .show(ui, |ui| {
-                        egui::Grid::new("vz_help_grid")
-                            .num_columns(2)
-                            .spacing([18.0, 6.0])
-                            .show(ui, |ui| {
-                                for &(k, desc) in rows.iter().chain(editor_rows).chain(&menu_rows) {
-                                    ui.label(
-                                        egui::RichText::new(k)
-                                            .font(FontId::monospace(13.5))
-                                            .strong()
-                                            .color(TEXT_CYAN),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(desc)
-                                            .font(FontId::monospace(13.5))
-                                            .color(TEXT_WHITE),
-                                    );
-                                    ui.end_row();
-                                }
+                        for &(k, desc) in all_rows() {
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = HELP_COLUMN_GAP;
+                                let column = |ui: &mut egui::Ui, width: f32, text: egui::RichText| {
+                                    ui.allocate_ui(Vec2::new(width, 0.0), |ui| {
+                                        ui.set_width(width);
+                                        ui.add(egui::Label::new(text).wrap());
+                                    });
+                                };
+                                column(
+                                    ui,
+                                    key_w,
+                                    egui::RichText::new(k)
+                                        .font(font.clone())
+                                        .strong()
+                                        .color(TEXT_CYAN),
+                                );
+                                column(
+                                    ui,
+                                    desc_w,
+                                    egui::RichText::new(desc).font(font.clone()).color(TEXT_WHITE),
+                                );
                             });
+                            ui.add_space(6.0);
+                        }
                     });
             });
     }
@@ -1160,6 +1179,19 @@ impl VzEditorApp {
 }
 
 /// About の表の文字（等幅 12.5）。
+/// ヘルプの 2 列の間隔。
+const HELP_COLUMN_GAP: f32 = 18.0;
+
+/// ヘルプの列幅（ショートカット, 説明）。画面幅に収め、足りなければ説明を狭めて折り返す。
+/// ショートカットは画面の半分までは切らずに表示する。
+fn help_column_widths(screen_w: f32, key_max: f32, desc_max: f32) -> (f32, f32) {
+    // ウィンドウの枠・余白とスクロールバーの分
+    let avail = (screen_w - 80.0).max(200.0) - HELP_COLUMN_GAP;
+    let key_w = key_max.min(avail * 0.5).ceil();
+    let desc_w = desc_max.min(avail - key_w).max(60.0).ceil();
+    (key_w, desc_w)
+}
+
 fn about_text(text: &str, color: Color32) -> egui::RichText {
     egui::RichText::new(text)
         .font(FontId::monospace(12.5))
@@ -1210,4 +1242,22 @@ fn name_input_dialog(
         });
     });
     (do_submit, do_cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::help_column_widths;
+
+    #[test]
+    fn test_help_column_widths_fit_screen() {
+        // 広い画面では両方とも内容の幅
+        assert_eq!(help_column_widths(1600.0, 300.0, 500.0), (300.0, 500.0));
+        // 狭い画面ではショートカットはそのまま、説明を狭める
+        let (key, desc) = help_column_widths(700.0, 300.0, 500.0);
+        assert_eq!(key, 300.0);
+        assert!(key + desc + 18.0 <= 700.0 - 80.0 + 1.0);
+        // さらに狭いとショートカットも画面の半分まで
+        let (key, desc) = help_column_widths(400.0, 300.0, 500.0);
+        assert!(key <= 160.0 && key + desc + 18.0 <= 400.0 - 80.0 + 1.0);
+    }
 }
