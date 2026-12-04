@@ -36,6 +36,11 @@ pub enum EntryKind {
     FilerLeft,
     /// ファイラーの右側。path はフォルダ
     FilerRight,
+    /// プロジェクトタブ。path はルート、line は行番号を出すなら 1、col は 1 なら直前のバッファの行が
+    /// このタブのファイル（0 ならファイルを開いていない無題のタブで、active はこのタブを表示していたか）
+    Project,
+    /// プロジェクトタブで開いていたフォルダ（直前の Project の後に 1 フォルダ 1 行）
+    ProjectOpen,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -123,6 +128,8 @@ pub fn serialize(entries: &[SessionEntry]) -> String {
             EntryKind::Browser => "browser",
             EntryKind::FilerLeft => "filer-left",
             EntryKind::FilerRight => "filer-right",
+            EntryKind::Project => "project",
+            EntryKind::ProjectOpen => "project-open",
         };
         out.push_str(&format!(
             "{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
@@ -159,6 +166,8 @@ pub fn parse(text: &str) -> Vec<SessionEntry> {
             "browser" => EntryKind::Browser,
             "filer-left" => EntryKind::FilerLeft,
             "filer-right" => EntryKind::FilerRight,
+            "project" => EntryKind::Project,
+            "project-open" => EntryKind::ProjectOpen,
             _ => continue,
         };
         let opt = |s: &str| (!s.is_empty()).then(|| PathBuf::from(s));
@@ -179,9 +188,11 @@ pub fn parse(text: &str) -> Vec<SessionEntry> {
             EntryKind::Conflict | EntryKind::HugeEdits => {
                 entry.temp.is_some() && entry.path.is_some()
             }
-            EntryKind::Terminal | EntryKind::FilerLeft | EntryKind::FilerRight => {
-                entry.path.is_some()
-            }
+            EntryKind::Terminal
+            | EntryKind::FilerLeft
+            | EntryKind::FilerRight
+            | EntryKind::Project
+            | EntryKind::ProjectOpen => entry.path.is_some(),
             EntryKind::Browser => true,
         };
         if valid {
@@ -359,6 +370,27 @@ pub use saved_state::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_project_entries_roundtrip() {
+        let mut project = SessionEntry {
+            kind: EntryKind::Project,
+            line: 1,
+            col: 1,
+            path: Some(PathBuf::from(r"C:\work\proj")),
+            ..SessionEntry::default()
+        };
+        let open = SessionEntry {
+            kind: EntryKind::ProjectOpen,
+            path: Some(PathBuf::from(r"C:\work\proj\src")),
+            ..SessionEntry::default()
+        };
+        let entries = vec![project.clone(), open.clone()];
+        assert_eq!(parse(&serialize(&entries)), entries);
+        // ルートの無い行は捨てる
+        project.path = None;
+        assert!(parse(&serialize(&[project])).is_empty());
+    }
 
     #[test]
     fn test_session_roundtrip_and_garbage() {

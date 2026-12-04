@@ -4098,3 +4098,59 @@ fn test_project_tab_starts_without_line_numbers_and_narrow_tree() {
     assert!(render(&mut app, Vec::new()) > normal_with_numbers);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn test_session_restores_project_tab() {
+    let dir = fresh_test_dir("vz_project_session");
+    let root = dir.join("proj");
+    fs::create_dir_all(root.join("src/sub")).unwrap();
+    fs::write(root.join("src/main.rs"), "fn main() {}").unwrap();
+    let session_dir = dir.join("session");
+
+    // ファイルを開いたプロジェクトタブ: ルート・ファイル・開いていたフォルダ・行番号・表示中のタブを戻す
+    let mut app = make_test_app();
+    app.open_project(root.clone());
+    let src = root.join("src");
+    app.cur_slot_mut()
+        .project
+        .as_mut()
+        .unwrap()
+        .toggle(&src)
+        .unwrap();
+    app.project_open_file(src.join("main.rs"));
+    app.toggle_line_numbers();
+    app.save_session(&session_dir).unwrap();
+
+    let mut app2 = make_test_app();
+    app2.restore_test_session(&session_dir);
+    // 最初からある 1 タブ + 記録した 2 タブ（通常のタブとプロジェクトタブ）
+    assert_eq!(app2.buffers.len(), 3);
+    assert_eq!(
+        app2.buffers.iter().filter(|s| s.project.is_some()).count(),
+        1
+    );
+    assert!(app2.is_project_tab_active());
+    assert!(app2.line_numbers_visible());
+    let tree = app2.cur_slot().project.as_ref().unwrap();
+    assert_eq!(tree.root(), root.as_path());
+    assert!(tree.is_expanded(&src));
+    assert_eq!(
+        app2.cur_buf().file_path.as_deref(),
+        Some(src.join("main.rs").as_path())
+    );
+
+    // ファイルを開いていないプロジェクトタブも、表示していなかったタブとして戻す
+    let mut app = make_test_app();
+    app.open_project(root.clone());
+    app.switch_buffer_to(0);
+    app.save_session(&session_dir).unwrap();
+    let mut app3 = make_test_app();
+    app3.restore_test_session(&session_dir);
+    assert_eq!(app3.buffers.len(), 3);
+    assert!(!app3.is_project_tab_active());
+    let idx = app3.project_slot_idx().unwrap();
+    assert!(app3.buffers[idx].buffer.file_path.is_none());
+    assert!(!app3.buffers[idx].buffer.dirty);
+    assert!(!app3.project_line_numbers);
+    fs::remove_dir_all(&dir).unwrap();
+}

@@ -181,6 +181,15 @@ impl VzEditorApp {
             }
             let active = idx == self.active_buf;
             let slot = &self.buffers[idx];
+            // ファイルを開いていないプロジェクトタブは、タブだけを残す
+            if slot.project.is_some()
+                && slot.buffer.file_path.is_none()
+                && !slot.buffer.dirty
+                && slot.conflict_of.is_none()
+            {
+                self.push_project_entries(&mut entries, idx, false);
+                continue;
+            }
             // 衝突の確認待ちの無題バッファは、次の復元でも確認する
             if let Some(origin) = &slot.conflict_of {
                 let temp = session::temp_path(dir, idx);
@@ -198,6 +207,7 @@ impl VzEditorApp {
                     temp: Some(temp),
                     path: Some(std::path::absolute(origin)?),
                 });
+                self.push_project_entries(&mut entries, idx, true);
                 continue;
             }
             let buf = &slot.buffer;
@@ -239,6 +249,7 @@ impl VzEditorApp {
                 entry.disk_stamp = stamp_to_record(buf.disk_stamp);
             }
             entries.push(entry);
+            self.push_project_entries(&mut entries, idx, true);
         }
         // ターミナルは起動したフォルダ、ブラウザはタブごとに表示中の URL を残す（シェルの中身は戻せない）
         if let Some(term) = &self.terminal {
@@ -272,6 +283,51 @@ impl VzEditorApp {
         session::write_session(dir, &entries, &self.capture_session_window())
     }
 
+    /// プロジェクトタブなら、ルート・行番号・開いていたフォルダの行を足す。
+    /// `with_buffer` は直前の行がこのタブのファイルか（false はファイルを開いていないタブ）。
+    fn push_project_entries(&self, entries: &mut Vec<SessionEntry>, idx: usize, with_buffer: bool) {
+        let Some(tree) = &self.buffers[idx].project else {
+            return;
+        };
+        let mut entry = tool_entry(
+            EntryKind::Project,
+            !with_buffer && idx == self.active_buf,
+            Some(tree.root().to_path_buf()),
+        );
+        entry.line = usize::from(self.project_line_numbers);
+        entry.col = usize::from(with_buffer);
+        entries.push(entry);
+        for dir in tree.expanded_dirs() {
+            entries.push(tool_entry(
+                EntryKind::ProjectOpen,
+                false,
+                Some(dir.to_path_buf()),
+            ));
+        }
+    }
+
+    /// 記録したプロジェクトタブを戻す。`last` は直前に戻したバッファ（そのタブのファイル）の位置。
+    /// 戻したタブの位置を返す（フォルダが無いなどで戻せなければ None）。
+    fn restore_project_entry(&mut self, e: &SessionEntry, last: Option<usize>) -> Option<usize> {
+        if self.project_slot_idx().is_some() {
+            return None;
+        }
+        let root = e.path.clone()?;
+        let tree = vz_core::project::ProjectTree::new(root).ok()?;
+        self.project_line_numbers = e.line == 1;
+        let idx = if e.col == 1 {
+            let idx = last?;
+            self.buffers[idx].project = Some(tree);
+            idx
+        } else {
+            let mut slot = BufferSlot::new(TextBuffer::new());
+            slot.project = Some(tree);
+            self.add_buffer_slot(slot);
+            self.active_buf
+        };
+        Some(idx)
+    }
+
     /// 記録した項目を開き直す。戻せなかった項目（巨大ファイルの未保存の編集）を返す。
     pub(super) fn restore_entries(&mut self, entries: &[SessionEntry]) -> Vec<SessionEntry> {
         self.restore_entries_with(entries, false)
@@ -296,8 +352,28 @@ impl VzEditorApp {
         let mut tool_mode: Option<AppMode> = None;
         // 戻せなかった巨大ファイルの未保存の編集（理由）
         let mut huge_errors: Vec<String> = Vec::new();
+        // 直前に戻したバッファ（プロジェクトの行が続けばそのタブにする）と、戻したプロジェクトタブ
+        let mut last_buffer: Option<usize> = None;
+        let mut project: Option<usize> = None;
         for e in entries {
             let ok = match e.kind {
+                EntryKind::Project => {
+                    project = self.restore_project_entry(e, last_buffer);
+                    if project.is_none() && defer_cleanup {
+                        failed.push(e.clone());
+                    }
+                    if let Some(idx) = project.filter(|_| e.active && e.col == 0) {
+                        active = Some(idx);
+                    }
+                    continue;
+                }
+                EntryKind::ProjectOpen => {
+                    let tree = project.and_then(|i| self.buffers[i].project.as_mut());
+                    if let (Some(tree), Some(dir)) = (tree, e.path.as_deref()) {
+                        tree.restore_expanded(dir);
+                    }
+                    continue;
+                }
                 EntryKind::Terminal => {
                     // シェルは最初のフレームで起動する（再描画の要求に egui の Context が要る）
                     if let Some(cwd) = e.path.clone().filter(|d| d.is_dir()) {
@@ -405,12 +481,14 @@ impl VzEditorApp {
                 }
             };
             if !ok {
+                last_buffer = None;
                 if defer_cleanup && e.kind != EntryKind::HugeEdits {
                     failed.push(e.clone());
                 }
                 continue;
             }
             restored += 1;
+            last_buffer = Some(self.active_buf);
             let slot = self.cur_slot_mut();
             slot.buffer.set_cursor(e.line, e.col);
             slot.markdown.visible = e.markdown_view && slot.buffer.is_markdown();

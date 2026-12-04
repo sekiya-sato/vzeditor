@@ -117,6 +117,22 @@ impl ProjectTree {
         Ok(())
     }
 
+    /// 開いているフォルダ（状態の記録用。浅い順）。
+    pub fn expanded_dirs(&self) -> impl Iterator<Item = &Path> {
+        self.expanded.iter().map(PathBuf::as_path)
+    }
+
+    /// 記録していたフォルダを開いた状態に戻す（親の開閉はそのまま）。ルートの外・読めないフォルダは無視する。
+    pub fn restore_expanded(&mut self, dir: &Path) {
+        if dir == self.root || !dir.starts_with(&self.root) {
+            return;
+        }
+        if let Ok(entries) = read_entries(dir) {
+            self.children.insert(dir.to_path_buf(), entries);
+            self.expanded.insert(dir.to_path_buf());
+        }
+    }
+
     /// 開いているフォルダをすべて閉じる。
     pub fn collapse_all(&mut self) {
         self.expanded.clear();
@@ -277,6 +293,25 @@ mod tests {
         fs::remove_dir_all(&src).unwrap();
         tree.refresh().unwrap();
         assert!(!tree.has_expanded());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn test_project_tree_restore_expanded() {
+        let root = temp_root("restore");
+        let mut tree = ProjectTree::new(root.clone()).unwrap();
+        let sub = root.join("src/sub");
+        // 親が閉じていても、開いていた記録だけを戻す
+        tree.restore_expanded(&sub);
+        tree.restore_expanded(&root.join("missing"));
+        tree.restore_expanded(&std::env::temp_dir());
+        assert_eq!(
+            tree.expanded_dirs().collect::<Vec<_>>(),
+            vec![sub.as_path()]
+        );
+        assert_eq!(names(&tree).len(), 4);
+        tree.restore_expanded(&root.join("src"));
+        assert!(names(&tree).contains(&(1, "main.rs".to_string())));
         fs::remove_dir_all(&root).unwrap();
     }
 
