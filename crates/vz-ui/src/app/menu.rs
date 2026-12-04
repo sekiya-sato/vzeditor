@@ -147,16 +147,16 @@ impl VzEditorApp {
                     enabled: in_editor,
                 },
                 MenuEntry::Item {
-                    label: "印刷...",
-                    shortcut: "Ctrl+P",
-                    action: MenuAction::Print,
-                    enabled: in_editor,
-                },
-                MenuEntry::Item {
                     label: "ファイルを閉じる",
                     shortcut: "Ctrl+W / Shift+F4",
                     action: MenuAction::CloseBuffer,
                     enabled: true,
+                },
+                MenuEntry::Item {
+                    label: "印刷...",
+                    shortcut: "Ctrl+P",
+                    action: MenuAction::Print,
+                    enabled: in_editor,
                 },
                 MenuEntry::Separator,
                 MenuEntry::Submenu {
