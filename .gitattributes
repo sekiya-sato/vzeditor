@@ -1,0 +1,12 @@
+# 改行コードはリポジトリ・作業ツリーとも LF に揃える（core.autocrlf の設定によらない）。
+* text=auto eol=lf
+
+# WSL・Linux で実行するスクリプトは必ず LF
+*.sh text eol=lf
+
+# バイナリ
+*.ico binary
+*.png binary
+*.jpg binary
+*.exe binary
+*.dll binary
