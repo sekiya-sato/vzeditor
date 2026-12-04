@@ -1,7 +1,7 @@
-//! 印刷（Ctrl+P）: 確認ダイアログ、割付（`vz_core::print`）、裏のスレッドでの印刷（`vz_platform::print`）。
+//! 印刷（Ctrl+P）: 確認ダイアログ、割付（`vz_print`）、裏のスレッドでの印刷（`vz_platform::print`）。
 
 use super::*;
-use vz_core::print::{PrintDoc, TooLarge, MAX_FONT_PT, MIN_FONT_PT};
+use vz_print::{PrintDoc, TooLarge, MAX_FONT_PT, MIN_FONT_PT};
 
 /// 印刷できないときの文言（巨大ファイル・ページ数の目安を超えたとき）
 const TOO_LARGE_MESSAGE: &str = "ファイルが大きすぎます";
@@ -55,7 +55,7 @@ impl VzEditorApp {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| buf.display_name());
-        let printed_at = vz_core::print::printed_at_now();
+        let printed_at = vz_print::printed_at_now();
         if self.is_markdown_view() {
             self.cur_slot_mut().ensure_md_cache();
             let setup = self.print_setup.clamped();
@@ -66,7 +66,7 @@ impl VzEditorApp {
             );
             return PrintDoc::from_items(setup, &title, &printed_at, pages);
         }
-        vz_core::print::layout(buf.text_lines(), self.print_setup, &title, &printed_at)
+        vz_print::layout(buf.text_lines(), self.print_setup, &title, &printed_at)
     }
 
     /// 印刷の確認ダイアログ。閉じたら false。

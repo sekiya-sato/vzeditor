@@ -2,8 +2,8 @@
 //!
 //! 文字は等幅の升目に置く（半角 = 0.5em、全角 = 1em。エディターと同じ unicode-width の判定）。
 //! 長さの単位はポイント（1/72 インチ）。紙への出力は `vz-platform::print` が行う。
+//! エディターの本文（`vz-core`）には依存しない。
 
-use crate::buffer::expand_tabs_for_display;
 use unicode_width::UnicodeWidthChar;
 
 /// 本文の文字サイズ（ポイント）の範囲と既定値。
@@ -364,11 +364,15 @@ pub fn layout(
 
     let mut printed: Vec<PrintLine> = Vec::with_capacity(lines.len());
     for (idx, line) in lines.iter().enumerate() {
-        let expanded = expand_tabs_for_display(line);
+        // TAB は画面（vz-core の expand_tabs_for_display）と同じく空白 4 つに展開する
+        let expanded = line.chars().flat_map(|c| {
+            let (ch, n) = if c == '\t' { (' ', 4) } else { (c, 1) };
+            std::iter::repeat_n(ch, n)
+        });
         let mut number = Some(idx + 1);
         let mut cur = String::new();
         let mut used = 0;
-        for c in expanded.chars() {
+        for c in expanded {
             let w = char_cells(c);
             if used + w > text_cols && used > 0 {
                 printed.push(PrintLine {

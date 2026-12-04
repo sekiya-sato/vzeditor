@@ -14,6 +14,7 @@ repository = "https://github.com/sekiya-sato/vzeditor"
 vz-core = { path = "crates/vz-core" }
 vz-config = { path = "crates/vz-config" }
 vz-platform = { path = "crates/vz-platform" }
+vz-print = { path = "crates/vz-print" }
 vz-ui = { path = "crates/vz-ui" }
 vz-terminal = { path = "crates/vz-terminal" }
 vz-browser = { path = "crates/vz-browser" }

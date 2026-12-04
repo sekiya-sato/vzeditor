@@ -13,6 +13,7 @@ unicode-width.workspace = true
 vz-config.workspace = true
 vz-core.workspace = true
 vz-platform.workspace = true
+vz-print.workspace = true
 vz-terminal.workspace = true
 vz-browser.workspace = true
 

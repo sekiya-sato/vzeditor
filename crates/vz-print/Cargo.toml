@@ -1,0 +1,12 @@
+[package]
+name = "vz-print"
+description = "VZ Editor: 印刷の割付（A4 縦 / 横の改ページ・折り返し・行番号・ヘッダー）。OS・UI に依存しない"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+unicode-width.workspace = true

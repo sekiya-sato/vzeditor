@@ -63,7 +63,7 @@ pub struct Settings {
     pub syntax_highlight: bool,
     /// 印刷の用紙を横向きにする（false = A4 縦）
     pub print_landscape: bool,
-    /// 印刷の本文の文字サイズ（ポイント。範囲は vz_core::print で収める）
+    /// 印刷の本文の文字サイズ（ポイント。範囲は vz_print で収める）
     pub print_font_size: u8,
     /// 印刷のヘッダーにページ番号を出す
     pub print_page_numbers: bool,

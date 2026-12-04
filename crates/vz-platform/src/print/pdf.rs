@@ -11,7 +11,7 @@ use krilla::text::{Font, Glyph, GlyphId};
 use krilla::Document;
 use skrifa::MetadataProvider;
 use std::ops::Range;
-use vz_core::print::{char_cells, PrintDoc, PrintItem, PrintPage, Rgb, HEADER_FONT_PT};
+use vz_print::{char_cells, PrintDoc, PrintItem, PrintPage, Rgb, HEADER_FONT_PT};
 
 /// 埋め込む日本語フォント（ファイルの中身と TTC の番号）。
 pub struct PdfFont {
@@ -249,7 +249,7 @@ fn draw_items(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vz_core::print::{layout, Orientation, PageSetup};
+    use vz_print::{layout, Orientation, PageSetup};
 
     #[test]
     fn test_render_pdf_with_japanese_font() {

@@ -11,7 +11,7 @@ use eframe::egui::{
     Color32, FontId, Galley, TextFormat,
 };
 use std::sync::Arc;
-use vz_core::print::{PageSetup, PrintItem, Rgb, PAGE_LIMIT};
+use vz_print::{PageSetup, PrintItem, Rgb, PAGE_LIMIT};
 
 /// egui の割付を細かくするための倍率（画素への丸めの影響を小さくする）
 const LAYOUT_SCALE: f32 = 4.0;
@@ -534,7 +534,7 @@ fn layout_table(
 mod tests {
     use super::*;
     use crate::markdown::parse_markdown;
-    use vz_core::print::Orientation;
+    use vz_print::Orientation;
 
     fn ctx_with_fonts() -> egui::Context {
         let ctx = egui::Context::default();

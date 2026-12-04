@@ -55,7 +55,6 @@ use vz_core::filer::{
     ActivePane, FileEntry, FilerState,
 };
 use vz_core::huge::HugeDoc;
-use vz_core::print::{Orientation, PageSetup};
 use vz_platform::dialog::{spawn_open_dialog, spawn_save_dialog, DialogResult};
 use vz_platform::print::PrintResult;
 use vz_platform::send_to_app::{
@@ -63,6 +62,7 @@ use vz_platform::send_to_app::{
 };
 use vz_platform::virtual_desktop::{NativeWindow, VirtualDesktop, VirtualDesktopManager};
 use vz_platform::{clipboard, monitor};
+use vz_print::{Orientation, PageSetup};
 use wrap::WrapLayout;
 
 // --- Font Size Scaling Constants ---

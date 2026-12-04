@@ -330,6 +330,7 @@ cargo build --release
 | `crates/vz-platform` | OS 固有処理（ダイアログ、クリップボード、印刷、他アプリ連携） |
 | `crates/vz-config` | 設定・履歴・状態の記録 |
 | `crates/vz-core` | UI に依存しない編集モデル（バッファ、検索、Grep、巨大ファイル、ファイラー） |
+| `crates/vz-print` | 印刷の割付（改ページ・折り返し・行番号） |
 | `crates/vz-terminal` | 組み込みターミナル |
 | `crates/vz-browser` | 簡易ブラウザ（WebView） |
 

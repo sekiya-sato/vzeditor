@@ -3304,7 +3304,7 @@ fn test_print_layout_uses_current_buffer_and_setup() {
 
 #[test]
 fn test_print_layout_in_markdown_view_uses_view_image() {
-    use vz_core::print::{PrintItem, PrintPage};
+    use vz_print::{PrintItem, PrintPage};
     let mut app = make_test_app();
     // 編集モードは行番号付きの行
     let doc = app.layout_for_print().unwrap();

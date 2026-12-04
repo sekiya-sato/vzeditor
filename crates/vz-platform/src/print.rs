@@ -1,10 +1,10 @@
-//! 印刷: 割付済みの文書（`vz_core::print::PrintDoc`）を選んだプリンターへ送る。
+//! 印刷: 割付済みの文書（`vz_print::PrintDoc`）を選んだプリンターへ送る。
 //!
 //! - Windows: GDI（DEVMODE で A4・向きを指定し、ExtTextOutW で升目に置く）
 //! - macOS / Linux: PDF を作り（日本語フォントは使った文字だけ埋め込む）、`lp`（CUPS）へ渡す
 
 use std::sync::mpsc::{self, Receiver};
-use vz_core::print::PrintDoc;
+use vz_print::PrintDoc;
 
 #[cfg(any(not(windows), test))]
 mod pdf;
@@ -66,7 +66,7 @@ mod imp {
     use std::collections::HashMap;
     use std::path::Path;
     use std::ptr::{null, null_mut};
-    use vz_core::print::{char_cells, PrintDoc, PrintItem, PrintPage, Rgb, HEADER_FONT_PT};
+    use vz_print::{char_cells, PrintDoc, PrintItem, PrintPage, Rgb, HEADER_FONT_PT};
     use windows_sys::Win32::Foundation::{HANDLE, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         CreateDCW, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, ExtTextOutW,
@@ -175,10 +175,7 @@ mod imp {
     }
 
     /// プリンターの DEVMODE を取り、A4 と向きを設定する（DEVMODEW の境界に合わせて u64 で持つ）。
-    fn devmode_for(
-        name: &[u16],
-        orientation: vz_core::print::Orientation,
-    ) -> Result<Vec<u64>, String> {
+    fn devmode_for(name: &[u16], orientation: vz_print::Orientation) -> Result<Vec<u64>, String> {
         let mut handle: HANDLE = null_mut();
         // SAFETY: name は NUL 終端
         if unsafe { OpenPrinterW(name.as_ptr(), &mut handle, null()) } == 0 {
@@ -201,8 +198,8 @@ mod imp {
                     (*dm).dmFields |= DM_ORIENTATION | DM_PAPERSIZE;
                     let dm0 = &mut (*dm).Anonymous1.Anonymous1;
                     dm0.dmOrientation = match orientation {
-                        vz_core::print::Orientation::Portrait => DMORIENT_PORTRAIT,
-                        vz_core::print::Orientation::Landscape => DMORIENT_LANDSCAPE,
+                        vz_print::Orientation::Portrait => DMORIENT_PORTRAIT,
+                        vz_print::Orientation::Landscape => DMORIENT_LANDSCAPE,
                     } as i16;
                     dm0.dmPaperSize = DMPAPER_A4 as i16;
                     DocumentPropertiesW(
@@ -561,7 +558,7 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use vz_core::print::{layout, Orientation, PageSetup};
+        use vz_print::{layout, Orientation, PageSetup};
 
         /// 実機確認用: Microsoft Print to PDF で縦・横の PDF を書き出す。
         /// `cargo test -p vz-platform print_to_pdf_printer -- --ignored` で実行し、
@@ -600,7 +597,7 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use std::process::Command;
-    use vz_core::print::PrintDoc;
+    use vz_print::PrintDoc;
 
     pub fn default_printer() -> Option<String> {
         // 表示言語に関係なく読めるよう C ロケールで問い合わせる

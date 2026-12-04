@@ -4554,11 +4554,19 @@ dependencies = [
  "rfd",
  "rustix 1.1.6",
  "skrifa",
- "vz-core",
+ "vz-print",
  "windows 0.62.2",
  "windows-sys 0.59.0",
  "winreg 0.56.0",
  "x11rb",
+]
+
+[[package]]
+name = "vz-print"
+version = "1.1.2"
+dependencies = [
+ "chrono",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]
@@ -4580,6 +4588,7 @@ dependencies = [
  "vz-config",
  "vz-core",
  "vz-platform",
+ "vz-print",
  "vz-terminal",
  "winit",
 ]

@@ -7,6 +7,5 @@ pub mod filer;
 pub mod grep;
 pub mod highlight;
 pub mod huge;
-pub mod print;
 pub mod project;
 pub mod search;

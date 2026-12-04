@@ -8,8 +8,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# 印刷の割付（vz_core::print::PrintDoc）を受け取って紙へ出す
-vz-core.workspace = true
+# 印刷の割付（vz_print::PrintDoc）を受け取って紙へ出す
+vz-print.workspace = true
 # 仮想デスクトップの対象ウィンドウ（eframe の生ハンドル）を受け取る
 raw-window-handle = "0.6"
 
