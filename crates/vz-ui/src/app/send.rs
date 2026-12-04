@@ -3,6 +3,19 @@
 use super::*;
 
 impl VzEditorApp {
+    pub(super) fn open_tortoisegit_sync(&mut self) {
+        let result = self
+            .cur_buf()
+            .file_path
+            .as_deref()
+            .ok_or_else(|| "Git リポジトリ内のファイルを開いてください".to_owned())
+            .and_then(vz_platform::shell::open_tortoisegit_sync);
+        self.status_message = match result {
+            Ok(()) => "TortoiseGit の同期画面を開きました".to_owned(),
+            Err(error) => error,
+        };
+    }
+
     /// 送る本文。選択範囲があれば選択部分、無ければバッファ全体（巨大ファイルは送らない）。
     /// 場所付きなら前に `絶対パス:行` を置き、本文をコードブロックで囲む。空白だけなら None。
     pub(super) fn send_text(&self, with_location: bool) -> Option<String> {

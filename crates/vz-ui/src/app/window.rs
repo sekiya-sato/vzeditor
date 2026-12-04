@@ -278,6 +278,7 @@ impl VzEditorApp {
                                     | MenuAction::RepeatSearch(_)
                                     | MenuAction::ToggleMarkdownView
                                     | MenuAction::ToggleSyntaxHighlight
+                                    | MenuAction::OpenTortoiseGitSync
                             )
                         {
                             return true;

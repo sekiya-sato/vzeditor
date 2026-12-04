@@ -653,6 +653,14 @@ impl VzEditorApp {
                             action: MenuAction::PushGitHubDesktop,
                             enabled: can_send,
                         },
+                        MenuEntry::Item {
+                            label: "TortoiseGitで同期",
+                            shortcut: "Alt+Shift+G",
+                            action: MenuAction::OpenTortoiseGitSync,
+                            enabled: cfg!(windows)
+                                && in_editor
+                                && self.cur_buf().file_path.is_some(),
+                        },
                     ],
                 },
             ],
@@ -845,6 +853,7 @@ impl VzEditorApp {
             MenuAction::PushGitHubDesktop => {
                 self.start_send(SendTarget::GitHubDesktop, SendOptions::default())
             }
+            MenuAction::OpenTortoiseGitSync => self.open_tortoisegit_sync(),
             MenuAction::NewSessionClaudeCode => {
                 self.start_send(SendTarget::ClaudeCodeNewSession, SendOptions::default())
             }

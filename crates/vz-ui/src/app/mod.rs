@@ -287,6 +287,7 @@ enum MenuAction {
     /// Claude Code / Codex へ本文を送る
     SendText(SendTarget, SendOptions),
     PushGitHubDesktop,
+    OpenTortoiseGitSync,
     NewSessionClaudeCode,
     NewSessionCodex,
     ToggleKeyScheme,
@@ -975,6 +976,9 @@ fn window_style_key_action(
         }
         if key == Key::H {
             return Some(MenuAction::ToggleSyntaxHighlight);
+        }
+        if key == Key::G && cfg!(windows) {
+            return Some(MenuAction::OpenTortoiseGitSync);
         }
         // 文字の不透明度: 物理キーで判定（無ければ論理キー）
         let phys = physical_key.unwrap_or(key);

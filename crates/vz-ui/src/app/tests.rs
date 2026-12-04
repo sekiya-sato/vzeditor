@@ -1103,6 +1103,34 @@ fn test_window_style_opacity_and_menu() {
 }
 
 #[test]
+fn tortoisegit_sync_is_the_last_external_app_action() {
+    let mut app = make_test_app();
+    let last_item = |app: &VzEditorApp| {
+        app.build_menu_entries(TopMenu::Tools)
+            .into_iter()
+            .find_map(|entry| match entry {
+                MenuEntry::Submenu {
+                    label: "他アプリ連携",
+                    mut items,
+                } => items.pop(),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert!(matches!(last_item(&app), MenuEntry::Item {
+        label: "TortoiseGitで同期",
+        shortcut: "Alt+Shift+G",
+        action: MenuAction::OpenTortoiseGitSync,
+        enabled,
+    } if enabled == cfg!(windows)));
+    app.cur_buf_mut().file_path = None;
+    assert!(matches!(
+        last_item(&app),
+        MenuEntry::Item { enabled: false, .. }
+    ));
+}
+
+#[test]
 fn test_tools_submenu_keyboard() {
     let mut app = make_test_app();
     let ctx = egui::Context::default();
@@ -1279,7 +1307,10 @@ fn test_window_style_keys_do_not_overlap() {
             Some(MenuAction::OpenSearch(dialog))
         );
         assert_eq!(window_style_key_action(key, Some(key), ctrl), None);
-        assert_eq!(window_style_key_action(key, Some(key), alt_shift), None);
+        assert_eq!(
+            window_style_key_action(key, Some(key), alt_shift),
+            (cfg!(windows) && key == Key::G).then_some(MenuAction::OpenTortoiseGitSync)
+        );
     }
     assert_eq!(
         window_style_key_action(Key::N, None, alt),
