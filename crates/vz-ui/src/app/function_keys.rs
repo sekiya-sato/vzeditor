@@ -1,6 +1,6 @@
 //! ファンクションキーの割り当てとボタンのラベル。
 
-use super::{egui, EditorAction, FilerAction, Key, SearchDirection, VzEditorApp};
+use super::{egui, EditorAction, FilerAction, Key, VzEditorApp};
 
 /// F キー欄に表示する修飾キーの段（Shift・Ctrl・Alt のどれか 1 つだけを押している間）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +40,7 @@ impl VzEditorApp {
                     keys[..9].copy_from_slice(&[
                         ("ヘルプ", ToggleHelp),
                         ("新規", NewBuffer),
-                        ("次検索", RepeatSearch(SearchDirection::DownThenUp)),
+                        ("次検索", RepeatSearch(false)),
                         ("分割", ToggleSplit),
                         NONE,
                         ("選択", BeginSelect),
@@ -52,7 +52,7 @@ impl VzEditorApp {
                     keys[11] = ("メニュー", OpenMenu);
                 }
                 FKeyLayer::Shift => {
-                    keys[2] = ("前検索", RepeatSearch(SearchDirection::Up));
+                    keys[2] = ("前検索", RepeatSearch(true));
                     keys[3] = ("閉じる", CloseBuffer);
                     keys[4] = ("強調切替", ToggleSearchHighlight);
                     keys[7] = ("コピー", Copy);
@@ -71,7 +71,7 @@ impl VzEditorApp {
         let mut keys = [
             ("ヘルプ", ToggleHelp),
             ("新規", NewBuffer),
-            ("次検索", RepeatSearch(SearchDirection::DownThenUp)),
+            ("次検索", RepeatSearch(false)),
             ("分割", ToggleSplit),
             (f5, MoveLineEnd),
             ("行削除", DeleteLine),
@@ -84,7 +84,7 @@ impl VzEditorApp {
         ];
         match layer {
             FKeyLayer::Shift => {
-                keys[2] = ("前検索", RepeatSearch(SearchDirection::Up));
+                keys[2] = ("前検索", RepeatSearch(true));
                 keys[3] = ("閉じる", CloseBuffer);
                 keys[4] = ("強調切替", ToggleSearchHighlight);
             }

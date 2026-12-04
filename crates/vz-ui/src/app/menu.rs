@@ -326,7 +326,7 @@ impl VzEditorApp {
                 },
                 MenuEntry::Item {
                     label: "次を検索",
-                    shortcut: "Alt+N",
+                    shortcut: "F3 / Alt+N",
                     action: MenuAction::RepeatSearch(false),
                     enabled: in_editor,
                 },
@@ -789,11 +789,7 @@ impl VzEditorApp {
             MenuAction::ToggleLineNumbers => self.toggle_line_numbers(),
             MenuAction::ToggleOverwrite => self.toggle_overwrite_mode(),
             MenuAction::OpenSearch(dialog) => self.open_search_dialog(dialog),
-            MenuAction::RepeatSearch(up) => self.repeat_search(if up {
-                SearchDirection::Up
-            } else {
-                SearchDirection::Down
-            }),
+            MenuAction::RepeatSearch(up) => self.repeat_search(up),
             MenuAction::ToggleSearchHighlight => {
                 self.execute_editor_action(EditorAction::ToggleSearchHighlight);
             }

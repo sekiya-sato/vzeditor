@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(
             assigned(&sakura(FKeyLayer::Shift)),
             vec![
-                (2, RepeatSearch(SearchDirection::Up)),
+                (2, RepeatSearch(true)),
                 (3, CloseBuffer),
                 (4, ToggleSearchHighlight),
                 (7, Copy),
@@ -862,9 +862,9 @@ mod tests {
         for md in [false, true] {
             let vz = |layer| VzEditorApp::editor_fkeys(false, md, layer);
             let normal = vz(FKeyLayer::Normal);
-            assert_eq!(normal[2].1, RepeatSearch(SearchDirection::DownThenUp));
+            assert_eq!(normal[2].1, RepeatSearch(false));
             assert_eq!(normal[3].1, ToggleSplit);
-            assert_eq!(vz(FKeyLayer::Shift)[2].1, RepeatSearch(SearchDirection::Up));
+            assert_eq!(vz(FKeyLayer::Shift)[2].1, RepeatSearch(true));
             assert_eq!(vz(FKeyLayer::Shift)[3], ("閉じる", CloseBuffer));
             assert_eq!(vz(FKeyLayer::Shift)[4], ("強調切替", ToggleSearchHighlight));
             assert_eq!(normal[4].1, MoveLineEnd);
@@ -873,10 +873,7 @@ mod tests {
             assert_eq!(vz(FKeyLayer::Ctrl)[4], normal[4]);
             assert_eq!(vz(FKeyLayer::Alt)[3].1, Quit);
         }
-        assert_eq!(
-            sakura(FKeyLayer::Normal)[2].1,
-            RepeatSearch(SearchDirection::DownThenUp)
-        );
+        assert_eq!(sakura(FKeyLayer::Normal)[2].1, RepeatSearch(false));
         assert_eq!(sakura(FKeyLayer::Normal)[3].1, ToggleSplit);
         let filer_alt = VzEditorApp::filer_fkeys(FKeyLayer::Alt);
         assert_eq!(filer_alt[3].1, FilerAction::Quit);

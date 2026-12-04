@@ -216,16 +216,11 @@ fn percent(done: u64, total: u64) -> u64 {
 
 /// 裏のスレッドで実行中の検索（次・前）。
 struct HugeFindJob {
-    cancel: Arc<AtomicBool>,
-    receiver: Receiver<Option<HugeFindHit>>,
-    /// 見つかったが、索引がまだその位置に届いていない
-    found: Option<HugeFindHit>,
-}
-
-#[derive(Clone, Copy)]
-struct HugeFindHit {
-    offsets: (u64, u64),
     up: bool,
+    cancel: Arc<AtomicBool>,
+    receiver: Receiver<Option<(u64, u64)>>,
+    /// 見つかったが、索引がまだその位置に届いていない
+    found: Option<(u64, u64)>,
 }
 
 impl Drop for HugeFindJob {
@@ -253,12 +248,7 @@ impl Drop for HugeReplaceJob {
 
 impl VzEditorApp {
     /// 巨大ファイルで次（前）を検索する（裏のスレッド）。結果は `poll_huge_tasks` で選択する。
-    pub(super) fn start_huge_find(
-        &mut self,
-        pattern: &SearchPattern,
-        direction: SearchDirection,
-        wrap: bool,
-    ) {
+    pub(super) fn start_huge_find(&mut self, pattern: &SearchPattern, up: bool, wrap: bool) {
         let buf = self.cur_buf();
         let Some(h) = buf.huge() else {
             return;
@@ -272,18 +262,9 @@ impl VzEditorApp {
         };
         let cursor = buf.cursor_pos();
         let (start, end) = buf.selection_range().unwrap_or((cursor, cursor));
-        let origin = if direction == SearchDirection::Up {
-            start
-        } else {
-            end
-        };
+        let origin = if up { start } else { end };
         let Some(origin) = h.pos_to_offset(origin.0, origin.1) else {
             return;
-        };
-        let up_origin = if direction != SearchDirection::DownThenUp || start == end {
-            Some(origin)
-        } else {
-            h.pos_to_offset(start.0, start.1)
         };
         let snapshot = h.doc_snapshot();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -292,18 +273,14 @@ impl VzEditorApp {
         let spawned = std::thread::Builder::new()
             .name("vz-huge-search".into())
             .spawn(move || {
-                let hit = direction.find(|up| {
-                    if stop.load(Ordering::Relaxed) {
-                        return None;
-                    }
-                    let origin = if up { up_origin? } else { origin };
-                    huge_search::find(&snapshot, &matcher, origin, up, wrap, &stop)
-                });
-                let _ = sender.send(hit.map(|(offsets, up)| HugeFindHit { offsets, up }));
+                let _ = sender.send(huge_search::find(
+                    &snapshot, &matcher, origin, up, wrap, &stop,
+                ));
             });
         match spawned {
             Ok(_) => {
                 self.cur_slot_mut().huge.find = Some(HugeFindJob {
+                    up,
                     cancel,
                     receiver,
                     found: None,
@@ -425,22 +402,21 @@ impl VzEditorApp {
                     Ok(Some(hit)) => job.found = Some(hit),
                     Ok(None) | Err(TryRecvError::Disconnected) => {
                         self.buffers[idx].huge.find = None;
-                        self.show_search_miss();
+                        self.status_message = "一致する文字列が見つかりません".into();
                     }
                     Err(TryRecvError::Empty) => {}
                 }
             }
         }
-        if let Some(hit) = self.buffers[idx].huge.find.as_ref().and_then(|j| j.found) {
-            let (a, b) = hit.offsets;
+        if let Some((a, b)) = self.buffers[idx].huge.find.as_ref().and_then(|j| j.found) {
             let positions = self.buffers[idx]
                 .buffer
                 .huge()
                 .and_then(|h| Some((h.offset_to_pos(a)?, h.offset_to_pos(b)?)));
             if let Some((start, end)) = positions {
-                self.buffers[idx].huge.find = None;
+                let up = self.buffers[idx].huge.find.take().is_some_and(|j| j.up);
                 // 上検索はカーソルを一致の先頭に置く。
-                self.apply_search_hit(start, end, hit.up);
+                self.apply_search_hit(start, end, up);
             } else {
                 self.status_message = "検索結果: 索引作成中（届いたら移動します）".into();
             }
@@ -536,16 +512,12 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.cur_slot_mut().huge.find = Some(HugeFindJob {
+            up: true,
             cancel: Arc::clone(&cancel),
             receiver,
             found: None,
         });
-        sender
-            .send(Some(HugeFindHit {
-                offsets: (4, 7),
-                up: true,
-            }))
-            .unwrap();
+        sender.send(Some((4, 7))).unwrap();
         app.select_mode = true;
         app.need_scroll_to_cursor = false;
         app.poll_huge_tasks();
@@ -558,33 +530,17 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.cur_slot_mut().huge.find = Some(HugeFindJob {
+            up: true,
             cancel: Arc::clone(&cancel),
             receiver,
             found: None,
         });
-        sender
-            .send(Some(HugeFindHit {
-                offsets: (0, 3),
-                up: true,
-            }))
-            .unwrap();
+        sender.send(Some((0, 3))).unwrap();
         assert!(app.cancel_huge_task());
         assert!(cancel.load(Ordering::Relaxed));
         app.poll_huge_tasks();
         assert_eq!(app.cur_buf().cursor_pos(), (1, 0));
         assert_eq!(app.status_message, "検索を中止しました");
-
-        // 下検索は選択末尾から、上検索は選択先頭から探す。
-        let pattern = SearchPattern::new("abc", &Default::default()).unwrap();
-        app.start_huge_find(&pattern, SearchDirection::DownThenUp, false);
-        let job = app.cur_slot_mut().huge.find.as_mut().unwrap();
-        job.found = job
-            .receiver
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        app.poll_huge_tasks();
-        assert_eq!(app.cur_buf().selection_range(), Some(((0, 0), (0, 3))));
-        assert_eq!(app.cur_buf().cursor_pos(), (0, 0));
 
         drop(app);
         fs::remove_dir_all(&dir).unwrap();
