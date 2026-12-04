@@ -290,18 +290,13 @@ impl BufferSlot {
             }
             EntryKind::Unsaved | EntryKind::Conflict => {
                 let temp = dir.join(TAB_BODY_FILE);
-                let mut writer = BufWriter::new(fs::File::create(&temp)?);
-                for (i, line) in buf.text_lines().iter().enumerate() {
-                    if i > 0 {
-                        writer.write_all(b"\n")?;
-                    }
-                    writer.write_all(line.as_bytes())?;
-                }
-                writer.flush()?;
+                super::restore::write_buffer_text(buf, &temp)?;
                 Some(temp)
             }
             _ => None,
         };
+        let payload_eol =
+            matches!(kind, EntryKind::Unsaved | EntryKind::Conflict).then_some(buf.line_ending);
         let entry = SessionEntry {
             kind,
             line: buf.cursor_line,
@@ -309,6 +304,7 @@ impl BufferSlot {
             markdown_view: self.markdown.visible,
             active: true,
             crlf: buf.line_ending == "\r\n",
+            payload_eol,
             encoding: Some(buf.encoding.label().to_owned()),
             disk_stamp: super::restore::stamp_to_record(buf.disk_stamp),
             temp: temp.as_deref().and_then(Path::file_name).map(PathBuf::from),
@@ -372,11 +368,10 @@ impl BufferSlot {
             }
             EntryKind::Unsaved | EntryKind::Conflict => {
                 let text = fs::read_to_string(payload_path()?)?;
-                let mut buf = TextBuffer::from_lines(text.split('\n').map(String::from).collect());
+                let mut buf = super::restore::restored_text_buffer(&text, entry);
                 if entry.kind == EntryKind::Unsaved {
                     buf.file_path = entry.path.clone();
                 }
-                buf.line_ending = if entry.crlf { "\r\n" } else { "\n" };
                 buf.encoding = entry
                     .encoding
                     .as_deref()
@@ -410,7 +405,10 @@ mod tests {
         let mut source = make_test_app();
         let mut destination = make_test_app();
         let input = source.cur_slot_mut();
-        input.buffer.line_ending = "\r\n";
+        let path = input.buffer.file_path.take();
+        input.buffer = TextBuffer::from_text("first\r\nsecond\nthird\r\nlast");
+        input.buffer.file_path = path;
+        input.buffer.dirty = true;
         input.buffer.encoding = TextEncoding::ShiftJis;
         input.buffer.set_cursor(2, 3);
         input.markdown.visible = true;
@@ -434,6 +432,12 @@ mod tests {
         );
         assert_eq!(transferred.buffer.encoding, TextEncoding::ShiftJis);
         assert_eq!(transferred.buffer.line_ending, "\r\n");
+        let mut transferred_text = Vec::new();
+        transferred
+            .buffer
+            .write_text(&mut transferred_text)
+            .unwrap();
+        assert_eq!(transferred_text, b"first\r\nsecond\nthird\r\nlast");
         assert_eq!(transferred.buffer.cursor_pos(), (2, 3));
         assert!(transferred.buffer.dirty && transferred.markdown.visible);
         assert_eq!(offer.outcome(), Outcome::Accepted);

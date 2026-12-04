@@ -165,10 +165,10 @@ impl VzEditorApp {
                             );
                             ui.add_space(6.0);
 
-                            let eol = if buf.line_ending == "\r\n" {
-                                "CRLF"
-                            } else {
-                                "LF"
+                            let eol = match buf.line_ending {
+                                "\r\n" => "CRLF",
+                                "\r" => "CR",
+                                _ => "LF",
                             };
                             let enc_resp = ui
                                 .add(

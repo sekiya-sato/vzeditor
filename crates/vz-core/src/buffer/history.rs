@@ -1,6 +1,6 @@
 //! 通常ファイルと巨大ファイルの Undo / Redo。
 
-use super::{TextBuffer, TextPos, MAX_UNDO_HISTORY};
+use super::{LineBreak, TextBuffer, TextPos, MAX_UNDO_HISTORY};
 use std::ops::Range;
 
 /// 現在の start から remove_count 行を、保存していた lines に戻す。
@@ -9,6 +9,8 @@ pub(super) struct LineUndo {
     start: usize,
     remove_count: usize,
     lines: Vec<String>,
+    breaks: Vec<LineBreak>,
+    line_ending: &'static str,
     cursor: TextPos,
     dirty: bool,
 }
@@ -18,31 +20,43 @@ impl TextBuffer {
     pub(super) fn edit_lines(&mut self, range: Range<usize>, edit: impl FnOnce(&mut Self)) {
         let start = range.start;
         let unchanged_count = self.lines.len() - range.len();
-        let lines = self.lines[range].to_vec();
+        let lines = self.lines[range.clone()].to_vec();
+        let breaks = self.breaks[range].to_vec();
         let cursor = self.cursor_pos();
         let dirty = self.dirty;
         edit(self);
+        debug_assert_eq!(self.lines.len(), self.breaks.len());
         self.push_undo(LineUndo {
             start,
             remove_count: self.lines.len() - unchanged_count,
             lines,
+            breaks,
+            line_ending: self.line_ending,
             cursor,
             dirty,
         });
     }
 
     /// 全文の入れ替えでは前後の共通行を除き、外した行だけを履歴に移す。
-    pub(super) fn replace_document_lines(&mut self, lines: Vec<String>, dirty: bool) {
+    pub(super) fn replace_document_lines(
+        &mut self,
+        lines: Vec<String>,
+        breaks: Vec<LineBreak>,
+        dirty: bool,
+    ) {
+        debug_assert_eq!(lines.len(), breaks.len());
         let start = self
             .lines
             .iter()
-            .zip(&lines)
+            .zip(&self.breaks)
+            .zip(lines.iter().zip(&breaks))
             .take_while(|(old, new)| old == new)
             .count();
         let suffix = self.lines[start..]
             .iter()
+            .zip(&self.breaks[start..])
             .rev()
-            .zip(lines[start..].iter().rev())
+            .zip(lines[start..].iter().zip(&breaks[start..]).rev())
             .take_while(|(old, new)| old == new)
             .count();
         let end = self.lines.len() - suffix;
@@ -51,10 +65,19 @@ impl TextBuffer {
             .lines
             .splice(start..end, lines.into_iter().skip(start).take(remove_count))
             .collect();
+        let old_breaks = self
+            .breaks
+            .splice(
+                start..end,
+                breaks.into_iter().skip(start).take(remove_count),
+            )
+            .collect();
         self.push_undo(LineUndo {
             start,
             remove_count,
             lines: removed,
+            breaks: old_breaks,
+            line_ending: self.line_ending,
             cursor: self.cursor_pos(),
             dirty,
         });
@@ -137,10 +160,10 @@ impl TextBuffer {
         let cursor = self.cursor_pos();
         let dirty = self.dirty;
         let remove_count = entry.lines.len();
-        let lines = self
-            .lines
-            .splice(entry.start..entry.start + entry.remove_count, entry.lines)
-            .collect();
+        let range = entry.start..entry.start + entry.remove_count;
+        let lines = self.lines.splice(range.clone(), entry.lines).collect();
+        let breaks = self.breaks.splice(range, entry.breaks).collect();
+        let line_ending = std::mem::replace(&mut self.line_ending, entry.line_ending);
         self.anchor = None;
         (self.cursor_line, self.cursor_col) = entry.cursor;
         self.dirty = entry.dirty;
@@ -150,6 +173,8 @@ impl TextBuffer {
             start: entry.start,
             remove_count,
             lines,
+            breaks,
+            line_ending,
             cursor,
             dirty,
         }

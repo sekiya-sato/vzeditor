@@ -1,7 +1,8 @@
 //! テキスト編集と範囲選択。
 
 use super::{
-    char_to_byte_idx, classify_char, normalize_newlines, TextBuffer, TextPos, CLIPBOARD_LIMIT,
+    char_to_byte_idx, classify_char, normalize_newlines, LineBreak, TextBuffer, TextPos,
+    CLIPBOARD_LIMIT,
 };
 use crate::huge::EditError;
 
@@ -179,7 +180,18 @@ impl TextBuffer {
         let tail = self.lines[self.cursor_line].split_off(byte_idx);
         self.cursor_line += 1;
         self.lines.insert(self.cursor_line, tail);
+        self.insert_line_break(self.cursor_line - 1);
         self.cursor_col = 0;
+    }
+
+    fn insert_line_break(&mut self, line: usize) {
+        let following = std::mem::replace(&mut self.breaks[line], LineBreak::Default);
+        self.breaks.insert(line + 1, following);
+    }
+
+    fn join_line_breaks(&mut self, first: usize, last: usize) {
+        self.breaks[first] = self.breaks[last];
+        self.breaks.drain(first + 1..=last);
     }
 
     /// Delete the character before the cursor (BackSpace / Ctrl+H).
@@ -213,6 +225,7 @@ impl TextBuffer {
         } else if row > 0 {
             self.edit_lines(row - 1..row + 1, |buf| {
                 let current = buf.lines.remove(row);
+                buf.join_line_breaks(row - 1, row);
                 buf.cursor_line -= 1;
                 buf.cursor_col = buf.line_char_len(buf.cursor_line);
                 buf.lines[buf.cursor_line].push_str(&current);
@@ -253,6 +266,7 @@ impl TextBuffer {
         } else if row + 1 < self.lines.len() {
             self.edit_lines(row..row + 2, |buf| {
                 let next = buf.lines.remove(row + 1);
+                buf.join_line_breaks(row, row + 1);
                 buf.lines[row].push_str(&next);
                 buf.mark_edited();
             });
@@ -291,6 +305,7 @@ impl TextBuffer {
                 buf.lines[0].clear();
             } else {
                 buf.lines.remove(row);
+                buf.breaks.remove(row);
             }
             buf.cursor_line = row.min(buf.lines.len() - 1);
             buf.cursor_col = buf.cursor_col.min(buf.line_char_len(buf.cursor_line));
@@ -505,6 +520,7 @@ impl TextBuffer {
         self.lines[start.0].push_str(&tail);
         if end.0 > start.0 {
             self.lines.drain(start.0 + 1..=end.0);
+            self.join_line_breaks(start.0, end.0);
         }
         self.cursor_line = start.0;
         self.cursor_col = start.1;
@@ -570,10 +586,12 @@ impl TextBuffer {
             return;
         }
         let next = self.cursor_line + 1;
-        self.edit_lines(next..next, |buf| {
+        // 元の行の直後の改行も更新するので、その行を履歴に含める。
+        self.edit_lines(next - 1..next, |buf| {
             buf.anchor = None;
             let line = buf.lines[buf.cursor_line].clone();
             buf.lines.insert(next, line);
+            buf.insert_line_break(next - 1);
             buf.cursor_line = next;
             buf.cursor_col = buf.cursor_col.min(buf.line_char_len(next));
             buf.mark_edited();

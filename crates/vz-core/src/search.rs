@@ -224,20 +224,7 @@ impl SearchPattern {
         if changed.is_empty() {
             return count;
         }
-        // 変わらない行は 1 回だけ複製する（元の行は Undo の履歴へ移る）
-        let mut output = Vec::with_capacity(buf.lines.len() + changed.len());
-        let mut next = 0;
-        for (i, replaced) in changed {
-            output.extend_from_slice(&buf.lines[next..i]);
-            if replaced.contains('\n') {
-                output.extend(replaced.split('\n').map(str::to_owned));
-            } else {
-                output.push(replaced);
-            }
-            next = i + 1;
-        }
-        output.extend_from_slice(&buf.lines[next..]);
-        buf.replace_all(output);
+        buf.replace_search_lines(changed);
         count
     }
 }

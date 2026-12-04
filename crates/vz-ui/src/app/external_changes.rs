@@ -83,7 +83,7 @@ impl VzEditorApp {
             .map(|(l, _)| l)
             .unwrap_or_default();
         let diff = diff::unified(&disk, self.buffers[u].buffer.text_lines(), 3);
-        if diff.is_empty() {
+        if diff.is_empty() && self.buffers[u].buffer.same_document_on_disk(&path) {
             // 内容が同じなら確認は要らない
             self.force_close_buffer(u);
             self.status_message = format!(
@@ -120,7 +120,6 @@ impl VzEditorApp {
                     format!("{name}: vz の編集内容は [無題] バッファに残しています（次回の復元でも確認します）");
             }
             Some(true) => {
-                let lines = self.buffers[u].buffer.text_lines().to_vec();
                 let f = match self.find_buffer_by_path(path) {
                     Some(f) => f,
                     None => {
@@ -131,9 +130,14 @@ impl VzEditorApp {
                         }
                     }
                 };
-                let buf = &mut self.buffers[f].buffer;
-                buf.replace_all(lines);
-                if let Err(e) = buf.save_to_path(path) {
+                let Ok([file, restored]) = self.buffers.get_disjoint_mut([f, u]) else {
+                    return;
+                };
+                let buf = &mut file.buffer;
+                if let Err(e) = buf
+                    .replace_from_buffer(&restored.buffer)
+                    .and_then(|()| buf.save_to_path(path))
+                {
                     self.switch_buffer_to(f);
                     self.status_message = format!(
                         "{name} に保存できません: {e}（vz の内容は [無題] に残しています）"

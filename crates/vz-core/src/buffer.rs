@@ -95,16 +95,82 @@ pub fn read_lines(path: &Path) -> io::Result<(Vec<String>, &'static str)> {
 
 /// `read_lines` に加えて、判定した文字コードも返す。
 pub fn read_document(path: &Path) -> io::Result<(Vec<String>, &'static str, TextEncoding)> {
+    let (doc, encoding) = load_document(path)?;
+    Ok((doc.lines, doc.line_ending, encoding))
+}
+
+fn load_document(path: &Path) -> io::Result<(NormalDocument, TextEncoding)> {
     let bytes = fs::read(path)?;
-    let encoding = TextEncoding::detect(&bytes, false);
-    let raw = encoding.decode(&bytes);
-    let line_ending = if raw.contains("\r\n") { "\r\n" } else { "\n" };
-    // split は常に 1 つ以上を返すので、空のファイルでも 1 行になる
-    let lines = normalize_newlines(&raw)
-        .split('\n')
-        .map(String::from)
-        .collect();
-    Ok((lines, line_ending, encoding))
+    let (encoding, text) = TextEncoding::decode_document(&bytes)?;
+    Ok((NormalDocument::parse(&text), encoding))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineBreak {
+    Default,
+    Lf,
+    CrLf,
+    Cr,
+}
+
+impl LineBreak {
+    fn as_str(self, default: &str) -> &str {
+        match self {
+            Self::Default => default,
+            Self::Lf => "\n",
+            Self::CrLf => "\r\n",
+            Self::Cr => "\r",
+        }
+    }
+}
+
+struct NormalDocument {
+    lines: Vec<String>,
+    breaks: Vec<LineBreak>,
+    line_ending: &'static str,
+}
+
+impl NormalDocument {
+    fn parse(text: &str) -> Self {
+        let mut lines = Vec::new();
+        let mut breaks = Vec::new();
+        let (mut lf, mut crlf, mut cr) = (0, 0, 0);
+        let mut start = 0;
+        let bytes = text.as_bytes();
+        let mut positions = memchr::memchr2_iter(b'\r', b'\n', bytes).peekable();
+        while let Some(end) = positions.next() {
+            lines.push(text[start..end].to_owned());
+            start = end + 1;
+            let ending = if bytes[end] == b'\n' {
+                lf += 1;
+                LineBreak::Lf
+            } else if positions.peek() == Some(&start) && bytes[start] == b'\n' {
+                positions.next();
+                start += 1;
+                crlf += 1;
+                LineBreak::CrLf
+            } else {
+                cr += 1;
+                LineBreak::Cr
+            };
+            breaks.push(ending);
+        }
+        // 末尾改行の後には空行を持つ。最終行自身には改行が無い。
+        lines.push(text[start..].to_owned());
+        breaks.push(LineBreak::Default);
+        let line_ending = if crlf > lf && crlf > cr {
+            "\r\n"
+        } else if cr > lf && cr > crlf {
+            "\r"
+        } else {
+            "\n"
+        };
+        Self {
+            lines,
+            breaks,
+            line_ending,
+        }
+    }
 }
 
 /// 行を `encoding` のバイト列にする（BOM と改行コードを含む）。
@@ -114,18 +180,51 @@ pub fn encode_lines(
     line_ending: &str,
     encoding: TextEncoding,
 ) -> io::Result<Vec<u8>> {
+    encode_document(lines, &[], line_ending, encoding)
+}
+
+fn encode_document(
+    lines: &[String],
+    breaks: &[LineBreak],
+    line_ending: &str,
+    encoding: TextEncoding,
+) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(lines.iter().map(|l| l.len() + 2).sum());
     out.extend_from_slice(encoding.bom());
-    for (i, line) in lines.iter().enumerate() {
-        if i > 0 {
-            out.extend_from_slice(line_ending.as_bytes());
-        }
+    let separators = std::iter::once("").chain(output_line_breaks(lines, breaks, line_ending));
+    for (i, (line, separator)) in lines.iter().zip(separators).enumerate() {
+        out.extend_from_slice(separator.as_bytes());
         let bytes = encoding
             .encode(line)
             .map_err(|e| unencodable_error(encoding, i, e))?;
         out.extend_from_slice(&bytes);
     }
     Ok(out)
+}
+
+fn output_line_breaks<'a>(
+    lines: &'a [String],
+    breaks: &'a [LineBreak],
+    default: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    let mut previous = "";
+    lines
+        .iter()
+        .take(lines.len().saturating_sub(1))
+        .enumerate()
+        .map(move |(i, line)| {
+            let ending = breaks
+                .get(i)
+                .map_or(default, |ending| ending.as_str(default));
+            // 空行の前後が CR と LF なら、CRLF 1個と解釈されないよう後ろを CRLF にする。
+            let output = if previous == "\r" && line.is_empty() && ending == "\n" {
+                "\r\n"
+            } else {
+                ending
+            };
+            previous = output;
+            output
+        })
 }
 
 /// 表せない文字のエラー（`line` は 0 始まり）。
@@ -159,6 +258,8 @@ pub const CLIPBOARD_LIMIT: u64 = 16 << 20;
 pub struct TextBuffer {
     /// 通常ファイルモードの行（巨大ファイルモードでは使わない）
     pub(crate) lines: Vec<String>,
+    /// 各行の直後にある改行。最終行の値は書き出さない。
+    breaks: Vec<LineBreak>,
     /// 巨大ファイルモードの文書
     huge: Option<HugeDoc>,
     /// 巨大ファイルで編集できなかった理由（画面側が取り出してステータスに出す）
@@ -199,6 +300,7 @@ impl TextBuffer {
     pub fn new() -> Self {
         Self {
             lines: vec![String::new()],
+            breaks: vec![LineBreak::Default],
             huge: None,
             error: None,
             typing_at: None,
@@ -221,9 +323,35 @@ impl TextBuffer {
     pub fn from_lines(lines: Vec<String>) -> Self {
         let mut buf = Self::new();
         if !lines.is_empty() {
+            buf.breaks = vec![LineBreak::Default; lines.len()];
             buf.lines = lines;
         }
         buf
+    }
+
+    /// UTF-8 の本文を、元の改行を保持した通常バッファにする。
+    pub fn from_text(text: &str) -> Self {
+        let doc = NormalDocument::parse(text);
+        Self {
+            lines: doc.lines,
+            breaks: doc.breaks,
+            line_ending: doc.line_ending,
+            ..Self::new()
+        }
+    }
+
+    /// 通常バッファの本文を UTF-8 で書き出す。一時保存・タブ移動で使う。
+    pub fn write_text(&self, mut out: impl io::Write) -> io::Result<()> {
+        let separators = std::iter::once("").chain(output_line_breaks(
+            &self.lines,
+            &self.breaks,
+            self.line_ending,
+        ));
+        for (line, separator) in self.lines.iter().zip(separators) {
+            out.write_all(separator.as_bytes())?;
+            out.write_all(line.as_bytes())?;
+        }
+        Ok(())
     }
 
     /// ファイルを開く。`HUGE_FILE_THRESHOLD` 以上なら巨大ファイルモードにする。
@@ -232,13 +360,14 @@ impl TextBuffer {
         if stamp.is_some_and(|(_, len)| len >= HUGE_FILE_THRESHOLD) {
             return Self::open_huge(path);
         }
-        let (lines, line_ending, encoding) = read_document(path)?;
+        let (doc, encoding) = load_document(path)?;
         Ok(Self {
-            lines,
+            lines: doc.lines,
+            breaks: doc.breaks,
             file_path: Some(path.to_path_buf()),
             revision: 1,
             encoding,
-            line_ending,
+            line_ending: doc.line_ending,
             disk_stamp: stamp,
             ..Self::new()
         })
@@ -353,13 +482,22 @@ impl TextBuffer {
         (now != known).then_some(now)
     }
 
-    /// ディスク上の内容がバッファの内容と同じか（改行コードの違いは無視）。読めなければ false。
+    /// ディスク上の本文と改行がバッファと同じか。読めなければ false。
     pub fn same_as_disk(&self) -> bool {
         let Some(path) = self.file_path.as_deref() else {
             return false;
         };
+        self.same_document_on_disk(path)
+    }
+
+    pub fn same_document_on_disk(&self, path: &Path) -> bool {
         // 巨大ファイルは読み比べない（変わったものとして扱う）
-        self.huge.is_none() && read_lines(path).is_ok_and(|(lines, _)| lines == self.lines)
+        self.huge.is_none()
+            && load_document(path).is_ok_and(|(doc, _)| {
+                doc.lines == self.lines
+                    && output_line_breaks(&self.lines, &self.breaks, self.line_ending)
+                        .eq(output_line_breaks(&doc.lines, &doc.breaks, doc.line_ending))
+            })
     }
 
     /// ファイルを読み直す（外部での変更の取り込み）。読む前の内容は Ctrl+Z で戻せる。
@@ -376,10 +514,10 @@ impl TextBuffer {
             return Ok(());
         }
         let stamp = file_stamp(&path);
-        let (lines, line_ending, encoding) = read_document(&path)?;
+        let (doc, encoding) = load_document(&path)?;
         self.mark_history_dirty();
-        self.replace_document_lines(lines, true);
-        self.line_ending = line_ending;
+        self.replace_document_lines(doc.lines, doc.breaks, true);
+        self.line_ending = doc.line_ending;
         self.encoding = encoding;
         self.disk_stamp = stamp;
         self.dirty = false;
@@ -398,7 +536,47 @@ impl TextBuffer {
         } else {
             lines
         };
-        self.replace_document_lines(lines, self.dirty);
+        let breaks = vec![LineBreak::Default; lines.len()];
+        self.replace_document_lines(lines, breaks, self.dirty);
+        self.dirty = true;
+        self.after_replace_all();
+    }
+
+    /// 復元した編集内容を取り込む。改行も復元元どおりに引き継ぐ。
+    pub fn replace_from_buffer(&mut self, source: &Self) -> io::Result<()> {
+        if self.huge.is_some() || source.huge.is_some() {
+            return Err(io::Error::other(
+                "巨大ファイルでは内容を丸ごと置き換えられません",
+            ));
+        }
+        self.replace_document_lines(source.lines.clone(), source.breaks.clone(), self.dirty);
+        self.line_ending = source.line_ending;
+        self.dirty = true;
+        self.after_replace_all();
+        Ok(())
+    }
+
+    /// 行ごとに検索して置換した結果を、1回のUndoで戻せるよう取り込む。
+    pub(crate) fn replace_search_lines(&mut self, changed: Vec<(usize, String)>) {
+        let mut lines = Vec::with_capacity(self.lines.len() + changed.len());
+        let mut breaks = Vec::with_capacity(lines.capacity());
+        let mut next = 0;
+        for (i, replaced) in changed {
+            lines.extend_from_slice(&self.lines[next..i]);
+            breaks.extend_from_slice(&self.breaks[next..i]);
+            if replaced.contains('\n') {
+                lines.extend(replaced.split('\n').map(str::to_owned));
+                breaks.resize(lines.len() - 1, LineBreak::Default);
+            } else {
+                lines.push(replaced);
+            }
+            // 元の行の直後の改行は、置換結果の最後の行へ引き継ぐ。
+            breaks.push(self.breaks[i]);
+            next = i + 1;
+        }
+        lines.extend_from_slice(&self.lines[next..]);
+        breaks.extend_from_slice(&self.breaks[next..]);
+        self.replace_document_lines(lines, breaks, self.dirty);
         self.dirty = true;
         self.after_replace_all();
     }
@@ -430,7 +608,7 @@ impl TextBuffer {
             self.finish_huge_save(path, encoding, rev);
             return Ok(());
         }
-        let content = encode_lines(&self.lines, self.line_ending, encoding)?;
+        let content = encode_document(&self.lines, &self.breaks, self.line_ending, encoding)?;
         fs::write(path, content)?;
         self.encoding = encoding;
         self.disk_stamp = file_stamp(path);
@@ -500,6 +678,52 @@ impl TextBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mixed_breaks_round_trip_through_replace_all_and_history() {
+        use crate::search::{SearchOptions, SearchPattern};
+
+        let dir = std::env::temp_dir().join(format!("vz-mixed-breaks-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixed.txt");
+        let original = b"a\r\nb\nc\r\nd\re";
+        fs::write(&path, original).unwrap();
+        let mut buf = TextBuffer::from_file(&path).unwrap();
+        buf.save_to_path(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+        let pattern = SearchPattern::new("b", &SearchOptions::default()).unwrap();
+        assert_eq!(pattern.replace_all(&mut buf, None, "b\nnew"), 1);
+        let replaced = b"a\r\nb\r\nnew\nc\r\nd\re";
+        buf.save_to_path(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), replaced);
+        assert!(buf.undo());
+        assert!(!buf.same_as_disk());
+        let mut text = Vec::new();
+        buf.write_text(&mut text).unwrap();
+        assert_eq!(text, original);
+        assert!(buf.redo());
+        assert!(buf.same_as_disk());
+        assert!(!buf.dirty);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn blank_line_between_cr_and_lf_survives_serialization() {
+        let mut buf = TextBuffer::from_text("a\rx\nb");
+        buf.set_cursor(1, 1);
+        buf.backspace();
+        let mut text = Vec::new();
+        buf.write_text(&mut text).unwrap();
+        assert_eq!(text, b"a\r\r\nb");
+        assert_eq!(
+            TextBuffer::from_text("a\r\r\nb").text_lines(),
+            ["a", "", "b"]
+        );
+        assert!(buf.undo());
+        text.clear();
+        buf.write_text(&mut text).unwrap();
+        assert_eq!(text, b"a\rx\nb");
+    }
 
     #[test]
     fn test_undo_history_cap_and_redo() {

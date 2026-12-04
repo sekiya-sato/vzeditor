@@ -1,6 +1,7 @@
 //! 利用者向けの状態の記録・復元と、リリースでも使うセッション処理。
 
 use super::*;
+use std::io::{BufWriter, Write};
 use std::time::{Duration, UNIX_EPOCH};
 
 pub(super) fn stamp_to_record(stamp: Option<FileStamp>) -> Option<(u64, u64)> {
@@ -183,7 +184,7 @@ impl VzEditorApp {
             // 衝突の確認待ちの無題バッファは、次の復元でも確認する
             if let Some(origin) = &slot.conflict_of {
                 let temp = session::temp_path(dir, idx);
-                fs::write(&temp, slot.buffer.text_lines().join("\n"))?;
+                write_buffer_text(&slot.buffer, &temp)?;
                 entries.push(SessionEntry {
                     kind: EntryKind::Conflict,
                     line: slot.buffer.cursor_line,
@@ -191,6 +192,7 @@ impl VzEditorApp {
                     markdown_view: false,
                     active,
                     crlf: slot.buffer.line_ending == "\r\n",
+                    payload_eol: Some(slot.buffer.line_ending),
                     encoding: None,
                     disk_stamp: None,
                     temp: Some(temp),
@@ -206,6 +208,7 @@ impl VzEditorApp {
                 markdown_view: slot.markdown.visible,
                 active,
                 crlf: buf.line_ending == "\r\n",
+                payload_eol: None,
                 encoding: None,
                 disk_stamp: None,
                 temp: None,
@@ -227,9 +230,10 @@ impl VzEditorApp {
                 entry.temp = Some(temp);
             } else if buf.dirty || buf.file_path.is_none() {
                 let temp = session::temp_path(dir, idx);
-                fs::write(&temp, buf.text_lines().join("\n"))?;
+                write_buffer_text(buf, &temp)?;
                 entry.kind = EntryKind::Unsaved;
                 entry.temp = Some(temp);
+                entry.payload_eol = Some(buf.line_ending);
                 // 元のファイルの文字コードと、読み込んだ時点の状態（外部変更の検知用）も戻す
                 entry.encoding = Some(buf.encoding.label().to_string());
                 entry.disk_stamp = stamp_to_record(buf.disk_stamp);
@@ -340,7 +344,9 @@ impl VzEditorApp {
                     let temp = e.temp.clone().unwrap_or_default();
                     match fs::read_to_string(&temp) {
                         Ok(text) => {
-                            let mut buf = unsaved_buffer(&text, e.crlf);
+                            let mut buf = restored_text_buffer(&text, e);
+                            buf.dirty = true;
+                            buf.revision = 1;
                             buf.file_path = e.path.clone();
                             if let Some(enc) =
                                 e.encoding.as_deref().and_then(TextEncoding::from_label)
@@ -383,7 +389,10 @@ impl VzEditorApp {
                     let origin = e.path.clone().unwrap_or_default();
                     match fs::read_to_string(&temp) {
                         Ok(text) => {
-                            self.add_buffer(unsaved_buffer(&text, e.crlf));
+                            let mut buf = restored_text_buffer(&text, e);
+                            buf.dirty = true;
+                            buf.revision = 1;
+                            self.add_buffer(buf);
                             self.cur_slot_mut().conflict_of = Some(origin.clone());
                             self.conflict_queue.push(origin);
                             if !defer_cleanup {
@@ -455,13 +464,23 @@ impl VzEditorApp {
     }
 }
 
-/// 一時保存した本文から、未保存（編集済み）のバッファを作る。
-fn unsaved_buffer(text: &str, crlf: bool) -> TextBuffer {
-    let mut buf = TextBuffer::from_lines(text.split('\n').map(String::from).collect());
-    buf.line_ending = if crlf { "\r\n" } else { "\n" };
-    buf.dirty = true;
-    buf.revision = 1;
-    buf
+pub(super) fn write_buffer_text(buf: &TextBuffer, path: &Path) -> std::io::Result<()> {
+    let mut out = BufWriter::new(fs::File::create(path)?);
+    buf.write_text(&mut out)?;
+    out.flush()
+}
+
+/// 新形式は本文の改行を保持し、旧形式は記録された CRLF フラグを使う。
+pub(super) fn restored_text_buffer(text: &str, entry: &SessionEntry) -> TextBuffer {
+    if let Some(eol) = entry.payload_eol {
+        let mut buf = TextBuffer::from_text(text);
+        buf.line_ending = eol;
+        buf
+    } else {
+        let mut buf = TextBuffer::from_lines(text.split('\n').map(String::from).collect());
+        buf.line_ending = if entry.crlf { "\r\n" } else { "\n" };
+        buf
+    }
 }
 
 /// ファイラー・ターミナル・ブラウザの保存項目。
@@ -473,6 +492,7 @@ pub(super) fn tool_entry(kind: EntryKind, active: bool, path: Option<PathBuf>) -
         markdown_view: false,
         active,
         crlf: false,
+        payload_eol: None,
         encoding: None,
         disk_stamp: None,
         temp: None,

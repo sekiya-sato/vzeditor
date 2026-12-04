@@ -235,7 +235,11 @@ mod tests {
 
     /// 以前の実装（ファイルを行に分けて 1 行ずつ照合）と同じ結果を作る。
     fn grep_by_lines(path: &Path, pattern: &SearchPattern, options: &GrepOptions) -> Vec<Hit> {
-        let (lines, _) = crate::buffer::read_lines(path).unwrap();
+        // Grep は照合用のデコードを使い、エディターで開くときの判定エラーとは分ける。
+        let bytes = fs::read(path).unwrap();
+        let text = TextEncoding::detect(&bytes, false).decode(&bytes);
+        let normalized = crate::buffer::normalize_newlines(&text);
+        let lines: Vec<_> = normalized.split('\n').collect();
         let mut out = Vec::new();
         if lines.iter().any(|line| line.contains('\0')) {
             return out;

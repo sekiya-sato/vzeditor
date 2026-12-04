@@ -46,6 +46,8 @@ pub struct SessionEntry {
     pub markdown_view: bool,
     pub active: bool,
     pub crlf: bool,
+    /// 一時保存の本文が元の改行を含む場合の既定改行。古い LF 正規化形式は None。
+    pub payload_eol: Option<&'static str>,
     /// 文字コードの名前（`TextEncoding::label`。Unsaved で元のファイルの文字コードを戻す）
     pub encoding: Option<String>,
     /// 読み込み・保存した時点のファイルの状態（更新時刻の UNIX ナノ秒, 長さ）。外部変更の検知用
@@ -67,25 +69,39 @@ fn flag(b: bool) -> &'static str {
 /// `改行[;文字コード[;更新時刻ns;長さ]]`（古い形式は `0` / `1` だけ）
 fn line_ending_field(e: &SessionEntry) -> String {
     let mut out = flag(e.crlf).to_string();
-    if let Some(enc) = &e.encoding {
+    if e.encoding.is_some() || e.payload_eol.is_some() {
         out.push(';');
-        out.push_str(enc);
+        out.push_str(e.encoding.as_deref().unwrap_or(""));
         if let Some((ns, len)) = e.disk_stamp {
             out.push_str(&format!(";{ns};{len}"));
+        } else if e.payload_eol.is_some() {
+            out.push_str(";;");
         }
+    }
+    if let Some(eol) = e.payload_eol {
+        out.push_str(match eol {
+            "\r\n" => ";crlf",
+            "\r" => ";cr",
+            _ => ";lf",
+        });
     }
     out
 }
 
-fn parse_line_ending_field(s: &str) -> (bool, Option<String>, Option<(u64, u64)>) {
+fn parse_line_ending_field(entry: &mut SessionEntry, s: &str) {
     let mut it = s.split(';');
-    let crlf = it.next() == Some("1");
-    let encoding = it.next().filter(|e| !e.is_empty()).map(String::from);
-    let stamp = match (it.next(), it.next()) {
+    entry.crlf = it.next() == Some("1");
+    entry.encoding = it.next().filter(|e| !e.is_empty()).map(String::from);
+    entry.disk_stamp = match (it.next(), it.next()) {
         (Some(ns), Some(len)) => ns.parse().ok().zip(len.parse().ok()),
         _ => None,
     };
-    (crlf, encoding, stamp)
+    entry.payload_eol = match it.next() {
+        Some("crlf") => Some("\r\n"),
+        Some("cr") => Some("\r"),
+        Some("lf") => Some("\n"),
+        _ => None,
+    };
 }
 
 fn path_field(p: &Option<PathBuf>) -> String {
@@ -146,19 +162,17 @@ pub fn parse(text: &str) -> Vec<SessionEntry> {
             _ => continue,
         };
         let opt = |s: &str| (!s.is_empty()).then(|| PathBuf::from(s));
-        let (crlf, encoding, disk_stamp) = parse_line_ending_field(f[5]);
-        let entry = SessionEntry {
+        let mut entry = SessionEntry {
             kind,
             line: f[1].parse().unwrap_or(0),
             col: f[2].parse().unwrap_or(0),
             markdown_view: f[3] == "1",
             active: f[4] == "1",
-            crlf,
-            encoding,
-            disk_stamp,
             temp: opt(f[6]),
             path: opt(f[7]),
+            ..SessionEntry::default()
         };
+        parse_line_ending_field(&mut entry, f[5]);
         let valid = match entry.kind {
             EntryKind::File => entry.path.is_some(),
             EntryKind::Unsaved => entry.temp.is_some(),
@@ -356,6 +370,7 @@ mod tests {
                 markdown_view: true,
                 active: false,
                 crlf: false,
+                payload_eol: None,
                 encoding: None,
                 disk_stamp: None,
                 temp: None,
@@ -368,6 +383,7 @@ mod tests {
                 markdown_view: false,
                 active: true,
                 crlf: true,
+                payload_eol: None,
                 encoding: Some("Shift_JIS".into()),
                 disk_stamp: Some((1_732_600_000_123_456_789, 1234)),
                 temp: Some(PathBuf::from("unsaved-1-0.txt")),
@@ -380,6 +396,7 @@ mod tests {
                 markdown_view: false,
                 active: false,
                 crlf: false,
+                payload_eol: None,
                 encoding: None,
                 disk_stamp: None,
                 temp: Some(PathBuf::from("unsaved-1-1.txt")),
@@ -392,6 +409,7 @@ mod tests {
                 markdown_view: false,
                 active: false,
                 crlf: true,
+                payload_eol: None,
                 encoding: None,
                 disk_stamp: None,
                 temp: Some(PathBuf::from("huge-1-2.vzedit")),
@@ -404,6 +422,7 @@ mod tests {
                 markdown_view: false,
                 active: true,
                 crlf: false,
+                payload_eol: None,
                 encoding: None,
                 disk_stamp: None,
                 temp: None,
@@ -416,6 +435,7 @@ mod tests {
                 markdown_view: false,
                 active: false,
                 crlf: false,
+                payload_eol: None,
                 encoding: None,
                 disk_stamp: None,
                 temp: None,
@@ -432,16 +452,30 @@ mod tests {
 
     #[test]
     fn test_line_ending_field_old_and_new() {
-        assert_eq!(parse_line_ending_field("1"), (true, None, None));
-        assert_eq!(parse_line_ending_field("0"), (false, None, None));
-        assert_eq!(
-            parse_line_ending_field("0;UTF-8 BOM"),
-            (false, Some("UTF-8 BOM".into()), None)
-        );
-        assert_eq!(
-            parse_line_ending_field("1;UTF-8;5;6"),
-            (true, Some("UTF-8".into()), Some((5, 6)))
-        );
+        for (field, expected) in [
+            ("1", (true, None, None, None)),
+            ("0", (false, None, None, None)),
+            ("0;UTF-8 BOM", (false, Some("UTF-8 BOM"), None, None)),
+            ("1;UTF-8;5;6", (true, Some("UTF-8"), Some((5, 6)), None)),
+            ("0;;;;cr", (false, None, None, Some("\r"))),
+            (
+                "1;UTF-8;5;6;crlf",
+                (true, Some("UTF-8"), Some((5, 6)), Some("\r\n")),
+            ),
+        ] {
+            let mut entry = SessionEntry::default();
+            parse_line_ending_field(&mut entry, field);
+            assert_eq!(
+                (
+                    entry.crlf,
+                    entry.encoding.as_deref(),
+                    entry.disk_stamp,
+                    entry.payload_eol
+                ),
+                expected
+            );
+            assert_eq!(line_ending_field(&entry), field);
+        }
     }
 
     #[test]

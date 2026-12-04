@@ -235,7 +235,7 @@ fn test_save_session_and_restore() {
     let saved_path = dir.join("a.txt");
     let dirty_path = dir.join("b.md");
     fs::write(&saved_path, "one\ntwo\nthree").unwrap();
-    fs::write(&dirty_path, "# old").unwrap();
+    fs::write(&dirty_path, "# old\r\nbody\nlast\r").unwrap();
     let session_dir = dir.join("session");
 
     let mut app = make_test_app();
@@ -256,7 +256,10 @@ fn test_save_session_and_restore() {
 
     app.save_session(&session_dir).unwrap();
     // パスのある未保存バッファも元ファイルには書き込まない。
-    assert_eq!(fs::read_to_string(&dirty_path).unwrap(), "# old");
+    assert_eq!(
+        fs::read_to_string(&dirty_path).unwrap(),
+        "# old\r\nbody\nlast\r"
+    );
     assert!(app.buffers[1].buffer.dirty);
 
     let mut app2 = make_test_app();
@@ -270,7 +273,12 @@ fn test_save_session_and_restore() {
     );
     assert_eq!(app2.buffers[0].buffer.cursor_pos(), (2, 3));
     assert!(app2.buffers[1].markdown.visible);
-    assert_eq!(app2.buffers[1].buffer.text_lines(), vec!["# old new"]);
+    let mut restored_text = Vec::new();
+    app2.buffers[1]
+        .buffer
+        .write_text(&mut restored_text)
+        .unwrap();
+    assert_eq!(restored_text, b"# old new\r\nbody\nlast\r");
     assert!(app2.buffers[1].buffer.dirty);
     let u2 = &app2.buffers[2].buffer;
     assert!(u2.file_path.is_none() && u2.dirty);

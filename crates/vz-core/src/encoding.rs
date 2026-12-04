@@ -1,8 +1,9 @@
 //! 文字コード（UTF-8・UTF-8 BOM・Shift_JIS）の判定・デコード・エンコード。
 
-use encoding_rs::{CoderResult, Decoder, Encoder, SHIFT_JIS};
+use encoding_rs::{CoderResult, Decoder, Encoder, EUC_JP, ISO_2022_JP, SHIFT_JIS};
 use std::borrow::Cow;
 use std::fmt;
+use std::io;
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 /// 巨大ファイルで文字コードの判定に使う先頭の大きさ
@@ -66,6 +67,53 @@ impl TextEncoding {
             Err(e) if truncated && e.error_len().is_none() => Self::Utf8,
             Err(_) => Self::ShiftJis,
         }
+    }
+
+    /// 通常ファイルの全文を判定し、置換文字を挿入せずにデコードする。
+    pub(crate) fn decode_document(bytes: &[u8]) -> io::Result<(Self, Cow<'_, str>)> {
+        let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
+        if bytes.starts_with(b"\xFF\xFE") || bytes.starts_with(b"\xFE\xFF") {
+            return Err(invalid(
+                "UTF-16 のファイルです。UTF-8 などに変換して開いてください",
+            ));
+        }
+        if memchr::memchr(0, bytes).is_some() {
+            return Err(invalid(
+                "NUL バイトを含みます。UTF-16 またはバイナリの可能性があります",
+            ));
+        }
+        if memchr::memchr(0x1B, bytes).is_some()
+            && bytes.windows(3).any(|w| matches!(w, b"\x1B$B" | b"\x1B$@"))
+            && ISO_2022_JP
+                .decode_without_bom_handling_and_without_replacement(bytes)
+                .is_some()
+        {
+            return Err(invalid(
+                "ISO-2022-JP の可能性があります。UTF-8 などに変換して開いてください",
+            ));
+        }
+        if let Some(body) = bytes.strip_prefix(UTF8_BOM) {
+            return std::str::from_utf8(body)
+                .map(|text| (Self::Utf8Bom, Cow::Borrowed(text)))
+                .map_err(|_| invalid("UTF-8 BOM の後に不正なバイトがあります"));
+        }
+        if let Ok(text) = std::str::from_utf8(bytes) {
+            return Ok((Self::Utf8, Cow::Borrowed(text)));
+        }
+        if let Some(text) = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes) {
+            return Ok((Self::ShiftJis, text));
+        }
+        if EUC_JP
+            .decode_without_bom_handling_and_without_replacement(bytes)
+            .is_some()
+        {
+            return Err(invalid(
+                "EUC-JP の可能性があります。UTF-8 などに変換して開いてください",
+            ));
+        }
+        Err(invalid(
+            "UTF-8 と Shift_JIS のどちらでも読み取れないバイトがあります",
+        ))
     }
 
     /// BOM を除いて UTF-8 の文字列にする（不正なバイトは U+FFFD）。
@@ -205,6 +253,30 @@ impl Transcoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strict_document_decode_rejects_unsupported_and_damaged_input() {
+        for (bytes, reason) in [
+            (&b"\xFF\xFEa\0"[..], "UTF-16"),
+            (&b"a\0b\0c\0"[..], "NUL"),
+            (&b"\x1B$B$3$s\x1B(B"[..], "ISO-2022-JP"),
+            (&b"\xB4\xC1\xBB\xFA"[..], "EUC-JP"),
+            (&b"\xEF\xBB\xBF\x82 "[..], "UTF-8 BOM"),
+            (&b"\x82 "[..], "読み取れない"),
+        ] {
+            let error = TextEncoding::decode_document(bytes).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+        let bytes = SHIFT_JIS.encode("ｶﾀｶﾅと日本語").0;
+        let (encoding, text) = TextEncoding::decode_document(&bytes).unwrap();
+        assert_eq!(encoding, TextEncoding::ShiftJis);
+        assert_eq!(text, "ｶﾀｶﾅと日本語");
+        assert_eq!(
+            TextEncoding::decode_document("\u{feff}日本語".as_bytes()).unwrap(),
+            (TextEncoding::Utf8Bom, Cow::Borrowed("日本語"))
+        );
+    }
 
     #[test]
     fn test_detect_decode_encode() {

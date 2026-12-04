@@ -268,7 +268,11 @@ impl VzEditorApp {
                 opened += 1;
                 first_opened.get_or_insert(self.active_buf);
             } else {
-                failed.push(file_name_or_path(&path));
+                failed.push(format!(
+                    "{} ({})",
+                    file_name_or_path(&path),
+                    self.status_message
+                ));
             }
         }
 
