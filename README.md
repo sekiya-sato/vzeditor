@@ -333,7 +333,7 @@ cargo build --release
 
 Windows では macOS 版のリンクと実行ができないため、手元では型チェックまで行い、テスト・ビルド・起動は GitHub Actions で確認します。
 
-型チェックには Clang と macOS SDK が必要です。`objc2-exception-helper` は Objective-C をコンパイルし、シンタックスハイライトで使う `onig_sys` は SDK の C ヘッダーを参照します。Visual Studio Installer で「Windows 用 C++ Clang コンパイラ」を追加し、SDK の場所を `SDKROOT` に指定して実行します（Clang のパスは VS 2026 Community の例）。
+型チェックには Clang と macOS SDK が必要です。`objc2-exception-helper` が Objective-C をコンパイルするためです（シンタックスハイライトは Rust だけで書かれた `fancy-regex` を使うので、C のビルドはありません）。Visual Studio Installer で「Windows 用 C++ Clang コンパイラ」を追加し、SDK の場所を `SDKROOT` に指定して実行します（Clang のパスは VS 2026 Community の例）。
 
 ```powershell
 $llvm = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\bin'
