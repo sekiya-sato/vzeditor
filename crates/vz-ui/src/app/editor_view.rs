@@ -1043,7 +1043,7 @@ impl VzEditorApp {
                 );
                 editor_painter.rect_filled(half, CornerRadius::ZERO, CURSOR_FILL);
             } else if blink_on {
-                editor_painter.rect_filled(cursor_rect, CornerRadius::ZERO, CURSOR_FILL);
+                // 挿入モード: 前の文字と今の文字の間に縦棒
                 editor_painter.line_segment(
                     [
                         Pos2::new(caret_x, caret_y + 1.0),
