@@ -249,7 +249,7 @@ impl VzEditorApp {
 
                 ui.label(
                     egui::RichText::new(
-                        "Rust + egui 製の高速ネイティブ GUI VZ 風エディター & 2画面ファイラー",
+                        "Rust + egui 製の高速ネイティブ GUI VZ 風エディター sakuraキー版",
                     )
                     .font(FontId::monospace(13.0))
                     .color(TEXT_WHITE),
