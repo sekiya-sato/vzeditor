@@ -119,7 +119,6 @@ impl VzEditorApp {
         let dirty = self.cur_buf().dirty;
         self.remember_return_mode();
         self.show_help = false;
-        self.prefix = PrefixKey::None;
         self.ime_preedit.clear();
         self.mode = AppMode::Browser;
         self.ensure_browser_tab();

@@ -1,11 +1,10 @@
-//! VZ 互換のキー処理と、エディター・ファイラーの操作の実行。
+//! エディターのキー入力の振り分けと、エディター・ファイラーの操作の実行。
 
 use super::function_keys::FKeyLayer;
 use super::*;
 
 impl VzEditorApp {
     pub(super) fn execute_editor_action(&mut self, action: EditorAction) {
-        self.prefix = PrefixKey::None;
         let in_md_view = self.is_markdown_view();
         match action {
             EditorAction::ToggleHelp => {
@@ -38,31 +37,8 @@ impl VzEditorApp {
                 } else {
                     self.cur_buf_mut().delete_current_line();
                     self.need_scroll_to_cursor = true;
-                    self.status_message = "現在行を削除しました (^Y)".to_string();
+                    self.status_message = "現在行を削除しました".to_string();
                 }
-            }
-            EditorAction::MoveWordLeft | EditorAction::MoveWordRight => {
-                let right = action == EditorAction::MoveWordRight;
-                if in_md_view {
-                    // Markdown ビューでは半ページ分スクロールする
-                    let step =
-                        (self.cur_slot().markdown.viewport_h * 0.5).max(self.line_height * 4.0);
-                    self.scroll_markdown_by(if right { step } else { -step });
-                } else {
-                    let buf = self.cur_buf_mut();
-                    if right {
-                        buf.move_word_right();
-                    } else {
-                        buf.move_word_left();
-                    }
-                    self.need_scroll_to_cursor = true;
-                }
-            }
-            EditorAction::SwitchToFiler => {
-                self.enter_filer();
-            }
-            EditorAction::SaveFile => {
-                self.trigger_save();
             }
             EditorAction::Cut => self.sakura_cut(),
             EditorAction::Copy => self.sakura_copy(),
@@ -279,7 +255,6 @@ impl VzEditorApp {
                         self.ime_preedit.clear();
                         if !in_md_view && !text.is_empty() {
                             self.record_macro_step(macros::MacroStep::Text(text.clone()));
-                            self.prefix = PrefixKey::None;
                             self.select_mode = false;
                             self.type_text(&text);
                             self.need_scroll_to_cursor = true;
@@ -291,56 +266,27 @@ impl VzEditorApp {
                     }
                 },
 
-                // egui_winit translates Ctrl+X to Event::Cut -> VZ diamond cursor DOWN (or MD scroll down)!
+                // egui_winit は Ctrl+X / Shift+Del を Event::Cut で届ける
                 Event::Cut => {
                     if !self.ime_preedit.is_empty() {
                         continue;
                     }
                     self.record_macro_step(macros::MacroStep::Cut);
                     suppress_text_this_frame = true;
-                    if self.is_sakura() {
-                        // Ctrl+X / Shift+Del
-                        self.sakura_cut();
-                        continue;
-                    }
-                    if self.prefix == PrefixKey::None {
-                        if in_md_view {
-                            self.scroll_markdown_by(self.line_height * 2.5);
-                        } else {
-                            self.cursor_down();
-                            self.need_scroll_to_cursor = true;
-                        }
-                    } else {
-                        self.prefix = PrefixKey::None;
-                        self.status_message.clear();
-                    }
+                    // Ctrl+X / Shift+Del
+                    self.sakura_cut();
                 }
 
-                // egui_winit translates Ctrl+C to Event::Copy -> supports Ctrl+Q+C (doc end).
+                // egui_winit は Ctrl+C / Ctrl+Ins を Event::Copy で届ける
                 Event::Copy => {
                     if !self.ime_preedit.is_empty() {
                         continue;
                     }
                     self.record_macro_step(macros::MacroStep::Copy(modifiers_now));
                     suppress_text_this_frame = true;
-                    if self.is_sakura() {
-                        // Ctrl+C / Ctrl+Ins（Ctrl+Shift+C はサクラでは C/C++ ヘッダを開く: 対象外）
-                        if !modifiers_now.shift {
-                            self.sakura_copy();
-                        }
-                        continue;
-                    }
-                    if self.prefix == PrefixKey::CtrlQ {
-                        self.prefix = PrefixKey::None;
-                        if in_md_view {
-                            self.scroll_markdown_to_bottom();
-                        } else {
-                            self.cur_buf_mut().move_doc_end();
-                            self.need_scroll_to_cursor = true;
-                        }
-                        self.status_message = "ファイル末尾へ移動 (^Q^C)".to_string();
-                    } else {
-                        self.prefix = PrefixKey::None;
+                    // Ctrl+C / Ctrl+Ins（Ctrl+Shift+C はサクラでは C/C++ ヘッダを開く: 対象外）
+                    if !modifiers_now.shift {
+                        self.sakura_copy();
                     }
                 }
 
@@ -350,20 +296,12 @@ impl VzEditorApp {
                     }
                     self.record_macro_step(macros::MacroStep::Paste(modifiers_now));
                     suppress_text_this_frame = true;
-                    if self.is_sakura() {
-                        if (modifiers_now.ctrl || modifiers_now.command) && modifiers_now.shift {
-                            // Ctrl+Shift+V: Markdown 編集 / ビュー切替（egui は貼り付けとして届ける）
-                            self.toggle_markdown_view();
-                        } else {
-                            // Ctrl+V / Shift+Ins（選択中は置き換え）
-                            self.sakura_paste_text(&text);
-                        }
-                        continue;
-                    }
-                    self.prefix = PrefixKey::None;
-                    if !in_md_view && !text.is_empty() {
-                        self.cur_buf_mut().insert_text(&text);
-                        self.need_scroll_to_cursor = true;
+                    if (modifiers_now.ctrl || modifiers_now.command) && modifiers_now.shift {
+                        // Ctrl+Shift+V: Markdown 編集 / ビュー切替（egui は貼り付けとして届ける）
+                        self.toggle_markdown_view();
+                    } else {
+                        // Ctrl+V / Shift+Ins（選択中は置き換え）
+                        self.sakura_paste_text(&text);
                     }
                 }
 
@@ -380,7 +318,7 @@ impl VzEditorApp {
 
                     let ctrl = modifiers.ctrl || modifiers.command;
 
-                    // キーマクロ（両方式共通。記録しない）
+                    // キーマクロ（記録しない）
                     if let Some(command) = macros::macro_key_command(key, modifiers, true) {
                         suppress_text_this_frame = true;
                         if !repeat && !self.key_macro.playing {
@@ -391,7 +329,7 @@ impl VzEditorApp {
                         }
                         continue;
                     }
-                    // F12: 「ファイル」メニューへ（両方式共通。キーマクロには記録しない）
+                    // F12: 「ファイル」メニューへ（キーマクロには記録しない）
                     if key == Key::F12 && !ctrl && !modifiers.alt && !modifiers.shift {
                         if !repeat {
                             self.execute_editor_action(EditorAction::OpenMenu);
@@ -405,13 +343,11 @@ impl VzEditorApp {
                         repeat,
                     });
 
-                    // F3 / Shift+F3: 次／前を検索（両方式共通）。
+                    // F3 / Shift+F3: 次／前を検索。
                     if key == Key::F3 && !modifiers.alt && !(ctrl && modifiers.shift) {
                         suppress_text_this_frame = true;
                         let layer = FKeyLayer::from_modifiers(modifiers);
-                        if let Some(action) =
-                            Self::editor_fkey_action(key, self.is_sakura(), in_md_view, layer)
-                        {
+                        if let Some(action) = Self::editor_fkey_action(key, layer) {
                             self.execute_editor_action(action);
                         }
                         continue;
@@ -423,9 +359,7 @@ impl VzEditorApp {
                         if !repeat && (shift_only || (!ctrl && !modifiers.alt && !modifiers.shift))
                         {
                             let layer = FKeyLayer::from_modifiers(modifiers);
-                            if let Some(action) =
-                                Self::editor_fkey_action(key, self.is_sakura(), in_md_view, layer)
-                            {
+                            if let Some(action) = Self::editor_fkey_action(key, layer) {
                                 self.execute_editor_action(action);
                                 if self.filer_modal.is_some() {
                                     return;
@@ -434,13 +368,12 @@ impl VzEditorApp {
                         }
                         continue;
                     }
-                    // Ctrl+W: ファイルを閉じる、Ctrl+Tab / Ctrl+Shift+Tab: バッファ切替（両方式共通）
+                    // Ctrl+W: ファイルを閉じる、Ctrl+Tab / Ctrl+Shift+Tab: バッファ切替
                     if ctrl
                         && !modifiers.alt
                         && (key == Key::Tab || (key == Key::W && !modifiers.shift))
                     {
                         suppress_text_this_frame = true;
-                        self.prefix = PrefixKey::None;
                         if key == Key::Tab {
                             self.switch_buffer_step(if modifiers.shift { -1 } else { 1 });
                         } else if !repeat {
@@ -460,308 +393,12 @@ impl VzEditorApp {
                         continue;
                     }
 
-                    // 0. サクラ互換のキー割り当て（VZ の処理は通らない）
-                    if self.is_sakura() {
-                        if self.handle_sakura_key(key, modifiers, in_md_view) {
-                            suppress_text_this_frame = true;
-                            if self.mode == AppMode::Filer || self.search.is_open() {
-                                return;
-                            }
-                        }
-                        continue;
-                    }
-
-                    // 選択中の Tab / Shift+Tab は選択行のインデント・逆インデント
-                    if key == Key::Tab
-                        && !ctrl
-                        && !modifiers.alt
-                        && !in_md_view
-                        && self.prefix == PrefixKey::None
-                        && self.cur_buf().has_selection()
-                    {
+                    // サクラ互換のキー割り当て
+                    if self.handle_sakura_key(key, modifiers, in_md_view) {
                         suppress_text_this_frame = true;
-                        self.cur_buf_mut().indent_selection(modifiers.shift);
-                        self.need_scroll_to_cursor = true;
-                        continue;
-                    }
-                    // 複数行にかかる選択中の Space / Shift+Space は SPACE インデント・逆インデント
-                    if key == Key::Space
-                        && !ctrl
-                        && !modifiers.alt
-                        && !in_md_view
-                        && self.prefix == PrefixKey::None
-                        && self.cur_buf_mut().space_indent_selection(modifiers.shift)
-                    {
-                        suppress_text_this_frame = true;
-                        self.need_scroll_to_cursor = true;
-                        continue;
-                    }
-
-                    // VZ の通常キー操作を再開するときは検索結果の選択を解除する。
-                    self.cur_buf_mut().clear_selection();
-
-                    // 1. Two-stroke VZ prefix keys (^Q, ^K)
-                    match self.prefix {
-                        PrefixKey::CtrlQ => {
-                            suppress_text_this_frame = true;
-                            self.prefix = PrefixKey::None;
-                            match key {
-                                Key::S => {
-                                    if !in_md_view {
-                                        self.cur_buf_mut().move_line_start();
-                                        self.need_scroll_to_cursor = true;
-                                        self.status_message = "行頭へ移動 (^Q^S)".to_string();
-                                    }
-                                }
-                                Key::D => {
-                                    if !in_md_view {
-                                        self.cur_buf_mut().move_line_end();
-                                        self.need_scroll_to_cursor = true;
-                                        self.status_message = "行末へ移動 (^Q^D)".to_string();
-                                    }
-                                }
-                                Key::R => {
-                                    if in_md_view {
-                                        self.scroll_markdown_to_top();
-                                    } else {
-                                        self.cur_buf_mut().move_doc_start();
-                                        self.need_scroll_to_cursor = true;
-                                    }
-                                    self.status_message = "ファイル先頭へ移動 (^Q^R)".to_string();
-                                }
-                                Key::C => {
-                                    if in_md_view {
-                                        self.scroll_markdown_to_bottom();
-                                    } else {
-                                        self.cur_buf_mut().move_doc_end();
-                                        self.need_scroll_to_cursor = true;
-                                    }
-                                    self.status_message = "ファイル末尾へ移動 (^Q^C)".to_string();
-                                }
-                                Key::Escape => {
-                                    self.status_message =
-                                        "コマンドをキャンセルしました".to_string();
-                                }
-                                _ => {
-                                    self.status_message = format!("未定義の ^Q コマンド: {key:?}");
-                                }
-                            }
-                            continue;
-                        }
-                        PrefixKey::CtrlK => {
-                            suppress_text_this_frame = true;
-                            self.prefix = PrefixKey::None;
-                            match key {
-                                Key::D => {
-                                    self.trigger_save();
-                                }
-                                Key::V => {
-                                    self.toggle_markdown_view();
-                                }
-                                Key::Q => {
-                                    self.enter_filer();
-                                    return;
-                                }
-                                Key::Escape => {
-                                    self.status_message =
-                                        "コマンドをキャンセルしました".to_string();
-                                }
-                                _ => {
-                                    self.status_message = format!("未定義の ^K コマンド: {key:?}");
-                                }
-                            }
-                            continue;
-                        }
-                        PrefixKey::None => {}
-                    }
-
-                    // 上で扱った組み合わせ以外の VZ の F キーは修飾キーを区別しない。
-                    let fkey_action = if key == Key::F3 {
-                        None
-                    } else {
-                        Self::editor_fkey_action(key, false, in_md_view, FKeyLayer::Normal)
-                    };
-                    if let Some(action) = fkey_action {
-                        suppress_text_this_frame = true;
-                        self.execute_editor_action(action);
-                        if self.mode == AppMode::Filer {
+                        if self.mode == AppMode::Filer || self.search.is_open() {
                             return;
                         }
-                        continue;
-                    }
-
-                    // 3. ESC: instant switch to 2-pane Filer! (Closes help first if open)
-                    if key == Key::Escape {
-                        suppress_text_this_frame = true;
-                        if self.cancel_huge_task() {
-                            // 巨大ファイルの検索・置換の実行中は中止だけ
-                        } else if self.show_help {
-                            self.show_help = false;
-                        } else {
-                            self.enter_filer();
-                            return;
-                        }
-                        continue;
-                    }
-
-                    // 3.5. Font size zoom (Ctrl++ / Ctrl+= / Ctrl+- / Ctrl+0)
-                    if self.handle_font_zoom_key(key, modifiers) {
-                        suppress_text_this_frame = true;
-                        continue;
-                    }
-
-                    // 4. VZ Ctrl-based bindings
-                    if ctrl && !modifiers.alt {
-                        let handled = match key {
-                            // 印刷（Markdown 切替は Alt+P・Ctrl+K→V）
-                            Key::P if !modifiers.shift => {
-                                self.open_print_dialog();
-                                true
-                            }
-                            // Diamond cursor: Ctrl+E / S / D / X (scroll in MD View)
-                            Key::E => {
-                                if in_md_view {
-                                    self.scroll_markdown_by(-self.line_height * 2.5);
-                                } else {
-                                    self.cursor_up();
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            Key::S => {
-                                if !in_md_view {
-                                    self.cur_buf_mut().move_left();
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            Key::D => {
-                                if !in_md_view {
-                                    self.cur_buf_mut().move_right();
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            Key::X => {
-                                if in_md_view {
-                                    self.scroll_markdown_by(self.line_height * 2.5);
-                                } else {
-                                    self.cursor_down();
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            // Word left / right: Ctrl+A / Ctrl+F
-                            Key::A => {
-                                if !in_md_view {
-                                    self.cur_buf_mut().move_word_left();
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            Key::F => {
-                                if !in_md_view {
-                                    self.cur_buf_mut().move_word_right();
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            // Delete current line: Ctrl+Y
-                            Key::Y => {
-                                if !in_md_view {
-                                    self.cur_buf_mut().delete_current_line();
-                                    self.need_scroll_to_cursor = true;
-                                    self.status_message = "現在行を削除しました (^Y)".to_string();
-                                }
-                                true
-                            }
-                            // Delete char at cursor: Ctrl+G
-                            Key::G => {
-                                if !in_md_view {
-                                    self.cur_buf_mut().delete_char_at_cursor();
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            // BackSpace: Ctrl+H
-                            Key::H => {
-                                if !in_md_view {
-                                    self.cur_buf_mut().backspace();
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            // Enter: Ctrl+M（Enter と同じく自動インデントの設定に従う）
-                            Key::M => {
-                                if !in_md_view {
-                                    self.insert_newline_key();
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            // Prefix keys: Ctrl+Q, Ctrl+K
-                            Key::Q => {
-                                self.prefix = PrefixKey::CtrlQ;
-                                self.status_message =
-                                    "^Q  [S:行頭  D:行末  R:先頭  C:末尾  ESC:取消]".to_string();
-                                true
-                            }
-                            Key::K => {
-                                self.prefix = PrefixKey::CtrlK;
-                                self.status_message =
-                                    "^K  [D:保存  V:MDビュー切替  Q:ファイラー  ESC:取消]"
-                                        .to_string();
-                                true
-                            }
-                            // Page up: Ctrl+R
-                            Key::R => {
-                                if in_md_view {
-                                    let step = self.md_page_step();
-                                    self.scroll_markdown_by(-step);
-                                } else {
-                                    let lines = self.last_visible_lines;
-                                    self.cur_buf_mut().move_page_up(lines);
-                                    self.need_scroll_to_cursor = true;
-                                }
-                                true
-                            }
-                            _ => false,
-                        };
-                        if handled {
-                            suppress_text_this_frame = true;
-                            continue;
-                        }
-                    }
-
-                    // 5. Standard navigation & editing keys
-                    if !ctrl && !modifiers.alt {
-                        if in_md_view {
-                            // サクラ互換と同じスクロール（Ctrl なし）
-                            self.md_view_key(key, false);
-                            continue;
-                        }
-                        let lines = self.last_visible_lines;
-                        match key {
-                            Key::ArrowUp => self.cursor_up(),
-                            Key::ArrowDown => self.cursor_down(),
-                            Key::ArrowLeft => self.cur_buf_mut().move_left(),
-                            Key::ArrowRight => self.cur_buf_mut().move_right(),
-                            Key::Home => self.cur_buf_mut().move_line_start(),
-                            Key::End => self.cur_buf_mut().move_line_end(),
-                            Key::PageUp => self.cur_buf_mut().move_page_up(lines),
-                            Key::PageDown => self.cur_buf_mut().move_page_down(lines),
-                            // Enter（Shift 付きも同じ）: 自動インデントの設定に従って改行
-                            Key::Enter => self.insert_newline_key(),
-                            Key::Backspace => self.cur_buf_mut().backspace(),
-                            Key::Delete => self.cur_buf_mut().delete_char_at_cursor(),
-                            Key::Tab => self.cur_buf_mut().insert_text("\t"),
-                            Key::Insert => {
-                                self.toggle_overwrite_mode();
-                                continue;
-                            }
-                            _ => continue,
-                        }
-                        self.need_scroll_to_cursor = true;
                     }
                 }
 
@@ -769,7 +406,6 @@ impl VzEditorApp {
                     if in_md_view
                         || suppress_text_this_frame
                         || !self.ime_preedit.is_empty()
-                        || self.prefix != PrefixKey::None
                         || modifiers_now.ctrl
                         || modifiers_now.command
                         || modifiers_now.alt

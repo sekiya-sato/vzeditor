@@ -472,16 +472,4 @@ impl VzEditorApp {
         buffer.set_cursor(row.line, row.start + chars_within_width(&seg_text, x));
         true
     }
-
-    pub(super) fn cursor_up(&mut self) {
-        if !self.move_cursor_row(-1) {
-            self.cur_buf_mut().move_up();
-        }
-    }
-
-    pub(super) fn cursor_down(&mut self) {
-        if !self.move_cursor_row(1) {
-            self.cur_buf_mut().move_down();
-        }
-    }
 }

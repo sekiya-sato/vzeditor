@@ -15,23 +15,22 @@ fn test_ctrl_p_prints_instead_of_markdown_toggle() {
         repeat: false,
         modifiers: ctrl,
     };
-    for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+    {
         let mut app = make_sakura_app("abc\n");
-        app.key_scheme = scheme;
         run_editor(&ctx, &mut app, ctrl, vec![ctrl_p.clone()]);
         // Markdown 切替ではなく印刷の確認（プリンターが無ければその旨を表示）
-        assert!(!app.is_markdown_view(), "{scheme:?}");
+        assert!(!app.is_markdown_view());
         let opened = matches!(app.filer_modal, Some(FilerModal::ConfirmPrint { .. }));
         assert!(
             opened || app.status_message.contains("プリンター"),
-            "{scheme:?}: {}",
+            "{}",
             app.status_message
         );
         // Markdown ビュー中の Ctrl+P も印刷
         app.filer_modal = None;
         app.toggle_markdown_view();
         run_editor(&ctx, &mut app, ctrl, vec![ctrl_p.clone()]);
-        assert!(app.is_markdown_view(), "{scheme:?}");
+        assert!(app.is_markdown_view());
     }
 }
 

@@ -158,7 +158,7 @@ fn test_close_buffer_confirm_three_choices() {
 }
 
 #[test]
-fn test_shift_f4_closes_buffer_in_both_schemes() {
+fn test_shift_f4_closes_buffer() {
     let shift = mods(false, true);
     for sakura in [false, true] {
         let mut app = if sakura {
@@ -841,9 +841,8 @@ fn test_delete_removes_selected_recent_entries_and_saves_history() {
     let newer_file = dir.join("b.txt");
     let newer_folder = dir.join("newer");
     let ctx = egui::Context::default();
-    for scheme in [KeyScheme::Vz, KeyScheme::Sakura] {
+    {
         let mut app = make_test_app();
-        app.key_scheme = scheme;
         app.history_file = Some(file.clone());
         app.record_history(&[
             Visit::File(&recent_file, "UTF-8"),

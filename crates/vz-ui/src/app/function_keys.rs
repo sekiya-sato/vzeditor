@@ -25,83 +25,38 @@ impl FKeyLayer {
 
 impl VzEditorApp {
     /// エディターの F キー欄（F1〜F12 の順のラベルと動作）。`layer` は押している修飾キー。
-    pub(super) fn editor_fkeys(
-        sakura: bool,
-        in_md_view: bool,
-        layer: FKeyLayer,
-    ) -> [(&'static str, EditorAction); 12] {
+    pub(super) fn editor_fkeys(layer: FKeyLayer) -> [(&'static str, EditorAction); 12] {
         use EditorAction::*;
         const NONE: (&str, EditorAction) = ("", Nop);
-        if sakura {
-            // サクラ互換の割り当て。未対応のキーは空欄。
-            let mut keys = [NONE; 12];
-            match layer {
-                FKeyLayer::Normal => {
-                    keys[..9].copy_from_slice(&[
-                        ("ヘルプ", ToggleHelp),
-                        ("新規", NewBuffer),
-                        ("次検索", RepeatSearch(false)),
-                        ("分割", ToggleSplit),
-                        NONE,
-                        ("選択", BeginSelect),
-                        ("切取", Cut),
-                        ("コピー", Copy),
-                        ("貼付", Paste),
-                    ]);
-                    keys[10] = ("特殊", CopySpecialLine);
-                    keys[11] = ("メニュー", OpenMenu);
-                }
-                FKeyLayer::Shift => {
-                    keys[2] = ("前検索", RepeatSearch(true));
-                    keys[3] = ("閉じる", CloseBuffer);
-                    keys[4] = ("強調切替", ToggleSearchHighlight);
-                    keys[7] = ("コピー", Copy);
-                    keys[9] = ("行複製", DuplicateLine);
-                }
-                FKeyLayer::Ctrl => {}
-                FKeyLayer::Alt => {
-                    keys[2] = ("貼付検索", FindClipboard);
-                    keys[3] = ("終了", Quit);
-                }
-            }
-            return keys;
-        }
-        let (f5, f7, f8) = if in_md_view {
-            ("末尾", "半頁上", "半頁下")
-        } else {
-            ("行末", "単語左", "単語右")
-        };
-        let mut keys = [
-            ("ヘルプ", ToggleHelp),
-            ("新規", NewBuffer),
-            ("次検索", RepeatSearch(false)),
-            ("分割", ToggleSplit),
-            (f5, MoveLineEnd),
-            ("行削除", DeleteLine),
-            (f7, MoveWordLeft),
-            (f8, MoveWordRight),
-            ("ファイラ", SwitchToFiler),
-            ("保存", SaveFile),
-            NONE,
-            NONE,
-        ];
+        // サクラ互換の割り当て。未対応のキーは空欄。
+        let mut keys = [NONE; 12];
         match layer {
+            FKeyLayer::Normal => {
+                keys[..9].copy_from_slice(&[
+                    ("ヘルプ", ToggleHelp),
+                    ("新規", NewBuffer),
+                    ("次検索", RepeatSearch(false)),
+                    ("分割", ToggleSplit),
+                    NONE,
+                    ("選択", BeginSelect),
+                    ("切取", Cut),
+                    ("コピー", Copy),
+                    ("貼付", Paste),
+                ]);
+                keys[10] = ("特殊", CopySpecialLine);
+                keys[11] = ("メニュー", OpenMenu);
+            }
             FKeyLayer::Shift => {
                 keys[2] = ("前検索", RepeatSearch(true));
                 keys[3] = ("閉じる", CloseBuffer);
                 keys[4] = ("強調切替", ToggleSearchHighlight);
+                keys[7] = ("コピー", Copy);
+                keys[9] = ("行複製", DuplicateLine);
             }
-            FKeyLayer::Ctrl => {
-                keys[2] = NONE;
-                keys[3] = NONE;
-            }
+            FKeyLayer::Ctrl => {}
             FKeyLayer::Alt => {
                 keys[2] = ("貼付検索", FindClipboard);
                 keys[3] = ("終了", Quit);
-            }
-            FKeyLayer::Normal => {
-                keys[10] = ("特殊", CopySpecialLine);
-                keys[11] = ("メニュー", OpenMenu);
             }
         }
         keys
@@ -130,14 +85,9 @@ impl VzEditorApp {
         keys
     }
 
-    pub(super) fn editor_fkey_action(
-        key: Key,
-        sakura: bool,
-        in_md_view: bool,
-        layer: FKeyLayer,
-    ) -> Option<EditorAction> {
+    pub(super) fn editor_fkey_action(key: Key, layer: FKeyLayer) -> Option<EditorAction> {
         let idx = fkey_index(key)?;
-        let action = Self::editor_fkeys(sakura, in_md_view, layer)[idx].1;
+        let action = Self::editor_fkeys(layer)[idx].1;
         (action != EditorAction::Nop).then_some(action)
     }
 

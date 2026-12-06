@@ -1,4 +1,4 @@
-//! 設定（背景・文字の不透明度、最前面固定、フォントサイズ、キー割り当て、折り返し、印刷、ウィンドウの位置とサイズ）の保存と読み込み。
+//! 設定（背景・文字の不透明度、最前面固定、フォントサイズ、折り返し、印刷、ウィンドウの位置とサイズ）の保存と読み込み。
 //!
 //! 保存先:
 //! - Windows: `%APPDATA%\vzeditor\settings.ini`
@@ -6,31 +6,6 @@
 //! - Linux:   `$XDG_CONFIG_HOME/vzeditor/settings.ini`（未設定時 `~/.config`）
 
 use std::path::PathBuf;
-
-/// キー割り当ての種類。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyScheme {
-    /// サクラエディタ互換（既定）
-    Sakura,
-    /// VZ Editor 互換（ダイヤモンドカーソル、^Q / ^K の2打鍵）
-    Vz,
-}
-
-impl KeyScheme {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            KeyScheme::Sakura => "sakura",
-            KeyScheme::Vz => "vz",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            KeyScheme::Sakura => "サクラ互換",
-            KeyScheme::Vz => "VZ互換",
-        }
-    }
-}
 
 /// 前回のウィンドウの位置とサイズ（前回のモニターで起動するため）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,7 +28,6 @@ pub struct Settings {
     pub text_opacity: u8,
     pub always_on_top: bool,
     pub font_size: f32,
-    pub key_scheme: KeyScheme,
     /// 長い行を折り返して表示する
     pub word_wrap: bool,
     /// 改行で行頭のタブ・半角スペースを引き継ぐ（既定オン）
@@ -78,7 +52,6 @@ impl Default for Settings {
             text_opacity: 100,
             always_on_top: false,
             font_size: 16.0,
-            key_scheme: KeyScheme::Sakura,
             word_wrap: false,
             auto_indent: true,
             line_numbers: true,
@@ -111,13 +84,6 @@ impl Settings {
                 "auto_indent" => s.auto_indent = value != "false",
                 "line_numbers" => s.line_numbers = value != "false",
                 "syntax_highlight" => s.syntax_highlight = value != "false",
-                "key_scheme" => {
-                    s.key_scheme = if value == "vz" {
-                        KeyScheme::Vz
-                    } else {
-                        KeyScheme::Sakura
-                    }
-                }
                 "font_size" => s.font_size = finite(value).unwrap_or(s.font_size),
                 "print_orientation" => s.print_landscape = value == "landscape",
                 "print_font_size" => s.print_font_size = value.parse().unwrap_or(s.print_font_size),
@@ -146,12 +112,11 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nkey_scheme={}\nword_wrap={}\nauto_indent={}\nline_numbers={}\nsyntax_highlight={}\n",
+            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nword_wrap={}\nauto_indent={}\nline_numbers={}\nsyntax_highlight={}\n",
             self.opacity,
             self.text_opacity,
             self.always_on_top,
             self.font_size,
-            self.key_scheme.as_str(),
             self.word_wrap,
             self.auto_indent,
             self.line_numbers,
@@ -239,7 +204,6 @@ mod tests {
             text_opacity: 60,
             always_on_top: true,
             font_size: 20.0,
-            key_scheme: KeyScheme::Vz,
             word_wrap: true,
             auto_indent: false,
             line_numbers: false,
@@ -294,13 +258,11 @@ window_height=500
 
     #[test]
     fn test_settings_parse_ignores_garbage() {
-        let s = Settings::parse("opacity=abc\nfoo=bar\nalways_on_top=true\n");
+        let s = Settings::parse("opacity=abc\nfoo=bar\nkey_scheme=vz\nalways_on_top=true\n");
         assert_eq!(s.opacity, 100);
         assert_eq!(s.text_opacity, 100);
         assert!(s.always_on_top);
         assert_eq!(s.font_size, 16.0);
-        // 既定はサクラ互換
-        assert_eq!(s.key_scheme, KeyScheme::Sakura);
         assert!(!s.word_wrap);
         // 自動インデントは既定オン
         assert!(s.auto_indent);

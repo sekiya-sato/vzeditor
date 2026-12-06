@@ -197,7 +197,6 @@ impl VzEditorApp {
         };
         split.active_top = !split.active_top;
         slot.swap_split_pane();
-        self.prefix = PrefixKey::None;
         self.select_mode = false;
         self.need_scroll_to_cursor = true;
     }

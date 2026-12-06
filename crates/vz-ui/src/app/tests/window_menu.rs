@@ -24,8 +24,7 @@ fn edit_menu_and_common_shortcut_switch_syntax_highlight() {
     assert!(!app.syntax_highlight);
 
     let modifiers = egui::Modifiers::ALT | egui::Modifiers::SHIFT;
-    for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
-        app.key_scheme = scheme;
+    {
         let was_enabled = app.syntax_highlight;
         let input = egui::RawInput {
             modifiers,
@@ -182,26 +181,23 @@ fn test_dynamic_window_title_formats() {
 }
 
 #[test]
-fn test_menu_navigation_and_vz_keybinding_protection() {
+fn test_menu_navigation_and_editor_keys_when_closed() {
     let mut app = make_test_app();
     let ctx = egui::Context::default();
 
-    // 1. When menu is closed, VZ Ctrl+E / Ctrl+X and ESC must work normally
+    // 1. When menu is closed, editor keys (↑) must work normally
     app.cur_buf_mut().set_cursor(1, 0);
-    let raw_ctrl_e = egui::RawInput {
+    let raw_up = egui::RawInput {
         events: vec![Event::Key {
-            key: Key::E,
+            key: Key::ArrowUp,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers {
-                ctrl: true,
-                ..Default::default()
-            },
+            modifiers: egui::Modifiers::NONE,
         }],
         ..Default::default()
     };
-    let _ = ctx.run(raw_ctrl_e, |ctx| app.handle_events(ctx));
+    let _ = ctx.run(raw_up, |ctx| app.handle_events(ctx));
     assert_eq!(app.cur_buf().cursor_line, 0);
 
     // 2. When menu is open, ESC closes the menu WITHOUT switching to Filer!
@@ -650,7 +646,7 @@ fn test_window_style_keys_do_not_overlap() {
     );
     assert_eq!(window_style_key_action(Key::F3, Some(Key::F3), ctrl), None);
 
-    // Alt+P: Markdown 切替（両方式共通）。Alt+Shift+P・Ctrl+P（印刷）は対象外。Alt+±は奪わない
+    // Alt+P: Markdown 切替。Alt+Shift+P・Ctrl+P（印刷）は対象外。Alt+±は奪わない
     assert_eq!(
         window_style_key_action(Key::P, Some(Key::P), alt),
         Some(MenuAction::ToggleMarkdownView)
@@ -660,7 +656,7 @@ fn test_window_style_keys_do_not_overlap() {
         None
     );
     assert_eq!(window_style_key_action(Key::P, Some(Key::P), ctrl), None);
-    // Alt+Shift+L: 行番号の表示切替（両方式共通）。Alt+L は行頭の空白削除、Ctrl+L（マクロの読み込み）は対象外
+    // Alt+Shift+L: 行番号の表示切替。Alt+L は行頭の空白削除、Ctrl+L（マクロの読み込み）は対象外
     assert_eq!(
         window_style_key_action(Key::H, Some(Key::H), alt_shift),
         Some(MenuAction::ToggleSyntaxHighlight)
@@ -691,7 +687,7 @@ fn test_window_style_keys_do_not_overlap() {
         window_style_key_action(Key::D, Some(Key::D), alt_shift),
         None
     );
-    // Alt+E: プロジェクトモード（両方式共通）。Alt+Shift+E・Ctrl+E は対象外
+    // Alt+E: プロジェクトモード。Alt+Shift+E・Ctrl+E は対象外
     assert_eq!(
         window_style_key_action(Key::E, Some(Key::E), alt),
         Some(MenuAction::ToggleProjectMode)
@@ -755,11 +751,10 @@ fn test_window_style_keys_do_not_overlap() {
 }
 
 #[test]
-fn test_f12_opens_file_menu_in_both_schemes_and_filer() {
+fn test_f12_opens_file_menu_and_filer() {
     let none = mods(false, false);
-    for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+    {
         let mut app = make_sakura_app("abc");
-        app.key_scheme = scheme;
         let ctx = egui::Context::default();
         run_editor(&ctx, &mut app, none, vec![key_with(Key::F12, none)]);
         assert_eq!(app.open_menu, Some(TopMenu::File));

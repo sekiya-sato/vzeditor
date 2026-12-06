@@ -27,42 +27,18 @@ impl VzEditorApp {
         }
     }
 
-    pub(super) fn menu_copy(&mut self, ctx: &egui::Context) {
+    pub(super) fn menu_copy(&mut self) {
         if self.mode != AppMode::Editor {
             return;
         }
-        if self.is_sakura() {
-            self.sakura_copy();
-            return;
-        }
-        let text = if self.is_markdown_view() {
-            self.cur_buf().text_lines().join(self.cur_buf().line_ending)
-        } else {
-            self.cur_buf().current_line_str().to_string()
-        };
-        self.internal_clipboard = text.clone();
-        ctx.copy_text(text);
-        self.status_message = if self.is_markdown_view() {
-            "ドキュメント全体をクリップボードへコピーしました".to_string()
-        } else {
-            "現在行をクリップボードへコピーしました".to_string()
-        };
+        self.sakura_copy();
     }
 
-    pub(super) fn menu_cut(&mut self, ctx: &egui::Context) {
+    pub(super) fn menu_cut(&mut self) {
         if self.mode != AppMode::Editor || self.is_markdown_view() {
             return;
         }
-        if self.is_sakura() {
-            self.sakura_cut();
-            return;
-        }
-        let line = self.cur_buf().current_line_str().to_string();
-        self.internal_clipboard = line.clone();
-        ctx.copy_text(line);
-        self.cur_buf_mut().delete_current_line();
-        self.need_scroll_to_cursor = true;
-        self.status_message = "現在行を切り取りました".to_string();
+        self.sakura_cut();
     }
 
     pub(super) fn menu_paste(&mut self) {
@@ -86,7 +62,6 @@ impl VzEditorApp {
         let in_editor = self.mode == AppMode::Editor;
         let in_md_view = self.is_markdown_view();
         let can_edit = in_editor && !in_md_view;
-        let sakura = self.is_sakura();
         let split_on = in_editor && self.cur_slot().split.is_some();
         let can_send = self.pending_send.is_none();
         let send_item = |label: &'static str,
@@ -106,37 +81,30 @@ impl VzEditorApp {
             enabled: can_send,
         };
         let macro_ok = macros::macro_mode(self.mode);
-        let sc = |sakura_key: &'static str, vz_key: &'static str| {
-            if sakura {
-                sakura_key
-            } else {
-                vz_key
-            }
-        };
 
         match menu {
             TopMenu::File => vec![
                 MenuEntry::Item {
                     label: "新規作成",
-                    shortcut: sc("Ctrl+N", "F2"),
+                    shortcut: "Ctrl+N",
                     action: MenuAction::NewBuffer,
                     enabled: true,
                 },
                 MenuEntry::Item {
                     label: "ファイルを開く...",
-                    shortcut: sc("Ctrl+O", ""),
+                    shortcut: "Ctrl+O",
                     action: MenuAction::OpenFile,
                     enabled: true,
                 },
                 MenuEntry::Item {
                     label: "上書き保存",
-                    shortcut: sc("Ctrl+S", "^K^D / F10"),
+                    shortcut: "Ctrl+S",
                     action: MenuAction::SaveFile,
                     enabled: true,
                 },
                 MenuEntry::Item {
                     label: "名前を付けて保存...",
-                    shortcut: sc("Ctrl+Shift+S", ""),
+                    shortcut: "Ctrl+Shift+S",
                     action: MenuAction::SaveAs,
                     enabled: true,
                 },
@@ -186,7 +154,7 @@ impl VzEditorApp {
                     } else {
                         "エディタ画面へ戻る"
                     },
-                    shortcut: sc("Esc", "ESC / F9"),
+                    shortcut: "Esc",
                     action: MenuAction::ToggleFiler,
                     enabled: true,
                 },
@@ -199,7 +167,7 @@ impl VzEditorApp {
                 },
                 MenuEntry::Item {
                     label: "終了",
-                    shortcut: sc("Alt+F4", "^K^Q"),
+                    shortcut: "Alt+F4",
                     action: MenuAction::Quit,
                     enabled: true,
                 },
@@ -207,36 +175,30 @@ impl VzEditorApp {
             TopMenu::Edit => vec![
                 MenuEntry::Item {
                     label: "元に戻す (Undo)",
-                    shortcut: sc("Ctrl+Z", ""),
+                    shortcut: "Ctrl+Z",
                     action: MenuAction::Undo,
                     enabled: can_edit && self.cur_buf().can_undo(),
                 },
                 MenuEntry::Item {
                     label: "やり直し (Redo)",
-                    shortcut: sc("Ctrl+Y", ""),
+                    shortcut: "Ctrl+Y",
                     action: MenuAction::Redo,
                     enabled: can_edit && self.cur_buf().can_redo(),
                 },
                 MenuEntry::Separator,
                 MenuEntry::Item {
-                    label: if sakura {
-                        "切り取り"
-                    } else {
-                        "切り取り (現在行)"
-                    },
-                    shortcut: sc("Ctrl+X", ""),
+                    label: "切り取り",
+                    shortcut: "Ctrl+X",
                     action: MenuAction::Cut,
                     enabled: can_edit,
                 },
                 MenuEntry::Item {
                     label: if in_md_view {
                         "コピー (全文)"
-                    } else if sakura {
-                        "コピー"
                     } else {
-                        "コピー (現在行)"
+                        "コピー"
                     },
-                    shortcut: sc("Ctrl+C", ""),
+                    shortcut: "Ctrl+C",
                     action: MenuAction::Copy,
                     enabled: in_editor,
                 },
@@ -254,14 +216,14 @@ impl VzEditorApp {
                 },
                 MenuEntry::Item {
                     label: "すべて選択",
-                    shortcut: sc("Ctrl+A", ""),
+                    shortcut: "Ctrl+A",
                     action: MenuAction::SelectAll,
-                    enabled: can_edit && sakura,
+                    enabled: can_edit,
                 },
                 MenuEntry::Separator,
                 MenuEntry::Item {
                     label: "現在行の削除",
-                    shortcut: sc("Ctrl+Shift+E", "Ctrl+Y"),
+                    shortcut: "Ctrl+Shift+E",
                     action: MenuAction::DeleteLine,
                     enabled: can_edit,
                 },
@@ -271,7 +233,7 @@ impl VzEditorApp {
                     } else {
                         "行頭へ移動"
                     },
-                    shortcut: sc("Home", "^Q^S"),
+                    shortcut: "Home",
                     action: MenuAction::MoveLineStart,
                     enabled: in_editor,
                 },
@@ -281,7 +243,7 @@ impl VzEditorApp {
                     } else {
                         "行末へ移動"
                     },
-                    shortcut: sc("End", "^Q^D / F5"),
+                    shortcut: "End",
                     action: MenuAction::MoveLineEnd,
                     enabled: in_editor,
                 },
@@ -355,7 +317,7 @@ impl VzEditorApp {
             TopMenu::Search => vec![
                 MenuEntry::Item {
                     label: "検索…",
-                    shortcut: sc("Ctrl+F", "Alt+F"),
+                    shortcut: "Ctrl+F",
                     action: MenuAction::OpenSearch(SearchDialog::Find),
                     enabled: in_editor,
                 },
@@ -396,19 +358,19 @@ impl VzEditorApp {
                 MenuEntry::Separator,
                 MenuEntry::Item {
                     label: "置換…",
-                    shortcut: sc("Ctrl+R", "Alt+R"),
+                    shortcut: "Ctrl+R",
                     action: MenuAction::OpenSearch(SearchDialog::Replace),
                     enabled: in_editor,
                 },
                 MenuEntry::Item {
                     label: "Grep…",
-                    shortcut: sc("Ctrl+G", "Alt+G"),
+                    shortcut: "Ctrl+G",
                     action: MenuAction::OpenSearch(SearchDialog::Grep),
                     enabled: in_editor,
                 },
                 MenuEntry::Item {
                     label: "指定行へジャンプ…",
-                    shortcut: sc("Ctrl+J", "Alt+J"),
+                    shortcut: "Ctrl+J",
                     action: MenuAction::OpenSearch(SearchDialog::Jump),
                     enabled: in_editor,
                 },
@@ -446,7 +408,7 @@ impl VzEditorApp {
                     } else {
                         "Markdown Viewモードへ"
                     },
-                    shortcut: sc("Ctrl+Shift+V / Alt+P", "Alt+P / ^K^V"),
+                    shortcut: "Ctrl+Shift+V / Alt+P",
                     action: MenuAction::ToggleMarkdownView,
                     enabled: in_editor,
                 },
@@ -616,17 +578,6 @@ impl VzEditorApp {
                     ],
                 },
                 MenuEntry::Separator,
-                MenuEntry::Item {
-                    label: if sakura {
-                        "キー割り当て: サクラ互換 → VZ互換へ切替"
-                    } else {
-                        "キー割り当て: VZ互換 → サクラ互換へ切替"
-                    },
-                    shortcut: "",
-                    action: MenuAction::ToggleKeyScheme,
-                    enabled: true,
-                },
-                MenuEntry::Separator,
                 MenuEntry::Submenu {
                     label: "他アプリ連携",
                     items: vec![
@@ -794,7 +745,6 @@ impl VzEditorApp {
     }
 
     pub(super) fn open_top_menu(&mut self, menu: TopMenu) {
-        self.prefix = PrefixKey::None;
         if menu == TopMenu::File {
             self.reload_history();
         }
@@ -807,7 +757,6 @@ impl VzEditorApp {
     pub(super) fn execute_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
         self.open_menu = None;
         self.open_submenu = None;
-        self.prefix = PrefixKey::None;
         match action {
             MenuAction::NewBuffer => self.new_empty_buffer(),
             MenuAction::OpenFile => self.trigger_open(),
@@ -827,8 +776,8 @@ impl VzEditorApp {
             MenuAction::SaveStateAndQuit => self.save_state_and_quit(ctx),
             MenuAction::Undo => self.menu_undo(),
             MenuAction::Redo => self.menu_redo(),
-            MenuAction::Cut => self.menu_cut(ctx),
-            MenuAction::Copy => self.menu_copy(ctx),
+            MenuAction::Cut => self.menu_cut(),
+            MenuAction::Copy => self.menu_copy(),
             MenuAction::CopySpecialLine => self.copy_special_line(),
             MenuAction::Paste => self.menu_paste(),
             MenuAction::DeleteLine => self.execute_editor_action(EditorAction::DeleteLine),
@@ -894,7 +843,6 @@ impl VzEditorApp {
             MenuAction::NewSessionCodex => {
                 self.start_send(SendTarget::CodexNewSession, SendOptions::default())
             }
-            MenuAction::ToggleKeyScheme => self.toggle_key_scheme(),
             MenuAction::ToggleWordWrap => self.toggle_word_wrap(),
             MenuAction::ToggleSplit => self.toggle_split(),
             MenuAction::SwitchSplitPane => self.switch_split_pane(),

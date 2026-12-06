@@ -47,7 +47,6 @@ impl VzEditorApp {
         let cwd = self.terminal_work_dir();
         self.remember_return_mode();
         self.show_help = false;
-        self.prefix = PrefixKey::None;
         self.ime_preedit.clear();
         if !self.terminal.as_ref().is_some_and(Terminal::is_running)
             && !self.start_terminal(ctx, &cwd)
@@ -500,7 +499,7 @@ impl CellStyle {
     }
 }
 
-/// Ctrl+Tab: ターミナルから元の画面へ戻るキー（両方式共通）。
+/// Ctrl+Tab: ターミナルから元の画面へ戻るキー。
 fn is_terminal_back_key(event: &Event) -> bool {
     matches!(
         event,

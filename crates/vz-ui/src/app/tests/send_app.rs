@@ -142,7 +142,7 @@ fn test_send_prefix_keys() {
     assert_eq!(send_target_for_key(Key::P, true, false), None);
     assert_eq!(send_target_for_key(Key::V, true, false), None);
     assert_eq!(send_target_for_key(Key::D, false, false), None);
-    // Alt+P は Markdown 切替（両方式共通）。Alt+C の後の P は handle_send_keys が先に取る
+    // Alt+P は Markdown 切替。Alt+C の後の P は handle_send_keys が先に取る
     assert_eq!(
         window_style_key_action(
             Key::P,

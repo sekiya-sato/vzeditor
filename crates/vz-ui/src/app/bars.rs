@@ -78,34 +78,13 @@ impl VzEditorApp {
                                     .corner_radius(CornerRadius::same(2)),
                                 )
                                 .on_hover_text(
-                                    "クリックまたは Alt+P（サクラ互換は Ctrl+Shift+V も、VZ 互換は Ctrl+K+V も）で Markdown 編集/ビュー切替",
+                                    "クリックまたは Alt+P・Ctrl+Shift+V で Markdown 編集/ビュー切替",
                                 );
                             if md_resp.clicked() {
                                 toggle_md_clicked = true;
                             }
                         }
 
-                        // Prefix key badge (^Q / ^K)
-                        if self.prefix != PrefixKey::None {
-                            ui.add_space(8.0);
-                            let ptext = match self.prefix {
-                                PrefixKey::CtrlQ => "^Q",
-                                PrefixKey::CtrlK => "^K",
-                                PrefixKey::None => "",
-                            };
-                            egui::Frame::NONE
-                                .fill(TEXT_AMBER)
-                                .corner_radius(CornerRadius::same(2))
-                                .inner_margin(egui::Margin::symmetric(5, 1))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(ptext)
-                                            .font(FontId::monospace(13.0))
-                                            .strong()
-                                            .color(STATUS_BADGE_FG),
-                                    );
-                                });
-                        }
 
                         // キーマクロの記録中
                         if self.is_recording_macro() {
@@ -570,7 +549,7 @@ impl VzEditorApp {
 
     pub(super) fn render_editor_fkey_bar(&mut self, ctx: &egui::Context) {
         let layer = FKeyLayer::current(ctx);
-        let keys = Self::editor_fkeys(self.is_sakura(), self.is_markdown_view(), layer);
+        let keys = Self::editor_fkeys(layer);
         match Self::paint_fkey_bar(ctx, &keys, layer, FKEY_NUM_BG) {
             Some(EditorAction::Quit) => self.request_quit(ctx),
             Some(action) => self.execute_editor_action(action),
@@ -882,7 +861,7 @@ mod tests {
                 .map(|(i, (_, a))| (i, *a))
                 .collect()
         };
-        let sakura = |layer| VzEditorApp::editor_fkeys(true, false, layer);
+        let sakura = |layer| VzEditorApp::editor_fkeys(layer);
         assert_eq!(
             assigned(&sakura(FKeyLayer::Shift)),
             vec![
@@ -898,21 +877,6 @@ mod tests {
             assigned(&sakura(FKeyLayer::Alt)),
             vec![(2, FindClipboard), (3, Quit)]
         );
-        for md in [false, true] {
-            let vz = |layer| VzEditorApp::editor_fkeys(false, md, layer);
-            let normal = vz(FKeyLayer::Normal);
-            assert_eq!(normal[2].1, RepeatSearch(false));
-            assert_eq!(normal[3].1, ToggleSplit);
-            assert_eq!(vz(FKeyLayer::Shift)[2].1, RepeatSearch(true));
-            assert_eq!(vz(FKeyLayer::Shift)[3], ("閉じる", CloseBuffer));
-            assert_eq!(vz(FKeyLayer::Shift)[4], ("強調切替", ToggleSearchHighlight));
-            assert_eq!(normal[4].1, MoveLineEnd);
-            assert_eq!(vz(FKeyLayer::Ctrl)[2].1, Nop);
-            assert_eq!(vz(FKeyLayer::Ctrl)[3].1, Nop);
-            assert_eq!(vz(FKeyLayer::Ctrl)[4], normal[4]);
-            assert_eq!(vz(FKeyLayer::Alt)[2].1, FindClipboard);
-            assert_eq!(vz(FKeyLayer::Alt)[3].1, Quit);
-        }
         assert_eq!(sakura(FKeyLayer::Normal)[2].1, RepeatSearch(false));
         assert_eq!(sakura(FKeyLayer::Normal)[3].1, ToggleSplit);
         let filer_alt = VzEditorApp::filer_fkeys(FKeyLayer::Alt);

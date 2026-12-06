@@ -640,7 +640,6 @@ impl VzEditorApp {
             && !self.search.is_open()
             && self.inline_prompt.is_none();
         if can_click {
-            let sakura = self.is_sakura();
             let shift_held = ctx.input(|i| i.modifiers.shift);
             // 画面上の位置 → (行, 文字位置)
             let hit = |this: &Self, pos: Pos2| -> TextPos {
@@ -689,13 +688,12 @@ impl VzEditorApp {
                 (target_line, base + target_col)
             };
 
-            if sakura && response.drag_started() {
+            if response.drag_started() {
                 let origin = ctx
                     .input(|i| i.pointer.press_origin())
                     .or(response.interact_pointer_pos());
                 if let Some(origin) = origin.filter(|p| editor_rect.contains(*p)) {
                     let pos = hit(self, origin);
-                    self.prefix = PrefixKey::None;
                     self.select_mode = false;
                     let buf = self.cur_buf_mut();
                     if shift_held {
@@ -706,7 +704,7 @@ impl VzEditorApp {
                     buf.set_cursor(pos.0, pos.1);
                 }
             }
-            if sakura && response.dragged() && self.cur_buf().anchor.is_some() {
+            if response.dragged() && self.cur_buf().anchor.is_some() {
                 if let Some(pointer) = response.interact_pointer_pos() {
                     let pos = hit(self, pointer);
                     self.cur_buf_mut().set_cursor(pos.0, pos.1);
@@ -718,28 +716,25 @@ impl VzEditorApp {
                 .interact_pointer_pos()
                 .filter(|p| editor_rect.contains(*p))
             {
-                // ダブルクリックで単語、トリプルクリックで1行を選択（両方式）。
+                // ダブルクリックで単語、トリプルクリックで1行を選択。
                 // カーソルは選択の先頭に置き、選択の終端（次の行など）へ動かさない
                 if response.triple_clicked() {
                     let pos = hit(self, pointer);
-                    self.prefix = PrefixKey::None;
                     self.select_mode = false;
                     let buf = self.cur_buf_mut();
                     let (start, end) = buf.line_range(pos.0);
                     buf.select_range(end, start);
                 } else if response.double_clicked() {
                     let pos = hit(self, pointer);
-                    self.prefix = PrefixKey::None;
                     self.select_mode = false;
                     let buf = self.cur_buf_mut();
                     let (start, end) = buf.word_range_at(pos);
                     buf.select_range((pos.0, end), (pos.0, start));
                 } else if response.clicked() {
                     let pos = hit(self, pointer);
-                    self.prefix = PrefixKey::None;
                     self.select_mode = false;
                     let buf = self.cur_buf_mut();
-                    if sakura && shift_held {
+                    if shift_held {
                         buf.begin_selection_if_none();
                     } else {
                         buf.clear_selection();

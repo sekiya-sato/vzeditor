@@ -9,7 +9,7 @@
 - vz-ui 以外は egui に依存させない。空のクレートを作らず、同じ層はモジュールで分ける。
 - OS 依存は vz-platform に置き（日本語フォントは vz-ui の `fonts`）、`cfg` で分けて他 OS のビルドを壊さない。
 - 背景色は `bg(色)`、文字透過パネル内は `bg_painter()`。ダイアログ・メニューは不透明。新しいメインパネルは先頭で `ui.multiply_opacity(window_style::text_alpha())`。
-- キー操作の追加・変更はサクラ互換・VZ 互換の両方を決め、キー対比・README・基本設計・F1 ヘルプ・メニューを揃える。両方式共通は Alt / Alt+Shift 系で、`window_style_key_action` と `test_window_style_keys_do_not_overlap` に加える。
+- キー割り当てはサクラ互換のみ（VZ 互換は廃止）。キー操作の追加・変更はキー対比・README・基本設計・F1 ヘルプ・メニューを揃える。Alt / Alt+Shift 系は `window_style_key_action` と `test_window_style_keys_do_not_overlap` に加える。
 - Ctrl+X/C/V（Shift 付き含む）・Shift+Del・Ctrl+Ins・Shift+Ins は egui が Cut/Copy/Paste イベントで届けるので、`handle_editor_events` のイベント側で扱う。
 - `clone()`・`Arc`/`Mutex`・`unwrap()`・`Box`・`unsafe`・`#[allow]`・String 変換・ジェネリクス・async は必要なときだけ。
 - `cargo fmt` は変更したファイルだけ。
@@ -20,7 +20,7 @@
 
 - ビルドは PowerShell（Git Bash は別の `link.exe` でリンク失敗）。`cargo` が無ければ `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`。
 - 他 OS の型チェック: `--target x86_64-unknown-linux-gnu` / `aarch64-apple-darwin`（macOS は Clang 設定が要る。README「macOS での検証」）。GNU ツールチェーンは使わない。
-- アプリのテスト（`crates/vz-ui/src/app/tests/`。補助関数は `mod.rs`、機能ごとにファイルを分ける）は `make_test_app()`（VZ 互換）/ `make_sakura_app()` + `run_editor()` を使い、利用者の設定を書き換えない。
+- アプリのテスト（`crates/vz-ui/src/app/tests/`。補助関数は `mod.rs`、機能ごとにファイルを分ける）は `make_test_app()` / `make_sakura_app()` + `run_editor()` を使い、利用者の設定を書き換えない。
 - ファイルを使うテストは `temp_dir()` 下にプロセス ID 付きフォルダを作って最後に削除。ファイラーのパスは正規化される（`\\?\C:\...`）ので `entries` のパスで比較する。
 - 10 GB 以上のファイルは、巨大ファイルが対象のテストか指示があるときだけ。
 

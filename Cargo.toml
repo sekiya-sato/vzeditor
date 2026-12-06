@@ -73,7 +73,7 @@ license-file = ["LICENSE", "0"]
 extended-description = """\
 VZ Editor is a fast native GUI text editor and 2-pane filer written in Rust (eframe/egui), \
 based on LZ Editor. It adds background/text transparency, always-on-top, \
-Sakura Editor compatible key bindings (switchable to VZ style), multi-file drag & drop, \
+Sakura Editor compatible key bindings, multi-file drag & drop, \
 and sending text to Claude Code / Codex."""
 depends = "$auto"
 recommends = "fonts-noto-cjk | fonts-ipafont-gothic | fonts-vlgothic, zenity, xdotool, xclip"

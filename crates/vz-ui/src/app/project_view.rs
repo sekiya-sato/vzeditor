@@ -271,7 +271,6 @@ impl VzEditorApp {
                 *old = slot;
                 self.active_buf = idx;
                 self.mode = AppMode::Editor;
-                self.prefix = PrefixKey::None;
                 self.ime_preedit.clear();
                 self.need_scroll_to_cursor = true;
                 self.mark_md_scroll_dirty();

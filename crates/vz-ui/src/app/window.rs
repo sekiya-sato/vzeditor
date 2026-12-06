@@ -25,7 +25,6 @@ impl VzEditorApp {
             text_opacity: self.text_opacity,
             always_on_top: self.always_on_top,
             font_size: self.font_size,
-            key_scheme: self.key_scheme,
             word_wrap: self.word_wrap,
             syntax_highlight: self.syntax_highlight,
             auto_indent: self.auto_indent,

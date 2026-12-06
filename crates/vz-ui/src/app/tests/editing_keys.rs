@@ -24,6 +24,19 @@ fn test_wrap_breaks_and_layout() {
     assert!(w.is_last_seg(0, 2) && !w.is_last_seg(0, 1));
 }
 
+/// 表示行単位の上下移動（折り返し無しなら論理行単位）。
+fn cursor_up(app: &mut VzEditorApp) {
+    if !app.move_cursor_row(-1) {
+        app.cur_buf_mut().move_up();
+    }
+}
+
+fn cursor_down(app: &mut VzEditorApp) {
+    if !app.move_cursor_row(1) {
+        app.cur_buf_mut().move_down();
+    }
+}
+
 #[test]
 fn test_word_wrap_cursor_moves_by_display_row() {
     let mut app = make_test_app();
@@ -34,29 +47,29 @@ fn test_word_wrap_cursor_moves_by_display_row() {
     app.word_wrap = true;
     app.wrap_cols = 4;
 
-    app.cursor_down();
+    cursor_down(&mut app);
     assert_eq!(app.cur_buf().cursor_pos(), (0, 5));
-    app.cursor_down();
+    cursor_down(&mut app);
     assert_eq!(app.cur_buf().cursor_pos(), (0, 9));
-    app.cursor_down();
+    cursor_down(&mut app);
     assert_eq!(app.cur_buf().cursor_pos(), (1, 1));
-    app.cursor_up();
-    app.cursor_up();
+    cursor_up(&mut app);
+    cursor_up(&mut app);
     assert_eq!(app.cur_buf().cursor_pos(), (0, 5));
     // 次の表示行の先頭に移らないよう、途中の表示行の終端は1文字手前
     app.cur_buf_mut().set_cursor(1, 2);
-    app.cursor_up();
-    app.cursor_up();
+    cursor_up(&mut app);
+    cursor_up(&mut app);
     assert_eq!(app.cur_buf().cursor_pos(), (0, 6));
     app.cur_buf_mut().set_cursor(0, 7);
-    app.cursor_up();
+    cursor_up(&mut app);
     assert_eq!(app.cur_buf().cursor_pos(), (0, 3));
 
     // オフなら論理行単位
     app.toggle_word_wrap();
     assert!(!app.word_wrap);
     app.cur_buf_mut().set_cursor(0, 1);
-    app.cursor_down();
+    cursor_down(&mut app);
     assert_eq!(app.cur_buf().cursor_pos(), (1, 1));
 
     // サクラ互換の ↓ も表示行単位
@@ -101,9 +114,8 @@ fn test_f11_copies_current_line_up_to_last_dot() {
     let none = mods(false, false);
     let title = "[sudekuma×塚上] 最凶貴族は死亡フラグを覆す 第01巻";
     let text = format!("先頭\r\n{title}.zip  DIR_ido8\\\r\n  名前だけ  \r\nその.次.tar.gz\r\n");
-    for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+    {
         let mut app = make_sakura_app(&text);
-        app.key_scheme = scheme;
         for (line, expected) in [(1, title), (2, "  名前だけ  "), (3, "その.次.tar")] {
             app.cur_buf_mut().set_cursor(line, 2);
             let ctx = egui::Context::default();
@@ -299,29 +311,17 @@ fn test_sakura_shift_select_and_replace() {
     assert_eq!(app.cur_buf().selected_text().as_deref(), Some("Xdef\nghi"));
 }
 
-/// Enter は行頭の空白を引き継ぎ、Shift+Enter も同じ。自動インデントをオフにすると行頭から（両方式共通）。
+/// Enter は行頭の空白を引き継ぎ、Shift+Enter も同じ。自動インデントをオフにすると行頭から。
 #[test]
-fn test_enter_auto_indent_both_schemes() {
+fn test_enter_auto_indent() {
     let ctx = egui::Context::default();
     let none = mods(false, false);
     let shift = mods(false, true);
-    for sakura in [false, true] {
-        let mut app = if sakura {
-            make_sakura_app("\t\tこれはテスト")
-        } else {
-            let mut app = make_test_app();
-            let mut buf = TextBuffer::new();
-            buf.insert_text("\t\tこれはテスト");
-            app.buffers = vec![BufferSlot::new(buf)];
-            app
-        };
+    {
+        let mut app = make_sakura_app("\t\tこれはテスト");
         app.cur_buf_mut().move_line_end();
         run_editor(&ctx, &mut app, none, vec![key_with(Key::Enter, none)]);
-        assert_eq!(
-            app.cur_buf().text_lines(),
-            vec!["\t\tこれはテスト", "\t\t"],
-            "sakura={sakura}"
-        );
+        assert_eq!(app.cur_buf().text_lines(), vec!["\t\tこれはテスト", "\t\t"]);
         assert_eq!(app.cur_buf().cursor_pos(), (1, 2));
         run_editor(&ctx, &mut app, none, vec![Event::Text("次".into())]);
         assert_eq!(app.cur_buf().text_lines()[1], "\t\t次");
@@ -330,8 +330,7 @@ fn test_enter_auto_indent_both_schemes() {
         run_editor(&ctx, &mut app, shift, vec![key_with(Key::Enter, shift)]);
         assert_eq!(
             app.cur_buf().text_lines(),
-            vec!["\t\tこれはテスト", "\t\t次", "\t\t"],
-            "sakura={sakura}"
+            vec!["\t\tこれはテスト", "\t\t次", "\t\t"]
         );
         assert_eq!(app.cur_buf().cursor_pos(), (2, 2));
 
@@ -339,18 +338,14 @@ fn test_enter_auto_indent_both_schemes() {
         assert!(app.auto_indent);
         app.toggle_auto_indent();
         run_editor(&ctx, &mut app, none, vec![key_with(Key::Enter, none)]);
-        assert_eq!(app.cur_buf().text_lines()[3], "", "sakura={sakura}");
+        assert_eq!(app.cur_buf().text_lines()[3], "");
         assert_eq!(app.cur_buf().cursor_pos(), (3, 0));
 
         // 1回の Undo で Enter の改行とインデントがまとめて戻る
         for _ in 0..4 {
             app.cur_buf_mut().undo();
         }
-        assert_eq!(
-            app.cur_buf().text_lines(),
-            vec!["\t\tこれはテスト"],
-            "sakura={sakura}"
-        );
+        assert_eq!(app.cur_buf().text_lines(), vec!["\t\tこれはテスト"]);
     }
 }
 
@@ -390,22 +385,19 @@ fn test_sakura_new_close_and_unassigned_f5() {
 }
 
 #[test]
-fn test_ctrl_w_closes_file_and_ctrl_tab_switches_in_both_schemes() {
-    for sakura in [false, true] {
+fn test_ctrl_w_closes_file_and_ctrl_tab_switches() {
+    {
         let ctx = egui::Context::default();
         let mut app = make_sakura_app("abc");
-        if !sakura {
-            app.key_scheme = KeyScheme::Vz;
-        }
         let (none, ctrl, cs) = (mods(false, false), mods(true, false), mods(true, true));
         run_editor(&ctx, &mut app, none, vec![key_with(Key::F2, none)]);
         assert_eq!((app.buffers.len(), app.active_buf), (2, 1));
 
         // Ctrl+Tab / Ctrl+Shift+Tab: バッファ切替
         run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::Tab, ctrl)]);
-        assert_eq!(app.active_buf, 0, "sakura={sakura}");
+        assert_eq!(app.active_buf, 0);
         run_editor(&ctx, &mut app, cs, vec![key_with(Key::Tab, cs)]);
-        assert_eq!(app.active_buf, 1, "sakura={sakura}");
+        assert_eq!(app.active_buf, 1);
 
         // Ctrl+Shift+W は割り当てなし（離さないと次の W がリピート扱いになる）
         let release_w = Event::Key {
@@ -421,11 +413,7 @@ fn test_ctrl_w_closes_file_and_ctrl_tab_switches_in_both_schemes() {
             cs,
             vec![key_with(Key::W, cs), release_w.clone()],
         );
-        assert_eq!(
-            (app.buffers.len(), app.active_buf),
-            (2, 1),
-            "sakura={sakura}"
-        );
+        assert_eq!((app.buffers.len(), app.active_buf), (2, 1));
 
         // Ctrl+W: ファイルを閉じる（未保存なら確認）
         run_editor(
@@ -434,28 +422,25 @@ fn test_ctrl_w_closes_file_and_ctrl_tab_switches_in_both_schemes() {
             ctrl,
             vec![key_with(Key::W, ctrl), release_w],
         );
-        assert_eq!(app.buffers.len(), 1, "sakura={sakura}");
+        assert_eq!(app.buffers.len(), 1);
         assert_eq!(app.cur_buf().text_lines(), vec!["abc"]);
         app.cur_buf_mut().insert_text("x");
         run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::W, ctrl)]);
-        assert!(
-            matches!(app.filer_modal, Some(FilerModal::ConfirmCloseBuffer { .. })),
-            "sakura={sakura}"
-        );
+        assert!(matches!(
+            app.filer_modal,
+            Some(FilerModal::ConfirmCloseBuffer { .. })
+        ));
     }
 }
 
 #[test]
-fn test_insert_key_toggles_overwrite_in_both_schemes() {
-    for sakura in [false, true] {
+fn test_insert_key_toggles_overwrite() {
+    {
         let ctx = egui::Context::default();
         let mut app = make_sakura_app("abcdef\nghi");
-        if !sakura {
-            app.key_scheme = KeyScheme::Vz;
-        }
         let none = mods(false, false);
         run_editor(&ctx, &mut app, none, vec![key_with(Key::Insert, none)]);
-        assert!(app.overwrite_mode, "sakura={sakura}");
+        assert!(app.overwrite_mode);
 
         // 上書き: カーソル位置の文字を置き換え、行末を越えたら追加する（改行は消さない）
         run_editor(&ctx, &mut app, none, vec![Event::Text("XY".into())]);
@@ -545,18 +530,17 @@ fn test_sakura_line_and_word_cut_keys() {
     app.cur_buf_mut().insert_text("dup");
     run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::I, ctrl)]);
     assert_eq!(app.cur_buf().text_lines(), vec!["dup", "dup"]);
-    // サクラ互換の Ctrl+G は Grep を開き、VZ の1文字削除は実行しない。
+    // Ctrl+G は Grep を開き、文字は削除しない。
     run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::G, ctrl)]);
     assert_eq!(app.cur_buf().text_lines(), vec!["dup", "dup"]);
     assert!(app.search.is_open());
 }
 
 #[test]
-fn test_sakura_paste_markdown_toggle_and_scheme_switch() {
+fn test_sakura_paste_and_markdown_toggle() {
     let ctx = egui::Context::default();
     let mut app = make_test_app(); // notes.md
-    app.key_scheme = KeyScheme::Sakura;
-    // Ctrl+Shift+V は egui では貼り付けとして届く → Markdown 切替
+                                   // Ctrl+Shift+V は egui では貼り付けとして届く → Markdown 切替
     let cs = mods(true, true);
     run_editor(&ctx, &mut app, cs, vec![Event::Paste("ignored".into())]);
     assert!(app.cur_slot().markdown.visible);
@@ -572,12 +556,6 @@ fn test_sakura_paste_markdown_toggle_and_scheme_switch() {
         vec![key_with(Key::A, ctrl), Event::Paste("new".into())],
     );
     assert_eq!(app.cur_buf().text_lines(), vec!["new"]);
-
-    // VZ 互換へ切り替えると選択は解除され、Ctrl+E は上移動に戻る
-    app.cur_buf_mut().select_all();
-    app.toggle_key_scheme();
-    assert_eq!(app.key_scheme, KeyScheme::Vz);
-    assert!(!app.cur_buf().has_selection());
 }
 
 #[test]
@@ -598,14 +576,11 @@ fn test_sakura_ctrl_tab_switches_buffer_in_markdown_view() {
 }
 
 #[test]
-fn test_tab_indents_selected_lines_both_schemes() {
+fn test_tab_indents_selected_lines() {
     let ctx = egui::Context::default();
     let (none, shift) = (mods(false, false), mods(false, true));
-    for sakura in [true, false] {
+    {
         let mut app = make_sakura_app("a\n    b\nc");
-        if !sakura {
-            app.key_scheme = KeyScheme::Vz;
-        }
         // 1行目途中〜2行目途中を選択して Tab
         app.cur_buf_mut().select_range((0, 1), (1, 2));
         run_editor(&ctx, &mut app, none, vec![key_with(Key::Tab, none)]);
@@ -626,9 +601,9 @@ fn test_tab_indents_selected_lines_both_schemes() {
     }
 }
 
-/// Space / Shift+Space（複数行の選択時）、Alt+A / Alt+D、Alt+L / Alt+Shift+R を両方式で確かめる。
+/// Space / Shift+Space（複数行の選択時）、Alt+A / Alt+D、Alt+L / Alt+Shift+R を確かめる。
 #[test]
-fn test_selected_line_edits_both_schemes() {
+fn test_selected_line_edits() {
     let ctx = egui::Context::default();
     let (none, shift) = (mods(false, false), mods(false, true));
     let alt = egui::Modifiers {
@@ -646,27 +621,18 @@ fn test_selected_line_edits_both_schemes() {
             .map(|i| app.cur_buf().line(i).to_string())
             .collect()
     };
-    for sakura in [true, false] {
+    {
         let mut app = make_sakura_app("pear  \n  apple\nfig");
-        if !sakura {
-            app.key_scheme = KeyScheme::Vz;
-        }
         // 1 行の中の選択では Space は空白で置き換える（サクラ互換）
-        if sakura {
-            app.cur_buf_mut().select_range((2, 0), (2, 1));
-            run_editor(&ctx, &mut app, none, space(none));
-            assert_eq!(app.cur_buf().line(2), " ig");
-            app.cur_buf_mut().undo();
-        }
+        app.cur_buf_mut().select_range((2, 0), (2, 1));
+        run_editor(&ctx, &mut app, none, space(none));
+        assert_eq!(app.cur_buf().line(2), " ig");
+        app.cur_buf_mut().undo();
         app.cur_buf_mut().select_range((0, 1), (2, 1));
         run_editor(&ctx, &mut app, none, space(none));
-        assert_eq!(
-            lines(&app),
-            [" pear  ", "   apple", " fig"],
-            "sakura={sakura}"
-        );
+        assert_eq!(lines(&app), [" pear  ", "   apple", " fig"]);
         run_editor(&ctx, &mut app, shift, space(shift));
-        assert_eq!(lines(&app), ["pear  ", "  apple", "fig"], "sakura={sakura}");
+        assert_eq!(lines(&app), ["pear  ", "  apple", "fig"]);
 
         // Alt 系は窓全体の共通キー（handle_events）で処理する
         let run_alt = |app: &mut VzEditorApp, key: Key, m: egui::Modifiers| {
@@ -678,20 +644,20 @@ fn test_selected_line_edits_both_schemes() {
             let _ = ctx.run(input, |ctx| app.handle_events(ctx));
         };
         run_alt(&mut app, Key::D, alt);
-        assert_eq!(lines(&app), ["pear  ", "fig", "  apple"], "sakura={sakura}");
+        assert_eq!(lines(&app), ["pear  ", "fig", "  apple"]);
         run_alt(&mut app, Key::A, alt);
-        assert_eq!(lines(&app), ["  apple", "fig", "pear  "], "sakura={sakura}");
+        assert_eq!(lines(&app), ["  apple", "fig", "pear  "]);
         run_alt(&mut app, Key::L, alt);
-        assert_eq!(lines(&app), ["apple", "fig", "pear  "], "sakura={sakura}");
+        assert_eq!(lines(&app), ["apple", "fig", "pear  "]);
         run_alt(&mut app, Key::R, alt_shift);
-        assert_eq!(lines(&app), ["apple", "fig", "pear"], "sakura={sakura}");
-        assert!(app.cur_buf().has_selection(), "sakura={sakura}");
+        assert_eq!(lines(&app), ["apple", "fig", "pear"]);
+        assert!(app.cur_buf().has_selection());
 
         // 選択なしの並べ替えは何もしない
         app.cur_buf_mut().clear_selection();
         run_alt(&mut app, Key::D, alt);
-        assert_eq!(lines(&app), ["apple", "fig", "pear"], "sakura={sakura}");
-        assert!(app.status_message.contains("2 行以上"), "sakura={sakura}");
+        assert_eq!(lines(&app), ["apple", "fig", "pear"]);
+        assert!(app.status_message.contains("2 行以上"));
     }
 }
 
@@ -781,9 +747,10 @@ fn test_split_ruler_ticks_and_visible_cols() {
 }
 
 #[test]
-fn test_f4_toggles_split_in_both_schemes() {
+fn test_f4_toggles_split() {
     let none = egui::Modifiers::default();
-    for mut app in [make_test_app(), make_sakura_app("abc\ndef\n")] {
+    {
+        let mut app = make_sakura_app("abc\ndef\n");
         press(&mut app, Key::F4, none);
         assert!(app.cur_slot().split.is_some());
         press(&mut app, Key::F4, mods(true, false));
@@ -795,11 +762,10 @@ fn test_f4_toggles_split_in_both_schemes() {
 }
 
 #[test]
-fn test_shift_f5_toggles_search_highlight_in_both_schemes() {
+fn test_shift_f5_toggles_search_highlight() {
     let shift = mods(false, true);
-    for scheme in [KeyScheme::Vz, KeyScheme::Sakura] {
+    {
         let mut app = make_sakura_app("abc\ndef\n");
-        app.key_scheme = scheme;
         app.cur_buf_mut().select_range((0, 0), (0, 2));
 
         press(&mut app, Key::F3, mods(true, false));
@@ -820,12 +786,11 @@ fn test_shift_f5_toggles_search_highlight_in_both_schemes() {
 // --- キーマクロ ---
 
 #[test]
-fn test_key_macro_records_and_replays_in_both_schemes() {
+fn test_key_macro_records_and_replays() {
     let none = mods(false, false);
     let ctrl_shift = mods(true, true);
-    for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+    {
         let mut app = make_sakura_app("abc\ndef\nghi\n");
-        app.key_scheme = scheme;
         press(&mut app, Key::M, ctrl_shift);
         assert!(app.is_recording_macro());
         // 行頭に "- " を入れて次の行へ
@@ -843,11 +808,7 @@ fn test_key_macro_records_and_replays_in_both_schemes() {
         app.discard_recorded_macro();
         press(&mut app, Key::L, ctrl_shift);
         press(&mut app, Key::L, ctrl_shift);
-        assert_eq!(
-            app.cur_buf().text_lines()[..3],
-            ["- abc", "- def", "- ghi"],
-            "{scheme:?}"
-        );
+        assert_eq!(app.cur_buf().text_lines()[..3], ["- abc", "- def", "- ghi"]);
         assert_eq!(app.cur_buf().cursor_pos(), (3, 0));
     }
 }

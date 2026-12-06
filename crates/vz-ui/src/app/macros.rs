@@ -1,4 +1,4 @@
-//! キーマクロ（Shift+Ctrl+M で記録開始 / 終了、Shift+Ctrl+L で実行、Ctrl+L で読み込み。両方式共通）。
+//! キーマクロ（Shift+Ctrl+M で記録開始 / 終了、Shift+Ctrl+L で実行、Ctrl+L で読み込み）。
 //!
 //! エディター・ターミナル画面のキー操作・文字入力・切り取り / コピー / 貼り付けを記録し、
 //! 同じ処理（`process_editor_events` / `process_terminal_events`）へ流し直して再現する。
@@ -98,7 +98,7 @@ fn decode_modifiers(text: &str) -> egui::Modifiers {
     }
 }
 
-/// キーマクロのキー（両方式共通）。
+/// キーマクロのキー。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MacroCommand {
     /// Shift+Ctrl+M

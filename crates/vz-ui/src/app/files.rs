@@ -142,7 +142,6 @@ impl VzEditorApp {
             self.status_message = "巨大ファイルでは Markdown ビューを使えません".into();
             return;
         }
-        self.prefix = PrefixKey::None;
         self.ime_preedit.clear();
         let view = &mut self.cur_slot_mut().markdown;
         view.visible = !view.visible;
@@ -176,7 +175,6 @@ impl VzEditorApp {
     // --- Mode Switching ---
 
     pub(super) fn enter_filer(&mut self) {
-        self.prefix = PrefixKey::None;
         self.ime_preedit.clear();
         self.show_help = false;
         self.filer.refresh_both();
@@ -186,7 +184,6 @@ impl VzEditorApp {
     }
 
     pub(super) fn enter_editor(&mut self) {
-        self.prefix = PrefixKey::None;
         self.show_help = false;
         self.filer_modal = None;
         self.mode = AppMode::Editor;
@@ -322,7 +319,6 @@ impl VzEditorApp {
         self.open_menu = None;
         self.show_help = false;
         self.show_about = false;
-        self.prefix = PrefixKey::None;
         self.open_paths(paths, false);
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
@@ -444,7 +440,6 @@ impl VzEditorApp {
     pub(super) fn switch_buffer_to(&mut self, idx: usize) {
         if idx < self.buffers.len() {
             self.active_buf = idx;
-            self.prefix = PrefixKey::None;
             self.ime_preedit.clear();
             self.need_scroll_to_cursor = true;
             self.mark_md_scroll_dirty();
@@ -690,7 +685,6 @@ impl VzEditorApp {
             return;
         }
         let closed_name = self.buffers[idx].buffer.display_name();
-        self.prefix = PrefixKey::None;
         self.ime_preedit.clear();
         if self.buffers.len() <= 1 {
             self.buffers[0] = BufferSlot::new(TextBuffer::new());

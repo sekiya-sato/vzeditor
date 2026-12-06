@@ -4,28 +4,6 @@ use super::function_keys::FKeyLayer;
 use super::*;
 
 impl VzEditorApp {
-    pub(super) fn toggle_key_scheme(&mut self) {
-        self.key_scheme = match self.key_scheme {
-            KeyScheme::Sakura => KeyScheme::Vz,
-            KeyScheme::Vz => KeyScheme::Sakura,
-        };
-        // VZ 互換には範囲選択が無いので解除する
-        for slot in &mut self.buffers {
-            slot.buffer.clear_selection();
-        }
-        self.select_mode = false;
-        self.prefix = PrefixKey::None;
-        self.status_message = format!(
-            "キー割り当てを {} にしました（ツール→キー割り当てで切替）",
-            self.key_scheme.label()
-        );
-        self.save_settings();
-    }
-
-    pub(super) fn is_sakura(&self) -> bool {
-        self.key_scheme == KeyScheme::Sakura
-    }
-
     /// フレームの最後にクリップボードへ書き出す（内部クリップボードにも保持）。
     pub(super) fn copy_to_clipboard(&mut self, text: String) {
         self.internal_clipboard = text.clone();
@@ -100,7 +78,7 @@ impl VzEditorApp {
         }
     }
 
-    /// Ins: 挿入 / 上書きを切り替える（両方式共通）。
+    /// Ins: 挿入 / 上書きを切り替える。
     pub(super) fn toggle_overwrite_mode(&mut self) {
         self.overwrite_mode = !self.overwrite_mode;
         self.status_message = if self.overwrite_mode {
@@ -110,7 +88,7 @@ impl VzEditorApp {
         };
     }
 
-    /// 編集メニュー: 改行時の自動インデントを切り替えて保存する（両方式共通）。
+    /// 編集メニュー: 改行時の自動インデントを切り替えて保存する。
     pub(super) fn toggle_auto_indent(&mut self) {
         self.auto_indent = !self.auto_indent;
         self.status_message = if self.auto_indent {
@@ -130,7 +108,7 @@ impl VzEditorApp {
         }
     }
 
-    /// 編集メニュー / Alt+Shift+L: 行番号の表示を切り替える（両方式共通）。
+    /// 編集メニュー / Alt+Shift+L: 行番号の表示を切り替える。
     /// 通常のタブは設定に保存し、プロジェクトタブはそのタブだけ切り替える（保存しない）。
     pub(super) fn toggle_line_numbers(&mut self) {
         let shown = if self.cur_slot().project.is_some() {
@@ -175,7 +153,7 @@ impl VzEditorApp {
         }
     }
 
-    /// 選択行の並べ替え（Alt+A 昇順 / Alt+D 降順。両方式共通）。
+    /// 選択行の並べ替え（Alt+A 昇順 / Alt+D 降順）。
     pub(super) fn sort_selected_lines(&mut self, desc: bool) {
         if self.mode != AppMode::Editor || self.view_mode_guard() {
             return;
@@ -193,7 +171,7 @@ impl VzEditorApp {
         }
     }
 
-    /// 選択行（選択なしは現在行）の行頭 / 行末の空白削除（Alt+L / Alt+Shift+R。両方式共通）。
+    /// 選択行（選択なしは現在行）の行頭 / 行末の空白削除（Alt+L / Alt+Shift+R）。
     pub(super) fn trim_line_whitespace(&mut self, leading: bool) {
         if self.mode != AppMode::Editor || self.view_mode_guard() {
             return;
@@ -333,7 +311,7 @@ impl VzEditorApp {
         }
         if !(ctrl && shift) {
             let layer = FKeyLayer::from_modifiers(modifiers);
-            if let Some(action) = Self::editor_fkey_action(key, true, in_md_view, layer) {
+            if let Some(action) = Self::editor_fkey_action(key, layer) {
                 self.execute_editor_action(action);
                 return true;
             }

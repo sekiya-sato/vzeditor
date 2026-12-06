@@ -31,7 +31,6 @@ pub(super) fn make_test_app() -> VzEditorApp {
         active_buf: 0,
         tab_transfer: tab_transfer::TabTransfer::default(),
         filer: FilerState::new(std::env::temp_dir()),
-        prefix: PrefixKey::None,
         status_message: String::new(),
         ime_preedit: String::new(),
         ime_active: false,
@@ -67,7 +66,6 @@ pub(super) fn make_test_app() -> VzEditorApp {
         shift_restore_until: None,
         send_prefix: false,
         pending_send: None,
-        key_scheme: KeyScheme::Vz,
         select_mode: false,
         overwrite_mode: false,
         auto_indent: true,
@@ -158,7 +156,6 @@ fn run_editor(ctx: &egui::Context, app: &mut VzEditorApp, m: egui::Modifiers, ev
 
 fn make_sakura_app(text: &str) -> VzEditorApp {
     let mut app = make_test_app();
-    app.key_scheme = KeyScheme::Sakura;
     let mut buf = TextBuffer::new();
     buf.insert_text(text);
     buf.set_cursor(0, 0);

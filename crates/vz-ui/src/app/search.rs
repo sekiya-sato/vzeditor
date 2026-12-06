@@ -719,7 +719,6 @@ impl VzEditorApp {
         }
         self.show_help = false;
         self.open_menu = None;
-        self.prefix = PrefixKey::None;
         self.ime_preedit.clear();
         self.ime_active = false;
         self.search.dialog = Some(dialog);
@@ -1344,7 +1343,6 @@ mod tests {
     fn search_dialog_enter_selects_match_instead_of_editing() {
         let ctx = egui::Context::default();
         let mut app = app_with_text("一 猫\n猫");
-        app.key_scheme = KeyScheme::Sakura;
         input_frame(
             &ctx,
             &mut app,
@@ -1521,11 +1519,10 @@ mod tests {
     }
 
     #[test]
-    fn f3_repeats_search_and_f4_leaves_selection_in_both_schemes() {
-        for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+    fn f3_repeats_search_and_f4_leaves_selection() {
+        {
             let ctx = egui::Context::default();
             let mut app = app_with_text("最 猫\n猫\n猫");
-            app.key_scheme = scheme;
             app.search.query = "猫".into();
             app.cur_buf_mut().set_cursor(0, 0);
 
@@ -1611,11 +1608,10 @@ mod tests {
     }
 
     #[test]
-    fn shift_f5_preserves_highlight_setting_until_a_new_search_in_both_schemes() {
-        for scheme in [KeyScheme::Sakura, KeyScheme::Vz] {
+    fn shift_f5_preserves_highlight_setting_until_a_new_search() {
+        {
             let ctx = egui::Context::default();
             let mut app = app_with_text("猫 犬\n猫");
-            app.key_scheme = scheme;
             app.open_search_dialog(SearchDialog::Find);
             app.search.query = "猫".into();
             input_frame(&ctx, &mut app, vec![]);

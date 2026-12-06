@@ -46,7 +46,7 @@ use std::sync::Arc;
 use theme::*;
 use vz_config::history::{self, History, Visit};
 use vz_config::session::{self, DesktopState, EntryKind, SessionEntry, SessionWindow};
-use vz_config::settings::{KeyScheme, Settings, WindowGeometry};
+use vz_config::settings::{Settings, WindowGeometry};
 use vz_core::buffer::{char_to_byte_idx, expand_tabs_for_display, FileStamp, TextBuffer, TextPos};
 use vz_core::diff::{self, DiffKind};
 use vz_core::encoding::TextEncoding;
@@ -86,13 +86,6 @@ enum AppMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PrefixKey {
-    None,
-    CtrlQ,
-    CtrlK,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EditorAction {
     ToggleHelp,
     ToggleSplit,
@@ -100,11 +93,6 @@ enum EditorAction {
     MoveLineStart,
     MoveLineEnd,
     DeleteLine,
-    MoveWordLeft,
-    MoveWordRight,
-    SwitchToFiler,
-    SaveFile,
-    // サクラ互換の F キー
     Cut,
     Copy,
     Paste,
@@ -119,7 +107,7 @@ enum EditorAction {
     CopySpecialLine,
     /// 検索ハイライトの切替（Shift+F5）
     ToggleSearchHighlight,
-    /// 「ファイル」メニューを開く（F12。両方式共通）
+    /// 「ファイル」メニューを開く（F12）
     OpenMenu,
     /// 終了（Alt+F4。ctx が要るので F キー欄の側で request_quit を呼ぶ）
     Quit,
@@ -298,7 +286,6 @@ enum MenuAction {
     OpenTortoiseGitSync,
     NewSessionClaudeCode,
     NewSessionCodex,
-    ToggleKeyScheme,
     SelectAll,
     ToggleTerminal,
     ToggleBrowser,
@@ -490,7 +477,6 @@ pub struct VzEditorApp {
     tab_transfer: tab_transfer::TabTransfer,
     filer: FilerState,
 
-    prefix: PrefixKey,
     status_message: String,
     ime_preedit: String,
     ime_active: bool,
@@ -550,7 +536,6 @@ pub struct VzEditorApp {
     pending_send: Option<Receiver<SendResult>>,
 
     // キー割り当て（サクラ互換 / VZ 互換）
-    key_scheme: KeyScheme,
     /// サクラの F6「範囲選択開始」: 移動キーで選択を広げるモード
     select_mode: bool,
     /// Ins キーで切り替える上書きモード（false = 挿入）。保存しない
@@ -646,14 +631,8 @@ impl VzEditorApp {
             o.zoom_with_keyboard = false;
         });
 
-        let status_message = match settings.key_scheme {
-            KeyScheme::Sakura => String::from(
-                "サクラ互換: ^S保存  Shift+移動で選択  ^Tabバッファ切替  Escファイラー  F1ヘルプ（ツール→キー割り当てで VZ 互換へ）",
-            ),
-            KeyScheme::Vz => String::from(
-                "VZ互換: ^E/^S/^D/^X移動  ^Wバッファ切替  ^P MDビュー  ESCファイラー  F1ヘルプ",
-            ),
-        };
+        let status_message =
+            String::from("^S保存  Shift+移動で選択  ^Tabバッファ切替  Escファイラー  F1ヘルプ");
         let mut initial_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         if let Some(first) = initial_paths.first() {
             let dir = if first.is_dir() {
@@ -680,7 +659,6 @@ impl VzEditorApp {
             active_buf: 0,
             tab_transfer: tab_transfer::TabTransfer::default(),
             filer: FilerState::new(initial_dir),
-            prefix: PrefixKey::None,
             status_message,
             ime_preedit: String::new(),
             ime_active: false,
@@ -720,7 +698,6 @@ impl VzEditorApp {
                 .then(|| std::time::Instant::now() + std::time::Duration::from_secs(1)),
             send_prefix: false,
             pending_send: None,
-            key_scheme: settings.key_scheme,
             select_mode: false,
             overwrite_mode: false,
             auto_indent: settings.auto_indent,
@@ -1026,7 +1003,7 @@ fn window_style_key_action(
         Key::G => Some(MenuAction::OpenSearch(SearchDialog::Grep)),
         Key::J => Some(MenuAction::OpenSearch(SearchDialog::Jump)),
         Key::N => Some(MenuAction::RepeatSearch(false)),
-        // Markdown 編集 / ビュー切替（両方式共通。Ctrl+P は印刷）
+        // Markdown 編集 / ビュー切替（Ctrl+P は印刷）
         Key::P => Some(MenuAction::ToggleMarkdownView),
         Key::E => Some(MenuAction::ToggleProjectMode),
         Key::A => Some(MenuAction::SortLines(false)),
