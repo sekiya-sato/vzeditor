@@ -643,7 +643,8 @@ impl VzEditorApp {
         size: Vec2,
         badge_color: Color32,
     ) -> bool {
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        // ファンクションキーは入力処理で扱い、ガイドは Tab 巡回に含めない。
+        let (rect, response) = ui.allocate_exact_size(size, Sense::CLICK);
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
             let bg = if response.is_pointer_button_down_on() {
@@ -687,14 +688,6 @@ impl VzEditorApp {
                 FontId::monospace(12.0),
                 BUTTON_TEXT,
             );
-            if response.has_focus() {
-                painter.rect_stroke(
-                    rect,
-                    CornerRadius::same(2),
-                    FOCUS_STROKE,
-                    StrokeKind::Inside,
-                );
-            }
         }
         response.clicked()
     }
@@ -807,6 +800,49 @@ fn fkey_bar_layout(avail_w: f32) -> (usize, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_fkey_button_accepts_click_without_tab_focus() {
+        let ctx = egui::Context::default();
+        let size = Vec2::new(80.0, 24.0);
+        let mut center = Pos2::ZERO;
+        let mut clicked = false;
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    center = ui.cursor().min + size * 0.5;
+                    clicked = VzEditorApp::paint_fkey_button(ui, "F1", "ヘルプ", size, FKEY_NUM_BG);
+                });
+            });
+            (center, clicked)
+        };
+        let (pos, _) = frame(vec![]);
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::SHIFT] {
+            frame(vec![Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]);
+            frame(vec![]);
+            assert_eq!(ctx.memory(|m| m.focused()), None);
+        }
+
+        let pointer = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![Event::PointerMoved(pos), pointer(true)]);
+        assert!(frame(vec![pointer(false)]).1);
+        assert_eq!(ctx.memory(|m| m.focused()), None);
+    }
 
     #[test]
     fn test_browser_tab_name_is_short() {
