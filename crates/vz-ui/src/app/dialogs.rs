@@ -257,7 +257,7 @@ impl VzEditorApp {
         self.about_click_armed = true;
         let mut link_clicked = false;
 
-        egui::Window::new("VZ Editor について (バージョン情報)")
+        egui::Window::new("Rust VZ Editor について (バージョン情報)")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -284,7 +284,7 @@ impl VzEditorApp {
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
                         ui.label(
-                            egui::RichText::new("VZ Editor")
+                            egui::RichText::new("Rust VZ Editor")
                                 .font(FontId::monospace(20.0))
                                 .strong()
                                 .color(TEXT_CYAN),
@@ -349,7 +349,7 @@ impl VzEditorApp {
                         ui.label(about_text("Repository:", TEXT_DIM_CYAN));
                         link_clicked |= ui
                             .hyperlink_to(
-                                egui::RichText::new(format!("VZ Editor  {FORK_REPO_URL}"))
+                                egui::RichText::new(FORK_REPO_URL)
                                     .font(FontId::monospace(12.5))
                                     .color(TEXT_CYAN),
                                 FORK_REPO_URL,
