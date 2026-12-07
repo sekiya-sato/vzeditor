@@ -802,6 +802,7 @@ impl VzEditorApp {
         // 折り返しで同じ論理行が続くとき、行の文字数と検索ヒット（行内の文字位置）を使い回す。
         // 巨大ファイルは表示行ごとに読む窓が違うので使わない
         let mut line_cache: Option<RowLineCache> = None;
+        let selection_range = self.cur_buf().selection_range();
 
         for row_idx in first_row..end_row {
             let (line_idx, seg) = row_to_line(row_idx);
@@ -939,7 +940,16 @@ impl VzEditorApp {
 
             // 範囲選択の背景（この表示行の範囲に切り詰める）
             let mut selection = 0..0;
-            if let Some((from, to, newline)) = self.cur_buf().line_selection(line_idx) {
+            // 途中の行の終端は表示行の範囲（seg_end）で切り詰めるので、巨大ファイルは行全体を
+            // 数えず usize::MAX で同じ結果になる（窓は行の base 以降に収まる）
+            let selected = TextBuffer::line_selection_in(selection_range, line_idx, || {
+                if huge {
+                    usize::MAX
+                } else {
+                    line_len
+                }
+            });
+            if let Some((from, to, newline)) = selected {
                 let local_byte = |col: usize| {
                     char_to_byte_idx(
                         line,

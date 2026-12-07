@@ -685,16 +685,22 @@ impl TextBuffer {
 
     /// 指定行の選択部分（開始文字位置, 終了文字位置, 行末の改行も選択されているか）。
     pub fn line_selection(&self, line: usize) -> Option<(usize, usize, bool)> {
-        let (start, end) = self.selection_range()?;
+        Self::line_selection_in(self.selection_range(), line, || self.line_char_len(line))
+    }
+
+    /// `line_selection` を、先に求めた `selection_range()` で計算する（描画で行ごとに範囲を求め直さない）。
+    /// `line_len` は選択の途中の行でだけ呼ぶ、その行の文字数。
+    pub fn line_selection_in(
+        range: Option<(TextPos, TextPos)>,
+        line: usize,
+        line_len: impl FnOnce() -> usize,
+    ) -> Option<(usize, usize, bool)> {
+        let (start, end) = range?;
         if line < start.0 || line > end.0 {
             return None;
         }
         let from = if line == start.0 { start.1 } else { 0 };
-        let to = if line == end.0 {
-            end.1
-        } else {
-            self.line_char_len(line)
-        };
+        let to = if line == end.0 { end.1 } else { line_len() };
         Some((from, to, line < end.0))
     }
 }

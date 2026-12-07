@@ -1061,6 +1061,33 @@ mod tests {
     }
 
     #[test]
+    fn line_selection_in_matches_line_selection() {
+        let mut buf = TextBuffer::new();
+        buf.insert_text("abc def\n日本語\n\nxyz\nlast");
+        // 起点が行末より後ろ（丸められる）・逆向き・同じ行・複数行
+        for (anchor, cursor) in [
+            ((0, 2), (3, 1)),
+            ((3, 1), (0, 2)),
+            ((1, 1), (1, 3)),
+            ((1, 99), (4, 2)),
+            ((2, 0), (2, 0)),
+        ] {
+            buf.anchor = Some(anchor);
+            buf.cursor_line = cursor.0;
+            buf.cursor_col = cursor.1;
+            let range = buf.selection_range();
+            for line in 0..buf.line_count() {
+                let len = buf.line_char_len(line);
+                assert_eq!(
+                    TextBuffer::line_selection_in(range, line, || len),
+                    buf.line_selection(line),
+                    "{anchor:?} {cursor:?} line {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_selection_replace_and_delete() {
         let mut buf = TextBuffer::new();
         buf.insert_text("abc def\n日本語\nxyz");
