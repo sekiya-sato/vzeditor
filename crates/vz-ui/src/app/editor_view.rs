@@ -2,7 +2,7 @@
 
 use super::*;
 
-use crate::markdown::{parse_markdown, render_markdown_view, MdBlock};
+use crate::markdown::{parse_markdown, render_markdown_view, MdBlock, MdLayoutCache};
 use egui::{text::LayoutJob, TextFormat};
 use std::ops::Range;
 use std::time::Duration;
@@ -87,6 +87,8 @@ pub(super) struct MarkdownViewState {
     pub(super) scroll_dirty: bool,
     cache_revision: Option<u64>,
     pub(super) blocks: Vec<MdBlock>,
+    /// 見えていないブロックを飛ばすための、前のフレームで測ったブロックの位置
+    layout: MdLayoutCache,
 }
 
 impl Default for MarkdownViewState {
@@ -99,6 +101,7 @@ impl Default for MarkdownViewState {
             scroll_dirty: false,
             cache_revision: None,
             blocks: Vec::new(),
+            layout: MdLayoutCache::default(),
         }
     }
 }
@@ -108,6 +111,7 @@ impl BufferSlot {
         if self.markdown.cache_revision != Some(self.buffer.revision) {
             self.markdown.blocks = parse_markdown(self.buffer.text_lines());
             self.markdown.cache_revision = Some(self.buffer.revision);
+            self.markdown.layout.clear();
         }
     }
 }
@@ -138,6 +142,7 @@ impl VzEditorApp {
                     font_size,
                     view.scroll_y,
                     apply_offset,
+                    &mut view.layout,
                 );
                 view.scroll_y = out.scroll_y;
                 view.max_scroll_y = out.max_scroll_y;

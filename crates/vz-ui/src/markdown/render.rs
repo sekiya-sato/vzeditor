@@ -53,6 +53,37 @@ pub struct MdRenderOutput {
     pub clicked_url: Option<String>,
 }
 
+/// 前のフレームで測った各ブロックの上端（ブロック列の先頭からの距離）。見えていない
+/// ブロックはこの位置だけ進めて描かない。幅・文字サイズ・倍率が変わったら測り直す。
+#[derive(Debug, Default)]
+pub struct MdLayoutCache {
+    key: Option<(f32, f32, f32)>,
+    /// ブロックごとの上端と、最後に末尾の位置（ブロック数 + 1 個）
+    starts: Vec<f32>,
+    /// starts の各位置での項目の間隔（表を描くと以降の縦の間隔が 0 になる）
+    spacing: Vec<Vec2>,
+}
+
+impl MdLayoutCache {
+    /// ブロックを作り直したとき（文書の変更）に測り直させる。
+    pub fn clear(&mut self) {
+        self.key = None;
+        self.starts.clear();
+        self.spacing.clear();
+    }
+
+    /// 測った位置が使えるなら、ブロック idx から先で最初に見える（visible の範囲に
+    /// かかる）ブロックの番号。すべて見えなければブロック数。
+    fn next_visible(&self, idx: usize, origin: f32, visible: egui::Rangef) -> usize {
+        let blocks = self.starts.len() - 1;
+        (idx..blocks)
+            .find(|&k| {
+                origin + self.starts[k + 1] >= visible.min && origin + self.starts[k] <= visible.max
+            })
+            .unwrap_or(blocks)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct InlineStyle {
     pub(super) size: f32,
@@ -304,6 +335,7 @@ pub fn render_markdown_view(
     font_size: f32,
     scroll_y: f32,
     apply_scroll_offset: bool,
+    layout: &mut MdLayoutCache,
 ) -> MdRenderOutput {
     let avail = ui.available_rect_before_wrap();
     crate::window_style::bg_painter(ui.painter()).rect_filled(
@@ -352,7 +384,47 @@ pub fn render_markdown_view(
 
                 let block_gap = (font_size * 0.65).max(8.0);
 
+                // 前のフレームの測定が使えれば、見えていないブロックは位置だけ進める
+                // （上下に画面 1 枚分の余裕を見る）。使えなければ全部描いて測る
+                let origin = ui.cursor().min.y;
+                let key = (content_max_w, font_size, ui.ctx().pixels_per_point());
+                let measured = layout.key == Some(key)
+                    && layout.starts.len() == blocks.len() + 1
+                    && layout.spacing.len() == blocks.len() + 1;
+                let clip = ui.clip_rect().y_range();
+                let visible = egui::Rangef::new(
+                    clip.min - clip.span().max(1.0),
+                    clip.max + clip.span().max(1.0),
+                );
+                let mut starts = Vec::new();
+                let mut spacing = Vec::new();
+                let mut skip_to = 0;
+                // 描いたブロックの下端が測った位置と違えば、次のフレームで測り直す
+                let mut stale = false;
+                let mut check_at = |ui: &egui::Ui, idx: usize| {
+                    if measured && (ui.cursor().min.y - (origin + layout.starts[idx])).abs() > 0.01
+                    {
+                        stale = true;
+                    }
+                };
+
                 for (idx, block) in blocks.iter().enumerate() {
+                    if measured {
+                        if idx < skip_to {
+                            continue;
+                        }
+                        let next = layout.next_visible(idx, origin, visible);
+                        if next > idx {
+                            // 表は以降のブロックの縦の間隔を 0 にするので、飛ばした分も合わせる
+                            ui.spacing_mut().item_spacing = layout.spacing[next];
+                            ui.add_space(origin + layout.starts[next] - ui.cursor().min.y);
+                            skip_to = next;
+                            continue;
+                        }
+                    } else {
+                        starts.push(ui.cursor().min.y - origin);
+                        spacing.push(ui.spacing().item_spacing);
+                    }
                     match block {
                         MdBlock::Heading { level, inlines } => {
                             if idx > 0 {
@@ -607,6 +679,19 @@ pub fn render_markdown_view(
                             ui.add_space(block_gap);
                         }
                     }
+                    check_at(ui, idx + 1);
+                }
+                if measured {
+                    if stale {
+                        layout.clear();
+                        ui.ctx().request_repaint();
+                    }
+                } else {
+                    starts.push(ui.cursor().min.y - origin);
+                    spacing.push(ui.spacing().item_spacing);
+                    layout.key = Some(key);
+                    layout.starts = starts;
+                    layout.spacing = spacing;
                 }
                 ui.add_space(pad_y * 2.0);
             });
@@ -728,5 +813,79 @@ fn render_markdown_table(
             Color32::TRANSPARENT
         };
         paint_row(ui, row, bg, false, clicked_url);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::super::parse_markdown;
+    use super::*;
+
+    /// 見えていないブロックを飛ばしても、画面に出る図形は全部描いたときと同じ
+    #[test]
+    fn skipping_hidden_blocks_paints_the_same_shapes() {
+        let mut text = String::new();
+        for i in 0..40 {
+            text.push_str(&format!(
+                "# 見出し {i}\n\n本文 {i} の段落です。[リンク](https://example.com/{i}) と **太字** と `code`。\
+                 長い文章で折り返しが起きるように、同じ文をもう一度書きます。長い文章で折り返しが起きるように。\n\n\
+                 ## 小見出し\n\n- 項目 A\n  - 入れ子 B\n- [x] 済み\n\n1. 一つ目\n2. 二つ目\n\n\
+                 > 引用 {i}\n\n```rust\nfn main() {{ println!(\"{i}\"); }}\n```\n\n| a | b |\n|---|---|\n| 1 | {i} |\n\n---\n\n"
+            ));
+        }
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let blocks = parse_markdown(&lines);
+        assert!(blocks.len() > 300);
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0));
+        let render = |ctx: &egui::Context, layout: &mut MdLayoutCache, scroll: f32, apply: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = None;
+            let full = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        out = Some(render_markdown_view(
+                            ui, 0, &blocks, 16.0, scroll, apply, layout,
+                        ));
+                    });
+            });
+            let shapes: Vec<_> = full
+                .shapes
+                .into_iter()
+                .filter(|s| {
+                    let r = s.shape.visual_bounding_rect();
+                    r.is_positive() && s.clip_rect.intersects(r) && screen.intersects(r)
+                })
+                .collect();
+            (shapes, out.unwrap_or_default())
+        };
+
+        let cached_ctx = egui::Context::default();
+        let full_ctx = egui::Context::default();
+        let mut cached = MdLayoutCache::default();
+        let mut max_scroll = 0.0;
+        for step in 0..12 {
+            let scroll = max_scroll * step as f32 / 11.0;
+            for frame in 0..3 {
+                let apply = frame == 0;
+                let (a, out_a) = render(&cached_ctx, &mut cached, scroll, apply);
+                let (b, out_b) = render(&full_ctx, &mut MdLayoutCache::default(), scroll, apply);
+                if frame == 2 {
+                    assert!(
+                        cached.key.is_some(),
+                        "step {step}: 測った位置が使われていない"
+                    );
+                    assert_eq!(out_a.scroll_y, out_b.scroll_y, "step {step}");
+                    assert_eq!(out_a.max_scroll_y, out_b.max_scroll_y, "step {step}");
+                    assert_eq!(a.len(), b.len(), "step {step}");
+                    assert!(a == b, "step {step}: 図形が違う");
+                }
+                max_scroll = out_b.max_scroll_y;
+            }
+        }
+        assert!(max_scroll > 5000.0);
     }
 }
