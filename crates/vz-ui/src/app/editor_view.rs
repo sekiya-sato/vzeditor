@@ -671,22 +671,39 @@ impl VzEditorApp {
                     + ui.fonts(|f| {
                         let mut best_col = 0usize;
                         let mut best_dist = click_x;
-                        let mut acc = String::new();
-                        for (idx, c) in line_str
-                            .chars()
-                            .skip(seg_start)
-                            .take(seg_limit - seg_start)
-                            .enumerate()
-                        {
-                            if c == '\t' {
-                                acc.push_str("    ");
-                            } else {
-                                acc.push(c);
+                        // 先頭から 1 文字ずつ伸ばした幅を、まとめてレイアウトした字形の位置から求める。
+                        // 読む文字数は必要な分だけ倍々に増やす（クリック位置より先は見ない）
+                        let mut chars =
+                            line_str.chars().skip(seg_start).take(seg_limit - seg_start);
+                        let mut text = String::new();
+                        let mut glyph_ends: Vec<usize> = Vec::new();
+                        let mut galley = None;
+                        let mut idx = 0;
+                        loop {
+                            if idx == glyph_ends.len() {
+                                let more = glyph_ends.len().max(256);
+                                for c in chars.by_ref().take(more) {
+                                    let before = glyph_ends.last().copied().unwrap_or(0);
+                                    if c == '\t' {
+                                        text.push_str("    ");
+                                        glyph_ends.push(before + 4);
+                                    } else {
+                                        text.push(c);
+                                        glyph_ends.push(before + 1);
+                                    }
+                                }
+                                if idx == glyph_ends.len() {
+                                    break;
+                                }
+                                galley = Some(f.layout_no_wrap(
+                                    text.clone(),
+                                    font_id.clone(),
+                                    TEXT_WHITE,
+                                ));
                             }
-                            let w = f
-                                .layout_no_wrap(acc.clone(), font_id.clone(), TEXT_WHITE)
-                                .size()
-                                .x;
+                            let w = galley
+                                .as_ref()
+                                .map_or(0.0, |g| prefix_width(g, glyph_ends[idx]));
                             let dist = (w - click_x).abs();
                             if dist < best_dist {
                                 best_dist = dist;
@@ -695,6 +712,7 @@ impl VzEditorApp {
                             if w > click_x + this.font_size * 2.0 {
                                 break;
                             }
+                            idx += 1;
                         }
                         best_col
                     });
@@ -869,18 +887,24 @@ impl VzEditorApp {
 
             let text_origin_x = editor_rect.min.x + left_pad - scroll_x;
             let text_y = y + (self.line_height - self.font_size) * 0.42;
+            // 行頭から byte までの幅。表示行を一度だけレイアウトし、字形の位置から求める
+            let line_galley = std::cell::OnceCell::new();
             let x_of = |byte: usize| -> f32 {
                 if byte == 0 {
                     return 0.0;
                 }
-                editor_painter
-                    .layout_no_wrap(
-                        expand_tabs_for_display(&line[..byte]),
+                let galley = line_galley.get_or_init(|| {
+                    editor_painter.layout_no_wrap(
+                        expand_tabs_for_display(line),
                         font_id.clone(),
                         TEXT_WHITE,
                     )
-                    .size()
-                    .x
+                });
+                let glyphs = line[..byte]
+                    .chars()
+                    .map(|c| if c == '\t' { 4 } else { 1 })
+                    .sum();
+                prefix_width(galley, glyphs)
             };
             let preedit =
                 (is_current && seg == cursor_seg && !self.ime_preedit.is_empty()).then(|| {
@@ -1319,6 +1343,21 @@ fn clip_hits_to_segment(
 /// これより長い行は、折り返しなしで見えている部分だけを描く（バイト数）。
 const LONG_LINE_BYTES: usize = 1024;
 
+/// 1 行のレイアウトの先頭 `glyphs` 文字分だけを `layout_no_wrap` したときの幅（`size().x`）。
+/// 字形の位置は前の文字だけで決まるので、前方部分をレイアウトし直した値と同じになる。
+fn prefix_width(galley: &egui::Galley, glyphs: usize) -> f32 {
+    use egui::emath::GuiRounding;
+    let Some(row) = galley.rows.first() else {
+        return 0.0;
+    };
+    let Some(last) = glyphs.checked_sub(1).and_then(|i| row.glyphs.get(i)) else {
+        return 0.0;
+    };
+    // galley_from_rows と同じく、範囲を GUI の刻みへ丸めてから無限幅で切り下げる
+    let rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(last.max_x().max(0.0), 0.0)).round_ui();
+    rect.max.x.floor_ui() - rect.min.x
+}
+
 /// 1 行のレイアウトから、x が from_x..to_x にかかる文字の頂点だけを残した描画用の Galley を作る。
 /// 頂点は元のものをそのまま使う（位置・色は行全体を描いたときと同じ）。文字の四角形
 /// （頂点 4・添字 6）だけが左から並んでいるときに限り、そうでなければ None（行全体を描く）。
@@ -1405,6 +1444,38 @@ mod tests {
 
     /// 長い行の見えている部分だけを描くとき、残す頂点は行全体のものと同じで、範囲にかかる
     /// 文字はすべて残る
+    /// 一度のレイアウトから求めた幅は、前方部分を毎回レイアウトした幅と同じ
+    #[test]
+    fn prefix_width_matches_laying_out_each_prefix() {
+        let line = "AVAWTo 猫と犬\tabc 日本語, ｶﾅ ①→x\t\tend;\u{1F600}ffi";
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            crate::fonts::configure_japanese_fonts(&ctx);
+            ctx.set_pixels_per_point(ppp);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                ctx.fonts(|f| {
+                    for size in [13.0, 17.0, 21.5] {
+                        let font = FontId::monospace(size);
+                        let text = expand_tabs_for_display(line);
+                        let full = f.layout_no_wrap(text.clone(), font.clone(), TEXT_WHITE);
+                        assert_eq!(prefix_width(&full, 0), 0.0);
+                        for (n, (i, _)) in text.char_indices().skip(1).enumerate() {
+                            let part =
+                                f.layout_no_wrap(text[..i].to_string(), font.clone(), TEXT_WHITE);
+                            assert_eq!(
+                                prefix_width(&full, n + 1),
+                                part.size().x,
+                                "{ppp} {size} {n}"
+                            );
+                        }
+                        let count = text.chars().count();
+                        assert_eq!(prefix_width(&full, count), full.size().x);
+                    }
+                });
+            });
+        }
+    }
+
     #[test]
     fn crop_galley_keeps_visible_vertices_unchanged() {
         let unit = "猫と犬\tabc 日本語テキスト, ｶﾅ ①→x\t\tend;";
