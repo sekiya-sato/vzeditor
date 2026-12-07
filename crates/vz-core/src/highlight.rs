@@ -5,7 +5,7 @@ use std::{
     collections::BTreeMap,
     ops::Range,
     path::Path,
-    sync::{mpsc, OnceLock},
+    sync::{mpsc, Arc, OnceLock},
 };
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxSet};
 
@@ -13,6 +13,9 @@ const CHECKPOINT_INTERVAL: usize = 128;
 const MAX_CACHED_ROWS: usize = 1024;
 const BACKGROUND_BATCH_LINES: usize = 4096;
 const BACKGROUND_BATCH_BYTES: usize = 256 * 1024;
+
+/// ワーカーが結果を返したときに呼ぶ関数（UI に再描画を頼む）。
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HighlightKind {
@@ -161,10 +164,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(extension: &'static str) -> Self {
+    fn new(extension: &'static str, wake: Option<Waker>) -> Self {
         let (requests, receive) = mpsc::channel();
         let (send, progress) = mpsc::channel();
-        std::thread::spawn(move || parse_document(extension, receive, send));
+        std::thread::spawn(move || parse_document(extension, receive, send, wake));
         Self {
             requests,
             progress,
@@ -184,10 +187,19 @@ fn parse_document(
     extension: &str,
     requests: mpsc::Receiver<Work>,
     progress: mpsc::Sender<Progress>,
+    wake: Option<Waker>,
 ) {
+    // 結果を返したとき・終了したときに UI を起こす（終了は切断として検知させる）
+    let wake = || {
+        if let Some(wake) = &wake {
+            wake();
+        }
+    };
     static GRAMMAR: OnceLock<Grammar> = OnceLock::new();
     let grammar = GRAMMAR.get_or_init(Grammar::load);
     let Some(syntax) = grammar.syntaxes.find_syntax_by_extension(extension) else {
+        drop(progress);
+        wake();
         return;
     };
     let mut checkpoints = vec![Parser {
@@ -246,7 +258,10 @@ fn parse_document(
         if progress.send(out).is_err() {
             break;
         }
+        wake();
     }
+    drop(progress);
+    wake();
 }
 
 /// 構文状態は一定間隔、着色結果は表示対象になった行だけを保存する。
@@ -257,9 +272,18 @@ pub struct HighlightCache {
     rows: BTreeMap<usize, Vec<HighlightSpan>>,
     blocked_at: Option<usize>,
     worker: Option<Worker>,
+    wake: Option<Waker>,
 }
 
 impl HighlightCache {
+    /// ワーカーが結果を返したときに呼ぶ関数を設定する（未設定なら呼び出し側が定期的に
+    /// `advance` する）。設定済みなら何もしない。
+    pub fn set_waker_once(&mut self, wake: impl FnOnce() -> Waker) {
+        if self.wake.is_none() {
+            self.wake = Some(wake());
+        }
+    }
+
     pub fn spans(&self, row: usize) -> &[HighlightSpan] {
         self.rows.get(&row).map_or(&[], Vec::as_slice)
     }
@@ -273,6 +297,7 @@ impl HighlightCache {
             *self = Self {
                 extension,
                 revision: buffer.revision,
+                wake: self.wake.take(),
                 ..Self::default()
             };
         }
@@ -284,7 +309,10 @@ impl HighlightCache {
         if visible.start >= end {
             return false;
         }
-        let worker = self.worker.get_or_insert_with(|| Worker::new(extension));
+        let wake = &self.wake;
+        let worker = self
+            .worker
+            .get_or_insert_with(|| Worker::new(extension, wake.clone()));
         if let Some(first) = buffer.first_changed_line(self.revision) {
             self.revision = buffer.revision;
             self.rows.split_off(&first);
@@ -352,6 +380,35 @@ mod tests {
         while cache.advance(buffer, visible.clone()) {
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    /// 待ちの間は、ワーカーが結果を返すたびに waker が呼ばれ、それを待って進めれば完了する
+    #[test]
+    fn waker_is_called_whenever_the_worker_replies() {
+        let text = "fn main() {\n    let s = \"猫\";\n}\n".repeat(300);
+        let mut buffer = TextBuffer::from_text(&text);
+        buffer.file_path = Some("demo.rs".into());
+        let (send, woken) = mpsc::channel();
+        let send = std::sync::Mutex::new(send);
+        let mut cache = HighlightCache::default();
+        cache.set_waker_once(|| {
+            Arc::new(move || {
+                let _ = send.lock().map(|s| s.send(()));
+            })
+        });
+        let visible = 800..860;
+        let mut rounds = 0;
+        while cache.advance(&buffer, visible.clone()) {
+            woken
+                .recv_timeout(Duration::from_secs(30))
+                .expect("ワーカーが返したのに起こされない");
+            rounds += 1;
+        }
+        assert!(rounds >= 2);
+        assert!(cache
+            .spans(802)
+            .iter()
+            .any(|s| s.kind == HighlightKind::String));
     }
 
     #[test]

@@ -787,8 +787,14 @@ impl VzEditorApp {
         if colorize && first_row < end_row {
             let visible = row_to_line(first_row).0..row_to_line(end_row - 1).0 + 1;
             let slot = self.cur_slot_mut();
+            // ワーカーが結果を返したら再描画する（待つ間は定期的に描かない）
+            slot.syntax.set_waker_once(|| {
+                let ctx = ctx.clone();
+                Arc::new(move || ctx.request_repaint())
+            });
             if slot.syntax.advance(&slot.buffer, visible) {
-                ctx.request_repaint_after(Duration::from_millis(8));
+                // 起こし損ねたときの保険
+                ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
         let editor_painter = ui.painter_at(editor_rect);
