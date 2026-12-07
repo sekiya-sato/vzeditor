@@ -1047,7 +1047,10 @@ impl VzEditorApp {
                     Stroke::new(caret_bar_w, CURSOR_BAR),
                 );
             }
-            ctx.request_repaint_after(std::time::Duration::from_millis(450));
+            // 点滅の切り替わり（1/1.8 秒ごと）に合わせて再描画する。最小化中は描かない
+            if !ctx.input(|i| i.viewport().minimized == Some(true)) {
+                ctx.request_repaint_after(caret_repaint_delay(t, !self.ime_preedit.is_empty()));
+            }
         }
 
         // Report exact IME cursor area for Fcitx5 (tracks font_size & line_height accurately)
@@ -1221,9 +1224,33 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// キャレットの次の再描画までの時間。点滅は `t * 1.8` の整数部の偶奇で切り替わるので、
+/// 次の切り替わりの直後に描く。IME の変換中は点滅しないので従来の間隔のまま。
+fn caret_repaint_delay(t: f64, preedit: bool) -> std::time::Duration {
+    if preedit {
+        return std::time::Duration::from_millis(450);
+    }
+    let next = ((t * 1.8).floor() + 1.0) / 1.8;
+    std::time::Duration::from_secs_f64((next - t).max(0.0) + 0.005)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caret_repaint_lands_just_after_the_next_blink_toggle() {
+        for t in [0.0, 0.1, 0.55, 0.556, 1.0, 12.345, 1000.2] {
+            let d = super::caret_repaint_delay(t, false).as_secs_f64();
+            assert!(d > 0.0 && d <= 1.0 / 1.8 + 0.006, "t={t} d={d}");
+            let phase = |t: f64| (t * 1.8) as u64;
+            assert_eq!(phase(t + d), phase(t) + 1, "t={t}");
+        }
+        assert_eq!(
+            super::caret_repaint_delay(3.0, true),
+            std::time::Duration::from_millis(450)
+        );
+    }
 
     #[test]
     fn markdown_link_path_resolves_md_files_only() {
