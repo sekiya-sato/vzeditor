@@ -1,6 +1,7 @@
 //! 通常ファイルと巨大ファイルの Undo / Redo。
 
 use super::{LineBreak, TextBuffer, TextPos, MAX_UNDO_HISTORY};
+use crate::encoding::TextEncoding;
 use std::ops::Range;
 
 /// 現在の start から remove_count 行を、保存していた lines に戻す。
@@ -13,6 +14,8 @@ pub(super) struct LineUndo {
     line_ending: &'static str,
     cursor: TextPos,
     dirty: bool,
+    /// 再読み込みで変わった文字コード（それ以外の編集では変えない）。
+    encoding: Option<TextEncoding>,
 }
 
 impl TextBuffer {
@@ -38,6 +41,7 @@ impl TextBuffer {
             line_ending: self.line_ending,
             cursor,
             dirty,
+            encoding: None,
         });
     }
 
@@ -85,6 +89,7 @@ impl TextBuffer {
             line_ending: self.line_ending,
             cursor: self.cursor_pos(),
             dirty,
+            encoding: None,
         });
     }
 
@@ -101,6 +106,21 @@ impl TextBuffer {
     pub(super) fn mark_history_dirty(&mut self) {
         for entry in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
             entry.dirty = true;
+        }
+    }
+
+    /// 保存後は、その文字コードを以後の保存に使う（Undo / Redo で戻さない）。
+    pub(super) fn mark_history_saved(&mut self) {
+        for entry in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            entry.dirty = true;
+            entry.encoding = None;
+        }
+    }
+
+    /// 直前に積んだ履歴（再読み込み）を戻すとき、文字コードも `previous` に戻す。
+    pub(super) fn record_encoding_change(&mut self, previous: TextEncoding) {
+        if let Some(entry) = self.undo_stack.back_mut() {
+            entry.encoding = Some(previous);
         }
     }
 
@@ -169,6 +189,9 @@ impl TextBuffer {
         let lines = self.lines.splice(range.clone(), entry.lines).collect();
         let breaks = self.breaks.splice(range, entry.breaks).collect();
         let line_ending = std::mem::replace(&mut self.line_ending, entry.line_ending);
+        let encoding = entry
+            .encoding
+            .map(|encoding| std::mem::replace(&mut self.encoding, encoding));
         self.anchor = None;
         (self.cursor_line, self.cursor_col) = entry.cursor;
         self.dirty = entry.dirty;
@@ -182,6 +205,7 @@ impl TextBuffer {
             line_ending,
             cursor,
             dirty,
+            encoding,
         }
     }
 }
@@ -242,6 +266,42 @@ mod tests {
         assert!(buf.redo());
         assert_eq!(buf.text_lines(), ["new"]);
         assert!(!buf.dirty);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn undoing_a_reload_restores_the_encoding_until_saved() {
+        use crate::encoding::TextEncoding;
+        let dir = std::env::temp_dir().join(format!("vz-undo-encoding-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("encoding.txt");
+        fs::write(&path, "abc\n").unwrap();
+        let mut buf = TextBuffer::from_file(&path).unwrap();
+        buf.insert_text("é");
+        // 他の VZ が Shift_JIS・CRLF で保存した
+        fs::write(&path, b"\x82\xa0\r\n").unwrap();
+        buf.reload_from_disk().unwrap();
+        assert_eq!(buf.encoding, TextEncoding::ShiftJis);
+
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["éabc", ""]);
+        assert_eq!((buf.encoding, buf.line_ending), (TextEncoding::Utf8, "\n"));
+        assert!(buf.redo());
+        assert_eq!(buf.text_lines(), ["あ", ""]);
+        assert_eq!(
+            (buf.encoding, buf.line_ending),
+            (TextEncoding::ShiftJis, "\r\n")
+        );
+
+        // 保存した文字コードは、その後の Undo で変えない
+        buf.insert_text("x");
+        buf.save_to_path_as(&path, TextEncoding::Utf8).unwrap();
+        assert!(buf.undo());
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["éabc", ""]);
+        assert_eq!(buf.encoding, TextEncoding::Utf8);
+        assert!(buf.redo());
+        assert_eq!(buf.encoding, TextEncoding::Utf8);
         fs::remove_dir_all(dir).unwrap();
     }
 

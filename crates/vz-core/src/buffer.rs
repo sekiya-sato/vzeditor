@@ -521,6 +521,7 @@ impl TextBuffer {
         let (doc, encoding) = load_document(&path)?;
         self.mark_history_dirty();
         self.replace_document_lines(doc.lines, doc.breaks, true);
+        self.record_encoding_change(self.encoding);
         self.line_ending = doc.line_ending;
         self.encoding = encoding;
         self.disk_stamp = stamp;
@@ -659,7 +660,7 @@ impl TextBuffer {
         self.disk_stamp = file_stamp(path);
         self.file_path = Some(path.to_path_buf());
         self.dirty = false;
-        self.mark_history_dirty();
+        self.mark_history_saved();
         Ok(())
     }
 
