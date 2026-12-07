@@ -508,7 +508,15 @@ impl VzEditorApp {
             }
         };
         // 表示行の文字列（巨大ファイルは窓だけ）
-        let row_text = |this: &Self, row: usize, line: usize| -> Cow<'_, str> {
+        // 返す文字列は `this` から借りる（通常ファイルは行を複製しない）。クロージャーの戻り値の
+        // 寿命を引数に結び付けるため、型を指定する関数を通す
+        fn row_text_fn<F>(f: F) -> F
+        where
+            F: for<'a> Fn(&'a VzEditorApp, usize, usize) -> Cow<'a, str>,
+        {
+            f
+        }
+        let row_text = row_text_fn(|this: &Self, row: usize, line: usize| {
             if huge_wrap {
                 let (s, e) = huge_rows.get(row).map_or((0, 0), |r| (r.start, r.end));
                 Cow::Owned(this.cur_buf().line_segment(line, s, e - s).into_owned())
@@ -519,9 +527,9 @@ impl VzEditorApp {
                         .into_owned(),
                 )
             } else {
-                Cow::Owned(this.cur_buf().line(line).into_owned())
+                this.cur_buf().line(line)
             }
-        };
+        });
         let cursor_seg = if huge_wrap {
             huge_cursor_row.map_or(0, |i| huge_rows[i].seg)
         } else {
@@ -791,6 +799,9 @@ impl VzEditorApp {
         let syntax = colorize.then(|| &self.cur_slot().syntax);
         let highlight = self.search.highlight();
         let multiline_highlights = self.search.multiline_highlights(self.cur_slot());
+        // 折り返しで同じ論理行が続くとき、行の文字数と検索ヒット（行内の文字位置）を使い回す。
+        // 巨大ファイルは表示行ごとに読む窓が違うので使わない
+        let mut line_cache: Option<RowLineCache> = None;
 
         for row_idx in first_row..end_row {
             let (line_idx, seg) = row_to_line(row_idx);
@@ -799,7 +810,13 @@ impl VzEditorApp {
             // 巨大ファイルは窓だけを読む（base はその行の窓の先頭の文字位置）
             let base = row_base(row_idx);
             let full_line = row_text(self, row_idx, line_idx);
-            let line_len = full_line.chars().count();
+            let cached = line_cache
+                .as_ref()
+                .filter(|(cached_line, ..)| !huge && *cached_line == line_idx);
+            let line_len = match cached {
+                Some(&(_, len, _)) => len,
+                None => full_line.chars().count(),
+            };
             let (seg_start, seg_end) = seg_range(line_idx, seg, line_len);
             let last_seg = is_last_seg(line_idx, seg);
             let segment_byte = char_to_byte_idx(&full_line, seg_start);
@@ -892,11 +909,30 @@ impl VzEditorApp {
                         cached.ranges(line_idx, segment_byte, line)
                     });
                 }
-                highlight_ranges(pattern, &full_line, seg_start, seg_end)
-                    .into_iter()
+                if huge {
+                    return highlight_ranges(pattern, &full_line, seg_start, seg_end)
+                        .into_iter()
+                        .map(|(from, to)| {
+                            (char_to_byte_idx(line, from), char_to_byte_idx(line, to))
+                        })
+                        .collect();
+                }
+                // 論理行のヒットを一度だけ求め、この表示行の範囲に切り詰める
+                if !line_cache
+                    .as_ref()
+                    .is_some_and(|(cached_line, ..)| *cached_line == line_idx)
+                {
+                    let all = highlight_ranges(pattern, &full_line, 0, usize::MAX);
+                    line_cache = Some((line_idx, line_len, all));
+                }
+                let all = line_cache.as_ref().map_or(&[][..], |(.., all)| all);
+                clip_hits_to_segment(all, seg_start, seg_end)
                     .map(|(from, to)| (char_to_byte_idx(line, from), char_to_byte_idx(line, to)))
                     .collect()
             });
+            if !huge && highlight.is_none_or(|p| p.is_multiline()) {
+                line_cache = Some((line_idx, line_len, Vec::new()));
+            }
             for &(from, to) in &hits {
                 paint_background(x_of(from), x_of(to), SEARCH_HIT_BG);
             }
@@ -1224,6 +1260,27 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// 折り返しで続く表示行が使い回す、論理行の (行番号, 文字数, 行全体の検索ヒット)。
+type RowLineCache = (usize, usize, Vec<(usize, usize)>);
+
+/// 行全体の検索ヒット（文字位置、開始順）を、表示行の範囲 seg_start..seg_end に切り詰めて
+/// 表示行内の位置にする。`highlight_ranges(…, seg_start, seg_end)` と同じ結果になる。
+fn clip_hits_to_segment(
+    hits: &[(usize, usize)],
+    seg_start: usize,
+    seg_end: usize,
+) -> impl Iterator<Item = (usize, usize)> + '_ {
+    hits.iter()
+        .take_while(move |&&(start, _)| start < seg_end)
+        .filter(move |&&(_, end)| end > seg_start)
+        .map(move |&(start, end)| {
+            (
+                start.max(seg_start) - seg_start,
+                end.min(seg_end) - seg_start,
+            )
+        })
+}
+
 /// キャレットの次の再描画までの時間。点滅は `t * 1.8` の整数部の偶奇で切り替わるので、
 /// 次の切り替わりの直後に描く。IME の変換中は点滅しないので従来の間隔のまま。
 fn caret_repaint_delay(t: f64, preedit: bool) -> std::time::Duration {
@@ -1237,6 +1294,34 @@ fn caret_repaint_delay(t: f64, preedit: bool) -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_line_hits_match_per_segment_highlight() {
+        use vz_core::search::{SearchOptions, SearchPattern};
+        let regex = SearchOptions {
+            regex: true,
+            ..SearchOptions::default()
+        };
+        let line = "猫abc猫\tdefabc猫猫xyzabcabc終";
+        let len = line.chars().count();
+        for pattern in [
+            SearchPattern::new("abc", &SearchOptions::default()).unwrap(),
+            SearchPattern::new("猫+", &regex).unwrap(),
+            SearchPattern::new(r"c.?d", &regex).unwrap(),
+            SearchPattern::new("$", &regex).unwrap(),
+        ] {
+            let all = super::super::search::highlight_ranges(&pattern, line, 0, usize::MAX);
+            for seg_start in 0..=len {
+                for seg_end in seg_start..=len {
+                    let expected =
+                        super::super::search::highlight_ranges(&pattern, line, seg_start, seg_end);
+                    let clipped: Vec<_> =
+                        super::clip_hits_to_segment(&all, seg_start, seg_end).collect();
+                    assert_eq!(clipped, expected, "{seg_start}..{seg_end}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn caret_repaint_lands_just_after_the_next_blink_toggle() {
