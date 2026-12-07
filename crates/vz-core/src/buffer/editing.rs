@@ -46,7 +46,7 @@ impl TextBuffer {
     }
 
     /// 通常ファイルの内容を変えた後: 未保存にして版を進める。
-    fn mark_edited(&mut self) {
+    pub(super) fn mark_edited(&mut self) {
         self.dirty = true;
         self.revision = self.revision.wrapping_add(1);
     }
@@ -73,6 +73,16 @@ impl TextBuffer {
             return;
         }
         let (start, end) = self.selection_or_cursor();
+        if start == end && !text.contains(['\n', '\r']) {
+            // 選択なし・1 行の中への入力（行を丸ごと履歴に残さない）
+            self.anchor = None;
+            self.preferred_visual_col = None;
+            let line = self.cursor_line;
+            let byte = char_to_byte_idx(&self.lines[line], self.cursor_col);
+            let col = self.cursor_col + text.chars().count();
+            self.edit_in_line(line, byte..byte, text, col);
+            return;
+        }
         self.edit_lines(start.0..end.0 + 1, |buf| {
             // 選択中なら選択範囲を置き換える（アンドゥは1回）
             buf.delete_selection_internal();
@@ -214,14 +224,10 @@ impl TextBuffer {
         }
         let row = self.cursor_line;
         if self.cursor_col > 0 {
-            self.edit_lines(row..row + 1, |buf| {
-                let line = &mut buf.lines[row];
-                let start = char_to_byte_idx(line, buf.cursor_col - 1);
-                let end = char_to_byte_idx(line, buf.cursor_col);
-                line.replace_range(start..end, "");
-                buf.cursor_col -= 1;
-                buf.mark_edited();
-            });
+            let line = &self.lines[row];
+            let start = char_to_byte_idx(line, self.cursor_col - 1);
+            let end = char_to_byte_idx(line, self.cursor_col);
+            self.edit_in_line(row, start..end, "", self.cursor_col - 1);
         } else if row > 0 {
             self.edit_lines(row - 1..row + 1, |buf| {
                 let current = buf.lines.remove(row);
@@ -256,13 +262,10 @@ impl TextBuffer {
         let row = self.cursor_line;
         let len = self.line_char_len(row);
         if self.cursor_col < len {
-            self.edit_lines(row..row + 1, |buf| {
-                let line = &mut buf.lines[row];
-                let start = char_to_byte_idx(line, buf.cursor_col);
-                let end = char_to_byte_idx(line, buf.cursor_col + 1);
-                line.replace_range(start..end, "");
-                buf.mark_edited();
-            });
+            let line = &self.lines[row];
+            let start = char_to_byte_idx(line, self.cursor_col);
+            let end = char_to_byte_idx(line, self.cursor_col + 1);
+            self.edit_in_line(row, start..end, "", self.cursor_col);
         } else if row + 1 < self.lines.len() {
             self.edit_lines(row..row + 2, |buf| {
                 let next = buf.lines.remove(row + 1);

@@ -16,6 +16,15 @@ pub(super) struct LineUndo {
     dirty: bool,
     /// 再読み込みで変わった文字コード（それ以外の編集では変えない）。
     encoding: Option<TextEncoding>,
+    /// 1 行の中だけの編集では、行を丸ごと持たず変えた部分だけを持つ（lines・breaks は空）。
+    span: Option<LineSpan>,
+}
+
+/// 行 start のバイト位置 byte から inserted バイトを、removed に戻す。
+struct LineSpan {
+    byte: usize,
+    removed: String,
+    inserted: usize,
 }
 
 impl TextBuffer {
@@ -44,6 +53,42 @@ impl TextBuffer {
             cursor,
             dirty,
             encoding: None,
+            span: None,
+        });
+    }
+
+    /// 1 行の中だけの編集（改行を含まない入力・BS・Del）。`bytes` を `text` に置き換え、
+    /// カーソルをその行の `cursor_col` へ置く。長い行でも、Undo には変えた部分だけを残す。
+    pub(super) fn edit_in_line(
+        &mut self,
+        line: usize,
+        bytes: Range<usize>,
+        text: &str,
+        cursor_col: usize,
+    ) {
+        let cursor = self.cursor_pos();
+        let dirty = self.dirty;
+        let revision = self.revision;
+        let removed = self.lines[line][bytes.clone()].to_owned();
+        self.lines[line].replace_range(bytes.clone(), text);
+        self.cursor_line = line;
+        self.cursor_col = cursor_col;
+        self.mark_edited();
+        self.record_line_change(revision, line, line + 1);
+        self.push_undo(LineUndo {
+            start: line,
+            remove_count: 1,
+            lines: Vec::new(),
+            breaks: Vec::new(),
+            line_ending: self.line_ending,
+            cursor,
+            dirty,
+            encoding: None,
+            span: Some(LineSpan {
+                byte: bytes.start,
+                removed,
+                inserted: text.len(),
+            }),
         });
     }
 
@@ -92,6 +137,7 @@ impl TextBuffer {
             cursor: self.cursor_pos(),
             dirty,
             encoding: None,
+            span: None,
         });
     }
 
@@ -186,10 +232,28 @@ impl TextBuffer {
     fn apply_line_undo(&mut self, entry: LineUndo) -> LineUndo {
         let cursor = self.cursor_pos();
         let dirty = self.dirty;
-        let remove_count = entry.lines.len();
-        let range = entry.start..entry.start + entry.remove_count;
-        let lines = self.lines.splice(range.clone(), entry.lines).collect();
-        let breaks = self.breaks.splice(range, entry.breaks).collect();
+        let (remove_count, lines, breaks, span) = match entry.span {
+            // 1 行の中だけの編集: 入れた部分を取り出して、消した部分に戻す
+            Some(span) => {
+                let line = &mut self.lines[entry.start];
+                let range = span.byte..span.byte + span.inserted;
+                let inserted = line[range.clone()].to_owned();
+                line.replace_range(range, &span.removed);
+                let inverse = LineSpan {
+                    byte: span.byte,
+                    inserted: span.removed.len(),
+                    removed: inserted,
+                };
+                (1, Vec::new(), Vec::new(), Some(inverse))
+            }
+            None => {
+                let range = entry.start..entry.start + entry.remove_count;
+                let remove_count = entry.lines.len();
+                let lines = self.lines.splice(range.clone(), entry.lines).collect();
+                let breaks = self.breaks.splice(range, entry.breaks).collect();
+                (remove_count, lines, breaks, None)
+            }
+        };
         let line_ending = std::mem::replace(&mut self.line_ending, entry.line_ending);
         let encoding = entry
             .encoding
@@ -208,6 +272,7 @@ impl TextBuffer {
             cursor,
             dirty,
             encoding,
+            span,
         }
     }
 }
@@ -338,6 +403,67 @@ mod tests {
         assert!(buf.redo());
         assert!(buf.redo());
         assert_eq!(buf.text_lines(), ["先頭", "a日", "本", "語d", "末尾"]);
+    }
+
+    #[test]
+    fn in_line_edits_keep_only_the_changed_part_and_undo_per_key() {
+        let long = format!("{}猫{}", "a".repeat(5000), "b".repeat(5000));
+        let mut buf = TextBuffer::from_lines(vec!["先頭".into(), long.clone(), "末尾".into()]);
+        let rev = buf.revision;
+        buf.set_cursor(1, 5001);
+        buf.insert_text("犬");
+        buf.insert_text("x");
+        buf.backspace();
+        buf.backspace(); // 「犬」を消す
+        buf.backspace(); // 「猫」を消す
+        buf.delete_char_at_cursor(); // 「b」を消す
+        let edited = format!("{}{}", "a".repeat(5000), "b".repeat(4999));
+        assert_eq!(buf.text_lines(), ["先頭", edited.as_str(), "末尾"]);
+        assert_eq!(buf.cursor_pos(), (1, 5000));
+        assert!(buf.dirty);
+        assert_eq!(buf.changed_lines_since(rev), Some((1, 1)));
+        // 履歴は 1 キーずつで、長い行を丸ごと持たない
+        assert_eq!(buf.undo_stack.len(), 6);
+        assert!(buf
+            .undo_stack
+            .iter()
+            .all(|e| e.lines.is_empty() && e.span.as_ref().is_some_and(|s| s.removed.len() <= 3)));
+
+        // 1 キーずつ戻り、カーソルも各キーの前に戻る（最後のキーから）
+        let line = |mid: &str, b: usize| format!("{}{mid}{}", "a".repeat(5000), "b".repeat(b));
+        let expected_after_undo = [
+            (line("", 5000), (1, 5000)),
+            (line("猫", 5000), (1, 5001)),
+            (line("猫犬", 5000), (1, 5002)),
+            (line("猫犬x", 5000), (1, 5003)),
+            (line("猫犬", 5000), (1, 5002)),
+            (long.clone(), (1, 5001)),
+        ];
+        for (text, cursor) in &expected_after_undo {
+            assert!(buf.undo());
+            assert_eq!(buf.text_lines()[1], *text);
+            assert_eq!(buf.cursor_pos(), *cursor);
+        }
+        assert!(!buf.dirty);
+        assert!(!buf.undo());
+        for _ in 0..6 {
+            assert!(buf.redo());
+        }
+        assert_eq!(buf.text_lines(), ["先頭", edited.as_str(), "末尾"]);
+        assert!(buf.dirty);
+
+        // 行をまたぐ編集と混ぜても戻せる
+        buf.set_cursor(0, 1);
+        buf.insert_text("1\n2");
+        buf.set_cursor(1, 0);
+        buf.insert_text("z");
+        assert_eq!(buf.text_lines()[..2], ["先1", "z2頭"]);
+        assert!(buf.undo());
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["先頭", edited.as_str(), "末尾"]);
+        assert!(buf.redo());
+        assert!(buf.redo());
+        assert_eq!(buf.text_lines()[..2], ["先1", "z2頭"]);
     }
 
     #[test]
