@@ -134,8 +134,17 @@ enum FilerAction {
 }
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// ビルド日時（build.rs が埋め込む。例: 2026/11/24 12:00）
-const BUILD_AT: &str = env!("VZ_BUILD_AT");
+/// ビルド日時（実行ファイルの build.rs が埋め込み、起動時に `set_build_at` で渡す。例: 2026/11/24 12:00）
+static BUILD_AT: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// About に出すビルド日時を設定する。vz-ui で埋め込むと、どのクレートの変更でも vz-ui を再コンパイルするため。
+pub fn set_build_at(build_at: &'static str) {
+    let _ = BUILD_AT.set(build_at);
+}
+
+fn build_at() -> &'static str {
+    BUILD_AT.get().copied().unwrap_or("-")
+}
 /// このフォーク（VZ Editor）のリポジトリ。Cargo.toml の repository から取る。
 const FORK_REPO_URL: &str = env!("CARGO_PKG_REPOSITORY");
 

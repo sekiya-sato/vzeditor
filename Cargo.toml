@@ -55,13 +55,19 @@ signal-hook = "0.3"
 unicode-width.workspace = true
 vz-core.workspace = true
 
-# build.rs で Windows の exe にアイコン（assets/vzeditor.ico）を埋め込む
+# build.rs で Windows の exe にアイコン（assets/vzeditor.ico）と、ビルド日時（About の Build At）を埋め込む
 [build-dependencies]
+chrono.workspace = true
 winresource = "0.1"
 
+# dev / test: 依存クレート（syntect・regex など）だけ最適化し、cargo test を速くする（自前のクレートは従来どおり）
+[profile.dev.package."*"]
+opt-level = 1
+
+# lto は thin: fat と比べて実行速度はほぼ同じ（benches で確認）で、リリースビルドが約 2.5 倍速い（exe は約 4% 大きい）
 [profile.release]
 opt-level = "s"
-lto = true
+lto = "thin"
 codegen-units = 1
 strip = true
 

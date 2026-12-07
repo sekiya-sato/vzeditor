@@ -5,4 +5,4 @@ mod fonts;
 mod markdown;
 pub mod window_style;
 
-pub use app::{StartupRestore, VzEditorApp};
+pub use app::{set_build_at, StartupRestore, VzEditorApp};

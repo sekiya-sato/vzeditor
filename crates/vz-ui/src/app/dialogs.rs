@@ -234,7 +234,8 @@ impl VzEditorApp {
                         );
                         ui.label(
                             egui::RichText::new(format!(
-                                "Version {APP_VERSION}  Build At {BUILD_AT}"
+                                "Version {APP_VERSION}  Build At {}",
+                                build_at()
                             ))
                             .font(FontId::monospace(13.5))
                             .strong()
