@@ -429,6 +429,8 @@ pub fn scan_lines(
             let mut last_line = usize::MAX;
             let (mut line_start, mut line_end) = (0, 0);
             let mut nul = false;
+            // 同じ行の一致の文字位置は、前の一致まで数えた続きから数える（行頭から数え直さない）
+            let (mut col_pos, mut col_chars) = (0usize, 0usize);
             m.for_each(chunk, |a, b| {
                 scan_line = line_of(a, scan_pos, scan_line);
                 scan_pos = a;
@@ -445,8 +447,19 @@ pub fn scan_lines(
                         line_end -= 1;
                     }
                     nul = memchr::memchr(0, &chunk[line_start..line_end]).is_some();
+                    (col_pos, col_chars) = (line_start, 0);
                 }
-                let col = super::count_chars(enc, &chunk[line_start..a]);
+                // `count_chars(&chunk[line_start..a])` と同じ数え方: a を越えない文字は進め、
+                // a にかかる文字（Shift_JIS の 2 バイト目からの一致など）は切り取った残りで数える
+                while col_pos < a {
+                    let next = super::next_char(enc, chunk, col_pos);
+                    if next > a {
+                        break;
+                    }
+                    col_pos = next;
+                    col_chars += 1;
+                }
+                let col = col_chars + super::count_chars(enc, &chunk[col_pos..a]);
                 // 一致ごとの出力では一致した文字列、行ごとの出力では行を返す（通常の Grep と同じ）
                 let text = if each_match {
                     &chunk[a..b]
@@ -557,6 +570,58 @@ mod tests {
         assert_eq!(replaced, text.replace("MARK", "X"));
         drop(doc);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 一致ごとの Grep の文字位置が、行頭から数えた文字数と同じ（同じ行に多数の一致、
+    /// 2 バイト目が \\ の Shift_JIS の文字を含む行、不正なバイト・外字を含む行）
+    #[test]
+    fn test_each_match_columns_count_from_line_start() {
+        let cases: Vec<(Vec<u8>, &str, &str)> = vec![
+            ("猫a猫bb猫\n".repeat(400).into_bytes(), "猫", "utf8_many"),
+            // Shift_JIS と判定される、不正なバイトを含むファイル（以前は範囲外で落ちた）
+            (
+                [&b"ab\xE7\x8Cx"[..], "猫x猫".as_bytes(), b"\xFFx\xF0\x40x\n"]
+                    .concat()
+                    .repeat(50),
+                "x",
+                "invalid_bytes",
+            ),
+            (
+                encoding_rs::SHIFT_JIS
+                    .encode(&"表\\ソ\\a\\\n".repeat(300))
+                    .0
+                    .into_owned(),
+                "\\",
+                "sjis_trail",
+            ),
+        ];
+        for (bytes, needle, name) in cases {
+            let (doc, dir) = doc_with(&bytes, name);
+            let pattern = SearchPattern::new(needle, &SearchOptions::default()).unwrap();
+            let m = Matcher::new(&pattern, doc.encoding).unwrap();
+            let snap = doc.doc_snapshot();
+            let cancel = AtomicBool::new(false);
+            let mut hits = Vec::new();
+            scan_lines(&snap, &m, true, false, &cancel, |h| {
+                hits.push((h.line, h.col));
+                true
+            });
+            // 行ごとに一致の位置を求め、行頭からの文字数を数える
+            let mut expected = Vec::new();
+            let mut base = 0;
+            for (line, end) in memchr_iter(b'\n', &bytes).enumerate() {
+                let text = &bytes[base..end];
+                m.for_each(text, |a, _| {
+                    expected.push((line, crate::huge::count_chars(doc.encoding, &text[..a])));
+                    true
+                });
+                base = end + 1;
+            }
+            assert!(!expected.is_empty(), "{name}");
+            assert_eq!(hits, expected, "{name}");
+            drop(doc);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// Shift_JIS と判定される、不正なバイト・外字を含むファイルでも、一致の位置が範囲内に収まる
