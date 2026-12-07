@@ -11,12 +11,35 @@ impl VzEditorApp {
         self.filer.left.need_scroll_to_cursor = true;
         self.filer.right.need_scroll_to_cursor = true;
         self.status_message = format!("フォントサイズ: {}pt", clamped as i32);
-        self.save_settings();
+        self.save_settings_soon();
+    }
+
+    /// Ctrl+ホイールやキーの連続入力で毎回書かないよう、最後の変更から少し待って保存する。
+    /// 終了時（`on_exit`）と、ほかの設定を保存したときにもまとめて書く。
+    pub(super) fn save_settings_soon(&mut self) {
+        if self.persist_settings {
+            self.settings_save_at =
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// `save_settings_soon` の予定時刻を過ぎていれば保存し、まだなら予定時刻に再描画する。
+    pub(super) fn flush_settings_save(&mut self, ctx: &egui::Context) {
+        let Some(at) = self.settings_save_at else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if now >= at {
+            self.save_settings();
+        } else {
+            ctx.request_repaint_after(at - now);
+        }
     }
 
     // --- Window style (背面透過・最前面固定) ---
 
     pub(super) fn save_settings(&mut self) {
+        self.settings_save_at = None;
         if !self.persist_settings {
             return;
         }
@@ -216,7 +239,7 @@ impl VzEditorApp {
         } else {
             format!("背景の不透明度: {p}% (Alt+↑ 濃く / Alt+↓ 薄く / Alt+0 戻す)")
         };
-        self.save_settings();
+        self.save_settings_soon();
     }
 
     pub(super) fn toggle_always_on_top(&mut self, ctx: &egui::Context) {

@@ -56,6 +56,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         text_opacity: 100,
         always_on_top: false,
         persist_settings: false,
+        settings_save_at: None,
         history: History::default(),
         history_file: None,
         key_macro: macros::KeyMacro::default(),

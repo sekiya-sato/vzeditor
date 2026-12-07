@@ -841,3 +841,22 @@ fn light_system_theme_keeps_dialog_controls_readable() {
         );
     }
 }
+
+#[test]
+fn font_size_and_opacity_changes_are_saved_together_later() {
+    let mut app = make_test_app();
+    // テストでは保存しない（利用者の設定を書き換えない）
+    app.set_font_size(app.font_size + 1.0);
+    app.change_bg_opacity(-10);
+    assert!(app.settings_save_at.is_none());
+
+    // 保存する設定のときは、書かずに予定だけ立て、ほかの保存で予定を消す
+    app.persist_settings = true;
+    app.set_font_size(app.font_size + 1.0);
+    let first = app.settings_save_at.expect("保存の予定");
+    app.change_text_opacity(-10);
+    assert!(app.settings_save_at.expect("保存の予定") >= first);
+    app.persist_settings = false;
+    app.save_settings();
+    assert!(app.settings_save_at.is_none());
+}

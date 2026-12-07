@@ -520,6 +520,8 @@ pub struct VzEditorApp {
     always_on_top: bool,
     /// false in tests so that user settings are never overwritten.
     persist_settings: bool,
+    /// 文字サイズ・不透明度の連続変更をまとめて settings.ini へ書く時刻（`save_settings_soon`）。
+    settings_save_at: Option<std::time::Instant>,
     /// 履歴（全プロセス共通。`history_file` が None なら記録はメモリだけ）
     history: History,
     history_file: Option<PathBuf>,
@@ -693,6 +695,7 @@ impl VzEditorApp {
             text_opacity,
             always_on_top: settings.always_on_top,
             persist_settings: true,
+            settings_save_at: None,
             history: history_file
                 .as_deref()
                 .map(History::load_from)
@@ -1082,6 +1085,7 @@ impl eframe::App for VzEditorApp {
         self.restore_window_position(ctx);
         self.restore_desktop(ctx);
         self.track_window_geometry(ctx);
+        self.flush_settings_save(ctx);
         self.poll_shift_restore(ctx);
         self.handle_close_request(ctx);
         self.handle_save_state_key(ctx);
