@@ -77,9 +77,10 @@ impl Matcher {
                     if m.as_str().contains('\n') {
                         continue;
                     }
-                    last_byte += encoded_len(*enc, &text[last_text..m.start()]);
+                    last_byte +=
+                        decoded_byte_len(*enc, &text[last_text..m.start()], chunk, last_byte);
                     last_text = m.start();
-                    let end = last_byte + encoded_len(*enc, m.as_str());
+                    let end = last_byte + decoded_byte_len(*enc, m.as_str(), chunk, last_byte);
                     if !f(last_byte, end) {
                         return;
                     }
@@ -89,8 +90,30 @@ impl Matcher {
     }
 }
 
-fn encoded_len(enc: TextEncoding, s: &str) -> usize {
-    enc.encode(s).map_or(s.len(), |b| b.len())
+/// bytes の from から始まる部分をデコードした文字列 s が、元の何バイトにあたるか。
+/// Shift_JIS は WHATWG の規則でデコードされるので、文字ごとに元のバイト数が決まる:
+/// ASCII・0x80・半角カナは 1 バイト、ほかは 2 バイト、不正なバイトの U+FFFD は
+/// 先頭バイトの次が非 ASCII なら 2 バイト（そうでなければ 1 バイト）。
+/// 書き戻せない文字（U+FFFD・外字）でも位置がずれない。
+fn decoded_byte_len(enc: TextEncoding, s: &str, bytes: &[u8], from: usize) -> usize {
+    if enc != TextEncoding::ShiftJis {
+        return enc.encode(s).map_or(s.len(), |b| b.len());
+    }
+    let mut p = from;
+    for c in s.chars() {
+        p += match c {
+            '\u{0}'..='\u{80}' | '\u{FF61}'..='\u{FF9F}' => 1,
+            '\u{FFFD}'
+                if matches!(bytes.get(p), Some(0x81..=0x9F | 0xE0..=0xFC))
+                    && bytes.get(p + 1).is_some_and(|&b| b >= 0x80) =>
+            {
+                2
+            }
+            '\u{FFFD}' => 1,
+            _ => 2,
+        };
+    }
+    p - from
 }
 
 /// [start, end) を、行の境界にそろえた約 SEARCH_CHUNK のチャンクに分ける。
@@ -534,6 +557,67 @@ mod tests {
         assert_eq!(replaced, text.replace("MARK", "X"));
         drop(doc);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Shift_JIS と判定される、不正なバイト・外字を含むファイルでも、一致の位置が範囲内に収まる
+    /// （以前はデコードし直した長さで位置がずれ、範囲外で落ちた）
+    #[test]
+    fn test_grep_with_invalid_bytes_does_not_panic() {
+        let bytes = [&b"ab\xE7\x8Cx"[..], "猫x猫".as_bytes(), b"\xFFx\xF0\x40x\n"]
+            .concat()
+            .repeat(50);
+        let (doc, dir) = doc_with(&bytes, "invalid_panic");
+        let pattern = SearchPattern::new("x", &SearchOptions::default()).unwrap();
+        let m = Matcher::new(&pattern, doc.encoding).unwrap();
+        let snap = doc.doc_snapshot();
+        let cancel = AtomicBool::new(false);
+        let mut hits = 0;
+        scan_lines(&snap, &m, true, false, &cancel, |h| {
+            assert!(h.line < 50);
+            hits += 1;
+            true
+        });
+        assert!(hits >= 150);
+        let (a, b) = find(&snap, &m, 0, false, false, &cancel).unwrap();
+        assert_eq!(&snap.read(a, b - a)[..], b"x");
+        drop(doc);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Shift_JIS をデコードした文字列の各文字の位置が、元のバイト列の位置に正しく戻る
+    /// （不正なバイト・外字・途中で切れた 2 バイト文字を含む）
+    #[test]
+    fn test_decoded_byte_len_matches_shift_jis_decoder() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut cases: Vec<Vec<u8>> = (0..=255u8)
+            .flat_map(|a| (0..=255u8).map(move |b| vec![a, b, b'x']))
+            .collect();
+        for _ in 0..3000 {
+            let len = (next() % 40) as usize;
+            cases.push((0..len).map(|_| next() as u8).collect());
+        }
+        for bytes in cases {
+            let text = TextEncoding::ShiftJis.decode_body(&bytes);
+            assert_eq!(
+                decoded_byte_len(TextEncoding::ShiftJis, &text, &bytes, 0),
+                bytes.len(),
+                "{bytes:02X?}"
+            );
+            for (i, _) in text.char_indices() {
+                let k = decoded_byte_len(TextEncoding::ShiftJis, &text[..i], &bytes, 0);
+                assert_eq!(
+                    TextEncoding::ShiftJis.decode_body(&bytes[k..]),
+                    &text[i..],
+                    "{bytes:02X?} at {i}"
+                );
+            }
+        }
     }
 
     #[test]
