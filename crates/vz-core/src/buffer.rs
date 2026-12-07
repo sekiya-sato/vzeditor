@@ -4,13 +4,16 @@ mod movement;
 
 use crate::encoding::TextEncoding;
 use crate::huge::{HugeDoc, HUGE_FILE_THRESHOLD};
+use crate::search::JoinedText;
 use history::LineUndo;
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 use unicode_width::UnicodeWidthChar;
 
@@ -289,6 +292,8 @@ pub struct TextBuffer {
     pub anchor: Option<(usize, usize)>,
     /// 読み込み・保存した時点のファイルの状態（外部での変更の検知用）。未作成なら None。
     pub disk_stamp: Option<FileStamp>,
+    /// 改行をまたぐ検索用に行をつないだ本文と、その版。版が変わったら作り直す
+    joined: RefCell<Option<(u64, Arc<JoinedText>)>>,
 }
 
 /// 文書内の位置（行, 文字位置）。
@@ -321,6 +326,7 @@ impl TextBuffer {
             redo_stack: Vec::new(),
             anchor: None,
             disk_stamp: None,
+            joined: RefCell::new(None),
         }
     }
 
@@ -420,6 +426,20 @@ impl TextBuffer {
 
     pub fn huge_mut(&mut self) -> Option<&mut HugeDoc> {
         self.huge.as_mut()
+    }
+
+    /// 行を改行でつないだ本文（改行をまたぐ検索・置換・ハイライト用）。同じ版の間は作り直さない。
+    /// 通常ファイルモードだけで使う。
+    pub fn joined_text(&self) -> Arc<JoinedText> {
+        let mut cache = self.joined.borrow_mut();
+        if let Some((_, joined)) = cache.as_ref().filter(|(revision, joined)| {
+            *revision == self.revision && joined.line_count() == self.lines.len()
+        }) {
+            return Arc::clone(joined);
+        }
+        let joined = Arc::new(JoinedText::new(&self.lines));
+        *cache = Some((self.revision, Arc::clone(&joined)));
+        joined
     }
 
     /// 巨大ファイルの索引を取り込む（毎フレーム呼ぶ）。行が増えたら true。
@@ -603,6 +623,7 @@ impl TextBuffer {
     fn bump_line_revision(&mut self, start: usize, end: usize) {
         let before = self.revision;
         self.revision = self.revision.wrapping_add(1);
+        self.joined.get_mut().take();
         self.record_line_change(before, start, end);
     }
 

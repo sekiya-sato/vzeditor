@@ -69,4 +69,24 @@ fn main() {
         n
     });
     println!("replace_all captures (incl. setup) {t:?} {n}");
+
+    // 改行をまたぐ検索を、本文を変えずに 10 回続けて次へ進める（F3 の連打）
+    let multiline = SearchOptions {
+        multiline: true,
+        ..Default::default()
+    };
+    let across = SearchPattern::new("数える\n", &multiline).unwrap();
+    buf = TextBuffer::from_lines(lines.clone());
+    let (n, t) = best(|| {
+        buf.set_cursor(0, 0);
+        let mut hits = 0;
+        for _ in 0..10 {
+            if let Some((_, end)) = across.find(&buf, false, false) {
+                buf.set_cursor(end.0, end.1);
+                hits += 1;
+            }
+        }
+        hits
+    });
+    println!("multiline find x10          {t:?} {n}");
 }

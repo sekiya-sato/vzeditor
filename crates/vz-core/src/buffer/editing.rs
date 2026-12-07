@@ -49,6 +49,7 @@ impl TextBuffer {
     pub(super) fn mark_edited(&mut self) {
         self.dirty = true;
         self.revision = self.revision.wrapping_add(1);
+        self.joined.get_mut().take();
     }
 
     /// 選択範囲（無ければカーソル位置）。

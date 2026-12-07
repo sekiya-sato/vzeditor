@@ -217,8 +217,9 @@ impl SearchState {
                 ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
             }
             HighlightState::Waiting(_) => {
-                // 編集が落ち着いてから本文の写しを一度だけ作り、正規表現の照合は描画の外で行う。
-                let text = slot.buffer.text_lines().join("\n");
+                // 編集が落ち着いてから、版ごとにバッファが持つつないだ本文を渡し、正規表現の照合は
+                // 描画の外で行う（検索と共用し、写しは作らない）。
+                let text = slot.buffer.joined_text();
                 let pattern = pattern.clone();
                 let cancelled = Arc::clone(&job.cancelled);
                 let ctx = ctx.clone();
@@ -226,7 +227,7 @@ impl SearchState {
                 let worker = std::thread::Builder::new()
                     .name("vz-search-highlight".into())
                     .spawn(move || {
-                        let result = MultilineHighlights::build(&pattern, &text, &cancelled);
+                        let result = MultilineHighlights::build(&pattern, text.text(), &cancelled);
                         let _ = send.send(result);
                         ctx.request_repaint();
                     });

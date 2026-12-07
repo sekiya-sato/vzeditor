@@ -2,7 +2,7 @@
 
 mod multiline;
 
-pub use multiline::MultilineHighlights;
+pub use multiline::{JoinedText, MultilineHighlights};
 
 use crate::buffer::{char_to_byte_idx, normalize_newlines, TextBuffer, TextPos};
 use regex::{Regex, RegexBuilder};

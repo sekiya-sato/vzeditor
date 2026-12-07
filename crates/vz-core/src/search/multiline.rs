@@ -10,16 +10,27 @@ fn line_starts(text: &str) -> Vec<usize> {
         .collect()
 }
 
-struct Document {
+/// 行を改行（\n）でつないだ本文と、各行の先頭のバイト位置。改行をまたぐ照合に使う。
+/// バッファが版ごとに 1 つ持ち、検索・置換・ハイライトで使い回す（`TextBuffer::joined_text`）。
+pub struct JoinedText {
     text: String,
     starts: Vec<usize>,
 }
 
-impl Document {
-    fn new(lines: &[String]) -> Self {
+impl JoinedText {
+    pub(crate) fn new(lines: &[String]) -> Self {
         let text = lines.join("\n");
         let starts = line_starts(&text);
         Self { text, starts }
+    }
+
+    /// つないだ本文。
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn line_count(&self) -> usize {
+        self.starts.len()
     }
 
     fn line_at(&self, byte: usize) -> usize {
@@ -46,7 +57,7 @@ impl SearchPattern {
         if buf.is_huge() {
             return None;
         }
-        let doc = Document::new(&buf.lines);
+        let doc = buf.joined_text();
         let cursor = buf.cursor_pos();
         let (start, end) = buf.selection_range().unwrap_or((cursor, cursor));
         let origin = doc.byte_at(&buf.lines, if up { start } else { end });
@@ -95,7 +106,7 @@ impl SearchPattern {
         if buf.is_huge() {
             return None;
         }
-        let doc = Document::new(&buf.lines);
+        let doc = buf.joined_text();
         let from = doc.byte_at(&buf.lines, start);
         let to = doc.byte_at(&buf.lines, end);
         let captures = self.regex.captures_at(&doc.text, from)?;
@@ -113,7 +124,7 @@ impl SearchPattern {
     }
 
     pub(super) fn multiline_matching_lines(&self, lines: &[String]) -> Vec<usize> {
-        let doc = Document::new(lines);
+        let doc = JoinedText::new(lines);
         let mut rows = Vec::new();
         for hit in self.regex.find_iter(&doc.text) {
             let first = doc.line_at(hit.start());
@@ -132,7 +143,7 @@ impl SearchPattern {
         scope: Option<TextRange>,
         replacement: &str,
     ) -> usize {
-        let doc = Document::new(&buf.lines);
+        let doc = buf.joined_text();
         let (from, to) = scope.map_or((0, doc.text.len()), |(start, end)| {
             (doc.byte_at(&buf.lines, start), doc.byte_at(&buf.lines, end))
         });
@@ -177,6 +188,7 @@ impl SearchPattern {
         if copied != 0 || !output.is_empty() {
             append_original(&mut output, &mut breaks, copied, doc.text.len());
             breaks.push(LineBreak::Default);
+            drop(doc);
             buf.apply_search_replacement(output.split('\n').map(str::to_owned).collect(), breaks);
         }
         count
@@ -258,6 +270,38 @@ impl MultilineHighlights {
 mod tests {
     use super::*;
     use crate::search::SearchOptions;
+    use std::sync::Arc;
+
+    /// つないだ本文は同じ版の間は使い回し、編集・Undo・置換のたびに作り直す（古い内容で探さない）
+    #[test]
+    fn joined_text_is_reused_until_the_text_changes() {
+        let options = SearchOptions {
+            multiline: true,
+            ..Default::default()
+        };
+        let pattern = SearchPattern::new("b\nc", &options).unwrap();
+        let mut buf = TextBuffer::from_text("a\nb\nc");
+        let first = buf.joined_text();
+        assert!(Arc::ptr_eq(&first, &buf.joined_text()));
+        assert_eq!(first.text(), "a\nb\nc");
+        assert_eq!(pattern.find(&buf, false, false), Some(((1, 0), (2, 1))));
+        buf.set_cursor(1, 0);
+        buf.insert_text("x");
+        assert_eq!(buf.joined_text().text(), "a\nxb\nc");
+        assert_eq!(pattern.find(&buf, false, true), Some(((1, 1), (2, 1))));
+        buf.set_cursor(2, 1);
+        buf.insert_text("\nb");
+        assert_eq!(buf.joined_text().text(), "a\nxb\nc\nb");
+        assert!(buf.undo());
+        assert_eq!(buf.joined_text().text(), "a\nxb\nc");
+        assert!(buf.undo());
+        assert_eq!(buf.joined_text().text(), "a\nb\nc");
+        assert_eq!(pattern.replace_all(&mut buf, None, "y\nz"), 1);
+        assert_eq!(buf.joined_text().text(), "a\ny\nz");
+        assert_eq!(pattern.find(&buf, false, true), None);
+        // 外から持っている古い本文は、作り直しても変わらない
+        assert_eq!(first.text(), "a\nb\nc");
+    }
 
     #[test]
     fn multiline_find_wraps_across_unicode_rows() {
