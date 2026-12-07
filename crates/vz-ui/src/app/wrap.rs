@@ -302,6 +302,27 @@ impl WrapLayout {
         }
     }
 
+    /// 版 `self.rev` からの変更範囲（先頭の変更行, 末尾から数えて変わっていない行数）だけを
+    /// 作り直す。前後の変わっていない行の折り返し位置はそのまま使う。
+    pub(super) fn apply_change(&mut self, lines: &[String], first: usize, tail: usize, rev: u64) {
+        let (old_len, new_len) = (self.breaks.len(), lines.len());
+        let first = first.min(old_len).min(new_len);
+        let tail = tail.min(old_len - first).min(new_len - first);
+        let changed = lines[first..new_len - tail]
+            .iter()
+            .map(|l| wrap_breaks(l, self.cols));
+        self.breaks.splice(first..old_len - tail, changed);
+        // 変更行より前の表示行番号は変わらない
+        let mut acc = self.row_start[first];
+        self.row_start.truncate(first);
+        for b in &self.breaks[first..] {
+            self.row_start.push(acc);
+            acc += b.len() + 1;
+        }
+        self.row_start.push(acc);
+        self.rev = rev;
+    }
+
     pub(super) fn is_valid_for(&self, buf: &TextBuffer, cols: usize) -> bool {
         self.rev == buf.revision && self.cols == cols && self.breaks.len() == buf.text_lines().len()
     }
@@ -380,17 +401,23 @@ impl VzEditorApp {
     /// 現在のバッファの折り返し行割り（幅 `cols`）を、必要なら作り直して返す。
     pub(super) fn ensure_wrap_layout(&mut self, cols: usize) {
         let slot = &mut self.buffers[self.active_buf];
-        if !slot
-            .wrap
-            .as_ref()
-            .is_some_and(|w| w.is_valid_for(&slot.buffer, cols))
-        {
-            slot.wrap = Some(WrapLayout::build(
-                slot.buffer.text_lines(),
-                cols,
-                slot.buffer.revision,
-            ));
+        if let Some(w) = slot.wrap.as_mut() {
+            if w.is_valid_for(&slot.buffer, cols) {
+                return;
+            }
+            // 編集後は変わった行だけ作り直す（変更範囲が分からなければ全体）
+            if w.cols == cols && w.rev != slot.buffer.revision {
+                if let Some((first, tail)) = slot.buffer.changed_lines_since(w.rev) {
+                    w.apply_change(slot.buffer.text_lines(), first, tail, slot.buffer.revision);
+                    return;
+                }
+            }
         }
+        slot.wrap = Some(WrapLayout::build(
+            slot.buffer.text_lines(),
+            cols,
+            slot.buffer.revision,
+        ));
     }
 
     /// 折り返し表示のとき、カーソルを表示行単位で `delta` 行動かす（左端からの見た目の位置を保つ）。

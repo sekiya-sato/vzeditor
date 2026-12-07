@@ -278,7 +278,8 @@ pub struct TextBuffer {
     /// Monotonically increasing revision incremented on every text mutation (for view caches)
     pub revision: u64,
     // 最近の編集位置。離れていたタブは古い結果を破棄して再開する。
-    line_changes: VecDeque<(Range<u64>, usize)>,
+    /// 版の範囲ごとの変更行（先頭の変更行, 末尾から数えて変わっていない行数）。
+    line_changes: VecDeque<(Range<u64>, usize, usize)>,
     pub encoding: TextEncoding,
     pub line_ending: &'static str,
     undo_stack: VecDeque<LineUndo>,
@@ -594,38 +595,49 @@ impl TextBuffer {
         self.after_replace_all();
     }
 
-    fn bump_line_revision(&mut self, start: usize) {
+    /// 版を進め、変わった行 start..end（変更後の行番号）を記録する。
+    fn bump_line_revision(&mut self, start: usize, end: usize) {
         let before = self.revision;
         self.revision = self.revision.wrapping_add(1);
-        self.record_line_change(before, start);
+        self.record_line_change(before, start, end);
     }
 
-    fn record_line_change(&mut self, before: u64, start: usize) {
+    fn record_line_change(&mut self, before: u64, start: usize, end: usize) {
         const LIMIT: usize = 16;
         if self.line_changes.len() == LIMIT {
             self.line_changes.pop_front();
         }
-        self.line_changes.push_back((before..self.revision, start));
+        let unchanged_tail = self.lines.len().saturating_sub(end.max(start));
+        self.line_changes
+            .push_back((before..self.revision, start, unchanged_tail));
     }
 
     /// 指定の版以降で変更された最初の行。履歴の範囲外なら先頭から見直す。
     pub(crate) fn first_changed_line(&self, since: u64) -> Option<usize> {
+        self.changed_lines_since(since).map(|(first, _)| first)
+    }
+
+    /// 指定の版以降の変更範囲（先頭の変更行, 末尾から数えて変わっていない行数）。
+    /// 同じ版なら None。履歴の範囲外なら全体 `(0, 0)` を返す（表示のキャッシュの作り直し用）。
+    pub fn changed_lines_since(&self, since: u64) -> Option<(usize, usize)> {
         if since == self.revision {
             return None;
         }
         let mut current = self.revision;
         let mut first = usize::MAX;
-        for (revisions, start) in self.line_changes.iter().rev() {
+        let mut tail = usize::MAX;
+        for (revisions, start, unchanged_tail) in self.line_changes.iter().rev() {
             if revisions.end != current {
                 break;
             }
             first = first.min(*start);
+            tail = tail.min(*unchanged_tail);
             current = revisions.start;
             if current == since {
-                return Some(first);
+                return Some((first, tail));
             }
         }
-        Some(0)
+        Some((0, 0))
     }
 
     /// 内容を丸ごと入れ替えた後の共通処理（選択解除、カーソルを範囲内へ）。
@@ -1058,6 +1070,26 @@ mod tests {
         buf.insert_text("!");
         assert!(!buf.can_redo());
         assert_eq!(buf.lines, vec!["hello!"]);
+    }
+
+    #[test]
+    fn changed_lines_since_reports_changed_range() {
+        let mut buf = TextBuffer::from_text("a\nb\nc\nd\ne\nf");
+        let rev0 = buf.revision;
+        assert_eq!(buf.changed_lines_since(rev0), None);
+        buf.set_cursor(2, 1);
+        buf.insert_text("x");
+        assert_eq!(buf.changed_lines_since(rev0), Some((2, 3)));
+        let rev1 = buf.revision;
+        buf.set_cursor(4, 0);
+        buf.insert_text("1\n2");
+        assert_eq!(buf.changed_lines_since(rev1), Some((4, 1)));
+        // 2 回分をまとめると、両方を含む範囲
+        assert_eq!(buf.changed_lines_since(rev0), Some((2, 1)));
+        assert!(buf.undo());
+        assert_eq!(buf.changed_lines_since(rev1), Some((4, 1)));
+        // 履歴に無い版からは全体
+        assert_eq!(buf.changed_lines_since(rev0.wrapping_sub(1)), Some((0, 0)));
     }
 
     #[test]

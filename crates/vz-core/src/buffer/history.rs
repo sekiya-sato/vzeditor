@@ -30,7 +30,9 @@ impl TextBuffer {
         let revision = self.revision;
         edit(self);
         if self.revision != revision {
-            self.record_line_change(revision, start);
+            // range より後ろの行は変わらない（行数の増減も range の中で起きる）
+            let end = self.lines.len() - (unchanged_count - start);
+            self.record_line_change(revision, start, end);
         }
         debug_assert_eq!(self.lines.len(), self.breaks.len());
         self.push_undo(LineUndo {
@@ -80,7 +82,7 @@ impl TextBuffer {
                 breaks.into_iter().skip(start).take(remove_count),
             )
             .collect();
-        self.bump_line_revision(start);
+        self.bump_line_revision(start, start + remove_count);
         self.push_undo(LineUndo {
             start,
             remove_count,
@@ -196,7 +198,7 @@ impl TextBuffer {
         (self.cursor_line, self.cursor_col) = entry.cursor;
         self.dirty = entry.dirty;
         self.preferred_visual_col = None;
-        self.bump_line_revision(entry.start);
+        self.bump_line_revision(entry.start, entry.start + remove_count);
         LineUndo {
             start: entry.start,
             remove_count,

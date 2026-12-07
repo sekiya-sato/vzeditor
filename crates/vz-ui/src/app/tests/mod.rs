@@ -11,6 +11,7 @@ mod send_app;
 mod session_restore;
 mod terminal_browser;
 mod window_menu;
+mod wrap_layout;
 
 impl VzEditorApp {
     fn restore_test_session(&mut self, dir: &Path) {
