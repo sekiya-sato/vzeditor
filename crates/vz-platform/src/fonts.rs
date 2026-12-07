@@ -3,10 +3,10 @@
 use std::path::{Path, PathBuf};
 
 /// 見つかった日本語フォントの候補を優先順に返す（等幅を先に。重複なし）。
-pub fn japanese_font_candidates() -> Vec<(PathBuf, u32)> {
-    let mut found: Vec<(PathBuf, u32)> = Vec::new();
+/// 呼び出し側は最初に使えた 1 件を選ぶので、Linux の fc-match は必要になった分だけ順に起動する。
+pub fn japanese_font_candidates() -> impl Iterator<Item = (PathBuf, u32)> {
     #[cfg(not(any(windows, target_os = "macos")))]
-    for pattern in [
+    let queried = [
         "Noto Sans Mono CJK JP",
         "IPAGothic",
         "VL Gothic",
@@ -14,19 +14,23 @@ pub fn japanese_font_candidates() -> Vec<(PathBuf, u32)> {
         "Noto Sans CJK JP",
         "monospace:lang=ja",
         "sans-serif:lang=ja",
-    ] {
-        if let Some(cand) = query_fc_match(pattern) {
-            if looks_japanese(&cand.0) && !found.contains(&cand) {
-                found.push(cand);
-            }
+    ]
+    .into_iter()
+    .filter_map(query_fc_match)
+    .filter(|cand| looks_japanese(&cand.0));
+    #[cfg(any(windows, target_os = "macos"))]
+    let queried = std::iter::empty::<(PathBuf, u32)>();
+    let fallbacks = static_font_fallbacks()
+        .into_iter()
+        .filter(|cand| cand.0.exists());
+    let mut seen: Vec<(PathBuf, u32)> = Vec::new();
+    queried.chain(fallbacks).filter(move |cand| {
+        if seen.contains(cand) {
+            return false;
         }
-    }
-    for cand in static_font_fallbacks() {
-        if cand.0.exists() && !found.contains(&cand) {
-            found.push(cand);
-        }
-    }
-    found
+        seen.push(cand.clone());
+        true
+    })
 }
 
 /// fontconfig（`fc-match`）でパターンに合うフォントのファイルと TTC の番号を得る。
@@ -129,5 +133,21 @@ fn static_font_fallbacks() -> Vec<(PathBuf, u32)> {
         .iter()
         .map(|&(p, i)| (PathBuf::from(p), i))
         .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidates_exist_and_are_unique() {
+        let all: Vec<_> = japanese_font_candidates().collect();
+        for (i, cand) in all.iter().enumerate() {
+            assert!(cand.0.exists(), "{}", cand.0.display());
+            assert!(!all[..i].contains(cand), "重複: {}", cand.0.display());
+        }
+        // 先頭だけ取り出しても、全件の先頭と同じ候補になる
+        assert_eq!(japanese_font_candidates().next(), all.first().cloned());
     }
 }
