@@ -44,6 +44,15 @@ fn main() {
     println!("marks (100k lines)          {t:?} {n}");
     let (n, t) = best(|| missing.replace_all(&mut buf, None, "x"));
     println!("replace_all (0 hits)        {t:?} {n}");
+    let one = SearchPattern::new("value_500000 ", &options).unwrap();
+    let (n, t) = best(|| {
+        buf = TextBuffer::from_lines(lines.clone());
+        let start = Instant::now();
+        let n = one.replace_all(&mut buf, None, "value_x ");
+        println!("  replace_all 1 hit          {:?}", start.elapsed());
+        n
+    });
+    println!("replace_all 1 hit (incl. setup) {t:?} {n}");
     let (n, t) = best(|| {
         buf = TextBuffer::from_lines(lines.clone());
         let start = Instant::now();

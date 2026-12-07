@@ -563,10 +563,14 @@ impl TextBuffer {
     }
 
     /// 行ごとに検索して置換した結果を、1回のUndoで戻せるよう取り込む。
+    /// 最初と最後の変わった行の間だけを作り直す（その外の行は複製しない）。
     pub(crate) fn replace_search_lines(&mut self, changed: Vec<(usize, String)>) {
-        let mut lines = Vec::with_capacity(self.lines.len() + changed.len());
+        let (Some(&(first, _)), Some(&(last, _))) = (changed.first(), changed.last()) else {
+            return;
+        };
+        let mut lines = Vec::with_capacity(last + 1 - first + changed.len());
         let mut breaks = Vec::with_capacity(lines.capacity());
-        let mut next = 0;
+        let mut next = first;
         for (i, replaced) in changed {
             lines.extend_from_slice(&self.lines[next..i]);
             breaks.extend_from_slice(&self.breaks[next..i]);
@@ -580,9 +584,9 @@ impl TextBuffer {
             breaks.push(self.breaks[i]);
             next = i + 1;
         }
-        lines.extend_from_slice(&self.lines[next..]);
-        breaks.extend_from_slice(&self.breaks[next..]);
-        self.apply_search_replacement(lines, breaks);
+        self.replace_line_range(first..last + 1, lines, breaks, self.dirty);
+        self.dirty = true;
+        self.after_replace_all();
     }
 
     pub(crate) fn search_line_breaks(&self) -> &[LineBreak] {
@@ -1090,6 +1094,63 @@ mod tests {
         assert_eq!(buf.changed_lines_since(rev1), Some((4, 1)));
         // 履歴に無い版からは全体
         assert_eq!(buf.changed_lines_since(rev0.wrapping_sub(1)), Some((0, 0)));
+    }
+
+    /// 変わった行の間だけを作り直しても、全文を作り直したときと同じ文書・改行になり、
+    /// Undo・Redo も 1 回で戻る
+    #[test]
+    fn replace_search_lines_matches_full_rebuild() {
+        let text = "a\r\nb\nc\r\nd\ne\r\nf\ng";
+        let cases: Vec<Vec<(usize, &str)>> = vec![
+            vec![(0, "A")],
+            vec![(6, "G")],
+            vec![(2, "C")],
+            vec![(1, "B"), (5, "F")],
+            vec![(3, "x\ny")],
+            vec![(3, "d\nd2")],
+            vec![(2, "c0\nc"), (4, "\n")],
+            vec![(0, "a\nb"), (6, "f\ng")],
+            vec![(1, "")],
+        ];
+        for case in cases {
+            let original = TextBuffer::from_text(text);
+            let changed: Vec<(usize, String)> =
+                case.iter().map(|&(i, s)| (i, s.to_string())).collect();
+
+            // 従来どおり全文を作り直したもの
+            let mut expected = TextBuffer::from_text(text);
+            let mut lines = Vec::new();
+            let mut breaks = Vec::new();
+            let mut next = 0;
+            for (i, replaced) in changed.clone() {
+                lines.extend_from_slice(&expected.lines[next..i]);
+                breaks.extend_from_slice(&expected.breaks[next..i]);
+                if replaced.contains('\n') {
+                    lines.extend(replaced.split('\n').map(str::to_owned));
+                    breaks.resize(lines.len() - 1, LineBreak::Default);
+                } else {
+                    lines.push(replaced);
+                }
+                breaks.push(expected.breaks[i]);
+                next = i + 1;
+            }
+            lines.extend_from_slice(&expected.lines[next..]);
+            breaks.extend_from_slice(&expected.breaks[next..]);
+            expected.apply_search_replacement(lines, breaks);
+
+            let mut buf = TextBuffer::from_text(text);
+            buf.replace_search_lines(changed);
+            assert_eq!(buf.lines, expected.lines, "{case:?}");
+            assert!(buf.breaks == expected.breaks, "{case:?}");
+            assert!(buf.dirty);
+            assert!(buf.undo());
+            assert_eq!(buf.lines, original.lines, "{case:?}");
+            assert!(buf.breaks == original.breaks, "{case:?}");
+            assert!(!buf.dirty);
+            assert!(buf.redo());
+            assert_eq!(buf.lines, expected.lines, "{case:?}");
+            assert!(buf.breaks == expected.breaks, "{case:?}");
+        }
     }
 
     #[test]

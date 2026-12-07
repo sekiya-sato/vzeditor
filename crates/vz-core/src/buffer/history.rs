@@ -99,32 +99,49 @@ impl TextBuffer {
         breaks: Vec<LineBreak>,
         dirty: bool,
     ) {
+        self.replace_line_range(0..self.lines.len(), lines, breaks, dirty);
+    }
+
+    /// range の行を lines に入れ替える（範囲の外は変えない）。前後の共通行を除き、
+    /// 外した行だけを履歴に移す。
+    pub(super) fn replace_line_range(
+        &mut self,
+        range: Range<usize>,
+        lines: Vec<String>,
+        breaks: Vec<LineBreak>,
+        dirty: bool,
+    ) {
         debug_assert_eq!(lines.len(), breaks.len());
-        let start = self
-            .lines
+        let old_lines = &self.lines[range.clone()];
+        let old_breaks = &self.breaks[range.clone()];
+        let prefix = old_lines
             .iter()
-            .zip(&self.breaks)
+            .zip(old_breaks)
             .zip(lines.iter().zip(&breaks))
             .take_while(|(old, new)| old == new)
             .count();
-        let suffix = self.lines[start..]
+        let suffix = old_lines[prefix..]
             .iter()
-            .zip(&self.breaks[start..])
+            .zip(&old_breaks[prefix..])
             .rev()
-            .zip(lines[start..].iter().zip(&breaks[start..]).rev())
+            .zip(lines[prefix..].iter().zip(&breaks[prefix..]).rev())
             .take_while(|(old, new)| old == new)
             .count();
-        let end = self.lines.len() - suffix;
-        let remove_count = lines.len() - suffix - start;
+        let start = range.start + prefix;
+        let end = range.end - suffix;
+        let remove_count = lines.len() - suffix - prefix;
         let removed = self
             .lines
-            .splice(start..end, lines.into_iter().skip(start).take(remove_count))
+            .splice(
+                start..end,
+                lines.into_iter().skip(prefix).take(remove_count),
+            )
             .collect();
         let old_breaks = self
             .breaks
             .splice(
                 start..end,
-                breaks.into_iter().skip(start).take(remove_count),
+                breaks.into_iter().skip(prefix).take(remove_count),
             )
             .collect();
         self.bump_line_revision(start, start + remove_count);
