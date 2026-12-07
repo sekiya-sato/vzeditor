@@ -1026,7 +1026,21 @@ impl VzEditorApp {
             } else {
                 let galley = layout_text(0..line.len());
                 let end_x = text_origin_x + galley.size().x;
-                editor_painter.galley(Pos2::new(text_origin_x, text_y), galley, TEXT_WHITE);
+                // 折り返しなしの長い行は、見えている文字（前後に少し余裕）の頂点だけを描く。
+                // 頂点は行全体のレイアウトのものをそのまま使うので、表示は変わらない
+                let margin = self.font_size * 4.0;
+                let from_x = scroll_x - left_pad - margin;
+                let cropped = (wrap.is_none() && !huge && line.len() > LONG_LINE_BYTES)
+                    .then(|| {
+                        crop_galley(&galley, from_x, from_x + editor_rect.width() + margin * 2.0)
+                    })
+                    .flatten()
+                    .map(Arc::new);
+                editor_painter.galley(
+                    Pos2::new(text_origin_x, text_y),
+                    cropped.unwrap_or(galley),
+                    TEXT_WHITE,
+                );
                 end_x
             };
 
@@ -1291,6 +1305,79 @@ fn clip_hits_to_segment(
         })
 }
 
+/// これより長い行は、折り返しなしで見えている部分だけを描く（バイト数）。
+const LONG_LINE_BYTES: usize = 1024;
+
+/// 1 行のレイアウトから、x が from_x..to_x にかかる文字の頂点だけを残した描画用の Galley を作る。
+/// 頂点は元のものをそのまま使う（位置・色は行全体を描いたときと同じ）。文字の四角形
+/// （頂点 4・添字 6）だけが左から並んでいるときに限り、そうでなければ None（行全体を描く）。
+fn crop_galley(full: &egui::Galley, from_x: f32, to_x: f32) -> Option<egui::Galley> {
+    use egui::epaint::{
+        text::{Row, RowVisuals},
+        Mesh,
+    };
+    let [row] = full.rows.as_slice() else {
+        return None;
+    };
+    let mesh = &row.visuals.mesh;
+    let vertices = &mesh.vertices;
+    let quads = vertices.len() / 4;
+    if vertices.len() % 4 != 0
+        || mesh.indices.len() != quads * 6
+        || row.visuals.glyph_vertex_range != (0..vertices.len())
+    {
+        return None;
+    }
+    // 四角形は左から並ぶので、二分探索で範囲を求める（v0 が左上、v1 が右上）
+    let partition = |pred: &dyn Fn(usize) -> bool| {
+        let (mut lo, mut hi) = (0, quads);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if pred(mid) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    };
+    let a = partition(&|k| vertices[k * 4 + 1].pos.x <= from_x);
+    let b = partition(&|k| vertices[k * 4].pos.x < to_x).max(a);
+    let base = (a * 4) as u32;
+    let indices = mesh.indices[a * 6..b * 6]
+        .iter()
+        .map(|&i| i.checked_sub(base).filter(|&i| i < ((b - a) * 4) as u32))
+        .collect::<Option<Vec<u32>>>()?;
+    let mesh = Mesh {
+        indices,
+        vertices: vertices[a * 4..b * 4].to_vec(),
+        texture_id: mesh.texture_id,
+    };
+    let mesh_bounds = mesh.calc_bounds();
+    let (num_vertices, num_indices) = (mesh.vertices.len(), mesh.indices.len());
+    Some(egui::Galley {
+        job: full.job.clone(),
+        rows: vec![Row {
+            section_index_at_start: row.section_index_at_start,
+            glyphs: Vec::new(),
+            rect: row.rect,
+            visuals: RowVisuals {
+                mesh,
+                mesh_bounds,
+                glyph_index_start: 0,
+                glyph_vertex_range: 0..num_vertices,
+            },
+            ends_with_newline: row.ends_with_newline,
+        }],
+        elided: full.elided,
+        rect: full.rect,
+        mesh_bounds,
+        num_vertices,
+        num_indices,
+        pixels_per_point: full.pixels_per_point,
+    })
+}
+
 /// キャレットの次の再描画までの時間。点滅は `t * 1.8` の整数部の偶奇で切り替わるので、
 /// 次の切り替わりの直後に描く。IME の変換中は点滅しないので従来の間隔のまま。
 fn caret_repaint_delay(t: f64, preedit: bool) -> std::time::Duration {
@@ -1304,6 +1391,81 @@ fn caret_repaint_delay(t: f64, preedit: bool) -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 長い行の見えている部分だけを描くとき、残す頂点は行全体のものと同じで、範囲にかかる
+    /// 文字はすべて残る
+    #[test]
+    fn crop_galley_keeps_visible_vertices_unchanged() {
+        let unit = "猫と犬\tabc 日本語テキスト, ｶﾅ ①→x\t\tend;";
+        let line = unit.repeat(60);
+        for ppp in [1.0, 1.25, 1.5] {
+            let ctx = egui::Context::default();
+            crate::fonts::configure_japanese_fonts(&ctx);
+            ctx.set_pixels_per_point(ppp);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                ctx.fonts(|f| {
+                    let font = FontId::monospace(17.0);
+                    let at = unit.len() * 7;
+                    let hits = [(3, 9), (at, at + unit.len())];
+                    for full in [
+                        f.layout_no_wrap(expand_tabs_for_display(&line), font.clone(), TEXT_WHITE),
+                        f.layout_job(editor_text_job(
+                            &line,
+                            0..line.len(),
+                            &hits,
+                            0..0,
+                            &font,
+                            (&[], 0),
+                        )),
+                    ] {
+                        let whole = &full.rows[0].visuals.mesh;
+                        let mut from_x = -50.0;
+                        while from_x < full.size().x + 50.0 {
+                            let to_x = from_x + 700.0;
+                            let part = crop_galley(&full, from_x, to_x).unwrap();
+                            assert_eq!(part.rect, full.rect);
+                            let mesh = &part.rows[0].visuals.mesh;
+                            let start = whole
+                                .vertices
+                                .iter()
+                                .position(|v| Some(v) == mesh.vertices.first())
+                                .unwrap_or(0);
+                            assert_eq!(
+                                &whole.vertices[start..start + mesh.vertices.len()],
+                                &mesh.vertices[..]
+                            );
+                            for (i, idx) in mesh.indices.iter().enumerate() {
+                                assert_eq!(
+                                    *idx as usize + start,
+                                    whole.indices[start / 4 * 6 + i] as usize
+                                );
+                            }
+                            for (k, quad) in whole.vertices.chunks(4).enumerate() {
+                                let visible = quad[1].pos.x > from_x && quad[0].pos.x < to_x;
+                                let kept =
+                                    (start / 4..start / 4 + mesh.vertices.len() / 4).contains(&k);
+                                assert!(!visible || kept, "ppp {ppp} from {from_x}: quad {k}");
+                            }
+                            from_x += 333.0;
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn crop_galley_gives_up_on_multi_row_layout() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            ctx.fonts(|f| {
+                let galley = f.layout_no_wrap("ab\ncd".into(), FontId::monospace(14.0), TEXT_WHITE);
+                assert!(crop_galley(&galley, 0.0, 100.0).is_none());
+                let empty = f.layout_no_wrap(String::new(), FontId::monospace(14.0), TEXT_WHITE);
+                assert!(crop_galley(&empty, 0.0, 100.0).is_some_and(|g| g.num_vertices == 0));
+            });
+        });
+    }
 
     #[test]
     fn clipped_line_hits_match_per_segment_highlight() {
