@@ -248,7 +248,7 @@ impl TextBuffer {
         }
         if self.huge.is_some() {
             let (line, col) = self.cursor_pos();
-            let next = if col < self.line_char_len(line) {
+            let next = if self.col_before_line_end(line, col) {
                 (line, col + 1)
             } else if line + 1 < self.line_count() {
                 (line + 1, 0)

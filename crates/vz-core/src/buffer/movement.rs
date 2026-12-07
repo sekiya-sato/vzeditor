@@ -76,8 +76,24 @@ impl TextBuffer {
     pub fn set_cursor(&mut self, line: usize, col: usize) {
         let max_line = self.line_count().saturating_sub(1);
         self.cursor_line = line.min(max_line);
-        self.cursor_col = col.min(self.line_char_len(self.cursor_line));
+        self.cursor_col = self.clamp_col(self.cursor_line, col);
         self.preferred_visual_col = None;
+    }
+
+    /// `col.min(line_char_len(line))`。巨大ファイルの長い行でも、行末より前なら行全体を数えない。
+    pub(super) fn clamp_col(&self, line: usize, col: usize) -> usize {
+        match &self.huge {
+            Some(h) => h.clamp_col(line, col),
+            None => col.min(self.line_char_len(line)),
+        }
+    }
+
+    /// `col < line_char_len(line)`。巨大ファイルの長い行でも行全体を数えない。
+    pub(super) fn col_before_line_end(&self, line: usize, col: usize) -> bool {
+        match &self.huge {
+            Some(h) => h.col_before_end(line, col),
+            None => col < self.line_char_len(line),
+        }
     }
 
     // --- VZ Diamond Cursor Movement (Ctrl+E / S / D / X) ---
@@ -121,8 +137,7 @@ impl TextBuffer {
 
     pub fn move_right(&mut self) {
         self.preferred_visual_col = None;
-        let len = self.line_char_len(self.cursor_line);
-        if self.cursor_col < len {
+        if self.col_before_line_end(self.cursor_line, self.cursor_col) {
             self.cursor_col += 1;
         } else if self.cursor_line + 1 < self.line_count() {
             self.cursor_line += 1;

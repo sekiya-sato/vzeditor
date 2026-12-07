@@ -483,6 +483,21 @@ impl HugeDoc {
         count_chars(self.encoding, &self.line_bytes(line))
     }
 
+    /// col 文字目が行末より前か（`col < line_char_len(line)`）。長い行でも行全体を数えない。
+    pub fn col_before_end(&self, line: usize, col: usize) -> bool {
+        self.line_range(line)
+            .is_some_and(|(s, e)| self.col_to_byte_in_line(s, e, col) < e - s)
+    }
+
+    /// col を行の文字数までに切り詰める（`col.min(line_char_len(line))`）。行末より前なら数えない。
+    pub fn clamp_col(&self, line: usize, col: usize) -> usize {
+        if col == 0 || self.col_before_end(line, col - 1) {
+            col
+        } else {
+            self.line_char_len(line)
+        }
+    }
+
     /// 行の start_col 文字目から最大 max_cols 文字（表示用）。長い行は文字位置の目印から数える。
     pub fn line_segment(&self, line: usize, start_col: usize, max_cols: usize) -> String {
         let Some((s, e)) = self.line_range(line) else {
@@ -544,6 +559,13 @@ impl HugeDoc {
     /// 文書内の位置 → (行, 文字位置)。まだ分からなければ None。
     pub fn offset_to_pos(&self, off: u64) -> Option<(usize, usize)> {
         let off = off.min(self.len());
+        let (line, s) = self.offset_to_line_start(off)?;
+        let col = count_chars(self.encoding, &self.read(s, off - s));
+        Some((line, col))
+    }
+
+    /// 文書内の位置 off（文書の長さ以下）の (行, 行頭の位置)。まだ分からなければ None。
+    fn offset_to_line_start(&self, off: u64) -> Option<(usize, u64)> {
         let hit = self.tree.locate_offset(off);
         if hit.pending_before {
             return None;
@@ -553,9 +575,7 @@ impl HugeDoc {
             None => 0,
         };
         let line = (hit.nl_before + within) as usize;
-        let s = self.line_start(line)?;
-        let col = count_chars(self.encoding, &self.read(s, off - s));
-        Some((line, col))
+        Some((line, self.line_start(line)?))
     }
 
     /// [start, end) の文字列（改行は \n にそろえる）。limit バイトを超えたら None。
@@ -584,7 +604,8 @@ impl HugeDoc {
         if self.busy {
             return Err(EditError::Busy);
         }
-        self.offset_to_pos(off)
+        // 文字位置は使わないので行頭から数えない
+        self.offset_to_line_start(off.min(self.len()))
             .map(|_| ())
             .ok_or(EditError::Indexing)
     }

@@ -357,3 +357,47 @@ fn test_long_line_columns() {
     doc.insert(270_000, "X").unwrap();
     assert_eq!(doc.line_segment(0, 89_999, 3), "あXあ");
 }
+
+/// 行末より前かの判定・切り詰めが、行全体を数えた結果と同じになる（長い行・短い行・編集後・範囲外の行）
+#[test]
+fn test_col_before_end_matches_char_len() {
+    let dir = TempDir::new("colend");
+    let path = dir.0.join("a.txt");
+    let mut data = "あaい".repeat(9_000).into_bytes();
+    data.extend("\nshort 猫\n\nx".as_bytes());
+    std::fs::write(&path, &data).unwrap();
+    let mut doc = HugeDoc::open_with_chunk(&path, 4096).unwrap();
+    doc.wait_index();
+    let check = |doc: &HugeDoc| {
+        for line in 0..doc.line_count() + 2 {
+            let len = doc.line_char_len(line);
+            let mut cols: Vec<usize> = (0..12).chain(len.saturating_sub(12)..len + 12).collect();
+            cols.extend([
+                4095, 4096, 4097, 8191, 8192, 12_288, 20_000, 26_999, 27_000, 27_001,
+            ]);
+            for col in cols {
+                assert_eq!(
+                    doc.col_before_end(line, col),
+                    col < len,
+                    "{line}:{col} / {len}"
+                );
+                assert_eq!(
+                    doc.clamp_col(line, col),
+                    col.min(len),
+                    "{line}:{col} / {len}"
+                );
+            }
+        }
+    };
+    check(&doc);
+    doc.insert(doc.pos_to_offset(0, 13_000).unwrap(), "長い行に\n挿入")
+        .unwrap();
+    check(&doc);
+    // 文字位置を使わない位置確認は、行頭から数えて確認したときと同じ結果
+    for off in [0, 1, 3, 40_000, doc.len(), doc.len() + 5] {
+        assert_eq!(
+            doc.check_resolved(off).is_ok(),
+            doc.offset_to_pos(off).is_some()
+        );
+    }
+}
