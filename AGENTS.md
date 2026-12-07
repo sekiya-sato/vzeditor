@@ -1,14 +1,14 @@
 # Rust VZ editor
 
 - Rust製エディタ、対象 OS: Windows 11・Linux（Ubuntu 24 など）・macOS。
-- 仕様: [README.md](README.md)（構成・動作環境も）、[docs/基本設計.md](docs/基本設計.md)。
+- 仕様: [README.md](README.md)・[docs/readme_detail.md](docs/readme_detail.md)（構成・動作環境も）、[docs/基本設計.md](docs/基本設計.md)。
 
 ## コーディング規約
 
 - vz-ui 以外は egui に依存させない。空のクレートを作らず、同じ層はモジュールで分ける。
 - OS 依存は vz-platform に置き（日本語フォントは vz-ui の `fonts`）、`cfg` で分けて他 OS のビルドを壊さない。
 - 背景色は `bg(色)`、文字透過パネル内は `bg_painter()`。ダイアログ・メニューは不透明。新しいメインパネルは先頭で `ui.multiply_opacity(window_style::text_alpha())`。
-- キー割り当てはサクラ互換のみ。キー操作の追加・変更は README・基本設計・F1 ヘルプ・メニューを揃える。Alt / Alt+Shift 系は `window_style_key_action` と `test_window_style_keys_do_not_overlap` に加える。
+- キー割り当てはサクラ互換のみ。キー操作の追加・変更は README（詳細は docs/readme_detail.md）・基本設計・F1 ヘルプ・メニューを揃える。Alt / Alt+Shift 系は `window_style_key_action` と `test_window_style_keys_do_not_overlap` に加える。
 - Ctrl+X/C/V（Shift 付き含む）・Shift+Del・Ctrl+Ins・Shift+Ins は egui が Cut/Copy/Paste イベントで届けるので、`handle_editor_events` のイベント側で扱う。
 - `clone()`・`Arc`/`Mutex`・`unwrap()`・`Box`・`unsafe`・`#[allow]`・String 変換・ジェネリクス・async は必要なときだけ。
 - `cargo fmt` は変更したファイルだけ。
@@ -18,7 +18,7 @@
 `cargo check --all-targets` → `cargo clippy --all-targets`（変更箇所に新しい警告を残さない。既存警告は直さない）→ `cargo test`（新しい処理には単体テスト）。性能に関わる変更は `benches/` で前後比較。
 
 - ビルドは PowerShell（Git Bash は別の `link.exe` でリンク失敗）。`cargo` が無ければ `$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"`。
-- 他 OS の型チェック: `--target x86_64-unknown-linux-gnu` / `aarch64-apple-darwin`（macOS は Clang 設定が要る。README「macOS での検証」）。GNU ツールチェーンは使わない。
+- 他 OS の型チェック: `--target x86_64-unknown-linux-gnu` / `aarch64-apple-darwin`（macOS は Clang 設定が要る。docs/readme_detail.md「macOS での検証」）。GNU ツールチェーンは使わない。
 - アプリのテスト（`crates/vz-ui/src/app/tests/`。補助関数は `mod.rs`、機能ごとにファイルを分ける）は `make_test_app()` / `make_sakura_app()` + `run_editor()` を使い、利用者の設定を書き換えない。
 - ファイルを使うテストは `temp_dir()` 下にプロセス ID 付きフォルダを作って最後に削除。ファイラーのパスは正規化される（`\\?\C:\...`）ので `entries` のパスで比較する。
 - 10 GB 以上のファイルは、巨大ファイルが対象のテストか指示があるときだけ。
