@@ -12,19 +12,19 @@
 
 `Alt+E` でフォルダーを選ぶと、左にフォルダツリー、右にエディターを並べたタブを開きます。（[詳細](docs/readme_detail.md#プロジェクトモード)）
 
-<img src="docs/screenshots/project.png" alt="プロジェクトモード" width="800">
+![プロジェクトモード](docs/screenshots/project.png)
 
 ### ターミナル
 
 `Alt+K` で、編集中のファイルのフォルダーでシェルを起動します。Windows は WSL2 の既定のシェルを使います。（[詳細](docs/readme_detail.md#ターミナルと簡易ブラウザ)）
 
-<img src="docs/screenshots/terminal.png" alt="ターミナル" width="800">
+![ターミナル](docs/screenshots/terminal.png)
 
 ### ブラウザ
 
 `Alt+B` で簡易ブラウザを開きます。URL・ファイルのパス・`localhost:3000` などを表示でき、編集中の HTML・SVG はそのままプレビューできます。（[詳細](docs/readme_detail.md#ターミナルと簡易ブラウザ)）
 
-<img src="docs/screenshots/browser.png" alt="ブラウザ" width="800">
+![ブラウザ](docs/screenshots/browser.png)
 
 ## 主な機能
 
