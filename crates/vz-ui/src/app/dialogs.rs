@@ -946,6 +946,13 @@ impl VzEditorApp {
                                 .font(FontId::monospace(13.0))
                                 .color(TEXT_WHITE),
                             );
+                            ui.label(
+                                egui::RichText::new(
+                                    "「このまま」の後に保存すると、外部の変更を上書きします",
+                                )
+                                .font(FontId::monospace(13.0))
+                                .color(TEXT_WHITE),
+                            );
                         }
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {

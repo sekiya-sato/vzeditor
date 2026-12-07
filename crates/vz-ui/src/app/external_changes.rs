@@ -5,13 +5,42 @@ use super::*;
 impl VzEditorApp {
     /// 表示中のファイルで、まだ尋ねていない外部変更。
     pub(super) fn active_external_change(&self) -> Option<FileStamp> {
-        let slot = self.cur_slot();
+        self.unconfirmed_external_change(self.active_buf)
+    }
+
+    fn unconfirmed_external_change(&self, idx: usize) -> Option<FileStamp> {
+        let slot = self.buffers.get(idx)?;
         // 巨大ファイルの保存中・置換中は、自分の書き込みを外部の変更と取り違えないよう調べない
         if slot.huge.is_saving() || slot.huge.is_replacing() {
             return None;
         }
         let stamp = slot.buffer.changed_on_disk()?;
         (slot.ignored_stamp != Some(stamp)).then_some(stamp)
+    }
+
+    /// 読み込んだファイルへ保存する前に、他の VZ などによる未確認の変更があれば保存せず再読み込みを尋ねる。
+    /// 尋ねたら true。「このまま」と答えた後の保存は上書きする。
+    pub(super) fn confirm_external_change_before_save(&mut self, idx: usize, path: &Path) -> bool {
+        if self.buffers[idx].buffer.file_path.as_deref() != Some(path) {
+            return false;
+        }
+        let Some(stamp) = self.unconfirmed_external_change(idx) else {
+            return false;
+        };
+        if self.mode != AppMode::Editor {
+            self.enter_editor();
+        }
+        self.switch_buffer_to(idx);
+        self.filer_modal = Some(FilerModal::ConfirmReload {
+            buf_idx: idx,
+            stamp,
+            shown: std::time::Instant::now(),
+        });
+        self.status_message = format!(
+            "外部で変更されているため保存していません: {}",
+            self.cur_buf().display_name()
+        );
+        true
     }
 
     /// エディターで表示中のファイルを 1 秒ごとに調べ、外部で変更されていれば再読み込みを尋ねる。

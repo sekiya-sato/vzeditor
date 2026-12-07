@@ -98,6 +98,74 @@ fn test_external_change_prompts_only_for_the_active_editor_tab() {
 }
 
 #[test]
+fn test_save_and_quit_does_not_overwrite_a_change_from_another_vz() {
+    let dir = fresh_test_dir("vz_quit_external_change");
+    let path = dir.join("background.txt");
+    fs::write(&path, "base").unwrap();
+    let mut app = make_test_app();
+    let mut background = TextBuffer::from_file(&path).unwrap();
+    background.insert_text("B");
+    app.buffers = vec![
+        BufferSlot::new(TextBuffer::new()),
+        BufferSlot::new(background),
+    ];
+    app.active_buf = 0;
+    // 別の VZ が同じファイルを保存した
+    let mut other = TextBuffer::from_file(&path).unwrap();
+    other.insert_text("A");
+    other.save_to_path(&path).unwrap();
+
+    let ctx = egui::Context::default();
+    app.quit_after_save = true;
+    app.continue_save_and_quit(&ctx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Abase");
+    assert!(!app.quit_after_save && !app.allow_close);
+    assert_eq!(app.active_buf, 1);
+    let Some(FilerModal::ConfirmReload {
+        buf_idx: 1, stamp, ..
+    }) = app.filer_modal
+    else {
+        panic!("再読み込みの確認を出していない");
+    };
+
+    // 「このまま」と答えた後の保存は上書きする
+    app.filer_modal = None;
+    app.buffers[1].ignored_stamp = Some(stamp);
+    app.quit_after_save = true;
+    app.continue_save_and_quit(&ctx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Bbase");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn test_save_asks_before_overwriting_an_external_change() {
+    let dir = fresh_test_dir("vz_save_external_change");
+    let path = dir.join("active.txt");
+    fs::write(&path, "base").unwrap();
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_file(&path).unwrap())];
+    app.active_buf = 0;
+    app.cur_buf_mut().insert_text("B");
+    fs::write(&path, "outside").unwrap();
+
+    app.trigger_save();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "outside");
+    assert!(app.cur_buf().dirty);
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmReload { buf_idx: 0, .. })
+    ));
+
+    // 別名の保存先は対象外
+    app.filer_modal = None;
+    let other = dir.join("other.txt");
+    app.perform_save(other.clone());
+    assert_eq!(fs::read_to_string(&other).unwrap(), "Bbase");
+    assert!(app.filer_modal.is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn test_close_buffer_clean_and_dirty() {
     let mut app = make_test_app();
     // Dirty buffer prompts for confirmation

@@ -5,6 +5,8 @@ use super::*;
 enum SaveProgress {
     Saved,
     WaitingForHugeSave,
+    /// 外部での変更を確認するため保存しなかった。
+    ExternalChange,
 }
 
 impl VzEditorApp {
@@ -14,6 +16,9 @@ impl VzEditorApp {
         path: &Path,
         encoding: TextEncoding,
     ) -> std::io::Result<SaveProgress> {
+        if self.confirm_external_change_before_save(idx, path) {
+            return Ok(SaveProgress::ExternalChange);
+        }
         if self.buffers[idx].buffer.is_huge() {
             // ハードリンクの保存確認は表示中のバッファを対象とする。
             debug_assert_eq!(idx, self.active_buf);
@@ -573,6 +578,7 @@ impl VzEditorApp {
                 self.status_message = format!("保存しました: {}", path.display());
             }
             Ok(SaveProgress::WaitingForHugeSave) => {}
+            Ok(SaveProgress::ExternalChange) => self.quit_after_save = false,
             Err(e) => {
                 self.status_message = format!("保存エラー: {e}");
                 self.quit_after_save = false;
@@ -774,6 +780,7 @@ impl VzEditorApp {
             match self.save_buffer(idx, &path, encoding) {
                 Ok(SaveProgress::Saved) => {}
                 Ok(SaveProgress::WaitingForHugeSave) => return QuitSaveStep::WaitingForHugeSave,
+                Ok(SaveProgress::ExternalChange) => return QuitSaveStep::Failed,
                 Err(e) => {
                     self.switch_buffer_to(idx);
                     self.status_message = format!("保存エラーのため終了を中止しました: {e}");
