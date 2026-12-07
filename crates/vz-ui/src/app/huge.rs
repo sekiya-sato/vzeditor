@@ -1,5 +1,5 @@
 //! 巨大ファイルモード（128MB 以上）の画面側の処理: 行索引の取り込み、裏のスレッドでの保存、
-//! ステータスの表示。文書そのものは vz-core の `HugeDoc`（docs/巨大ファイル詳細設計.md）。
+//! ステータスの表示。文書そのものは vz-core の `HugeDoc`（docs/詳細設計_巨大ファイル.md）。
 
 use super::*;
 use std::sync::atomic::AtomicU64;

@@ -1,5 +1,5 @@
 //! 巨大ファイルの検索・すべて置換・Grep。文書を行の境界にそろえた約 4MB のチャンクに分け、
-//! スレッドの数ずつ並列に調べる（docs/巨大ファイル詳細設計.md の 5.8・5.9）。
+//! スレッドの数ずつ並列に調べる（docs/詳細設計_巨大ファイル.md の 5.8・5.9）。
 
 use super::DocSnapshot;
 use crate::encoding::TextEncoding;
