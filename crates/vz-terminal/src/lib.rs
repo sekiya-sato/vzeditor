@@ -9,12 +9,17 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 pub use shell::ShellCommand;
 pub use vt100;
 
 /// 保持するスクロールバックの行数
 const SCROLLBACK_LINES: usize = 5000;
+/// 読み取りスレッドから届いて未処理の出力の上限（8KB 単位）。満杯の間は読み取りを止め、シェル側が待つ
+const OUTPUT_QUEUE_CHUNKS: usize = 64;
+/// 1 回の poll で出力を処理する時間の目安。残りは次のフレームで処理する（大量出力で描画が止まらない）
+const POLL_BUDGET: Duration = Duration::from_millis(8);
 
 fn pty_size(rows: u16, cols: u16) -> PtySize {
     PtySize {
@@ -70,6 +75,8 @@ pub struct Terminal {
     child: Box<dyn Child + Send + Sync>,
     parser: vt100::Parser<Hooks>,
     rx: Receiver<Vec<u8>>,
+    /// 前回の poll で処理しきれず、未処理の出力が残っている
+    backlog: bool,
     exit_code: Option<u32>,
     program: String,
     /// シェルを起動したフォルダ（保存して終了・復元で使う）
@@ -127,7 +134,7 @@ impl Terminal {
             .take_writer()
             .map_err(|e| format!("PTY に書けません: {e}"))?;
 
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(OUTPUT_QUEUE_CHUNKS);
         std::thread::Builder::new()
             .name("vz-terminal-reader".into())
             .spawn(move || {
@@ -160,6 +167,7 @@ impl Terminal {
                 Hooks::default(),
             ),
             rx,
+            backlog: false,
             exit_code: None,
             program: shell.program.display().to_string(),
             cwd: cwd.to_path_buf(),
@@ -167,28 +175,17 @@ impl Terminal {
     }
 
     /// 届いた出力を画面モデルへ反映する。変化があれば true。
+    /// 時間の目安を超えたら残りは次回に回す（`has_backlog` が true の間は続けて呼ぶ）。
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
-        let mut closed = false;
-        loop {
-            match self.rx.try_recv() {
-                Ok(bytes) => {
-                    self.parser.process(&bytes);
-                    changed = true;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    closed = true;
-                    break;
-                }
-            }
-        }
+        let (mut changed, closed, backlog) = drain_output(&mut self.parser, &self.rx, POLL_BUDGET);
+        self.backlog = backlog;
         let replies = std::mem::take(&mut self.parser.callbacks_mut().replies);
         if !replies.is_empty() {
             self.write(&replies);
         }
-        // Windows の ConPTY は子が終わっても EOF にならないことがあるので、プロセスも見る
-        if self.exit_code.is_none() {
+        // Windows の ConPTY は子が終わっても EOF にならないことがあるので、プロセスも見る。
+        // 終了は届いた出力を処理しきってから扱う
+        if self.exit_code.is_none() && !backlog {
             let exited = self.child.try_wait().ok().flatten().map(|s| s.exit_code());
             if exited.is_some() || closed {
                 self.exit_code = exited.or(Some(0));
@@ -196,6 +193,11 @@ impl Terminal {
             }
         }
         changed
+    }
+
+    /// 未処理の出力が残っている（次のフレームでも poll する）。
+    pub fn has_backlog(&self) -> bool {
+        self.backlog
     }
 
     /// シェルが終了していれば終了コード。
@@ -308,6 +310,30 @@ pub fn selection_text(screen: &vt100::Screen, a: (u16, u16), b: (u16, u16)) -> S
     out
 }
 
+/// 届いた出力を `budget` の間だけ画面モデルへ流す（少なくとも 1 つは処理する）。
+/// 戻り値は（変化があった, 読み取りが終わった, 未処理が残っている）。
+fn drain_output(
+    parser: &mut vt100::Parser<Hooks>,
+    rx: &Receiver<Vec<u8>>,
+    budget: Duration,
+) -> (bool, bool, bool) {
+    let start = Instant::now();
+    let mut changed = false;
+    loop {
+        if changed && start.elapsed() >= budget {
+            return (true, false, true);
+        }
+        match rx.try_recv() {
+            Ok(bytes) => {
+                parser.process(&bytes);
+                changed = true;
+            }
+            Err(TryRecvError::Empty) => return (changed, false, false),
+            Err(TryRecvError::Disconnected) => return (changed, true, false),
+        }
+    }
+}
+
 impl Drop for Terminal {
     fn drop(&mut self) {
         if self.exit_code.is_none() {
@@ -369,6 +395,31 @@ mod tests {
             term.visible_text()
         );
         assert!(!term.is_running());
+    }
+
+    #[test]
+    fn test_drain_output_leaves_the_rest_for_the_next_poll() {
+        let mut parser = vt100::Parser::new_with_callbacks(5, 20, 0, Hooks::default());
+        let (tx, rx) = mpsc::sync_channel(OUTPUT_QUEUE_CHUNKS);
+        for chunk in [&b"ab"[..], b"cd", b"ef"] {
+            tx.send(chunk.to_vec()).unwrap();
+        }
+        // 時間を使い切っても 1 つは処理し、残りは捨てずに次回へ回す
+        assert_eq!(
+            drain_output(&mut parser, &rx, Duration::ZERO),
+            (true, false, true)
+        );
+        assert_eq!(parser.screen().contents(), "ab");
+        drop(tx);
+        assert_eq!(
+            drain_output(&mut parser, &rx, Duration::from_secs(10)),
+            (true, true, false)
+        );
+        assert_eq!(parser.screen().contents(), "abcdef");
+        assert_eq!(
+            drain_output(&mut parser, &rx, Duration::from_secs(10)),
+            (false, true, false)
+        );
     }
 
     #[test]

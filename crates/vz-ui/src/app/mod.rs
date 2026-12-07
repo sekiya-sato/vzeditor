@@ -1103,6 +1103,14 @@ impl eframe::App for VzEditorApp {
         self.continue_project_open();
         self.start_pending_terminal(ctx);
         self.poll_terminal();
+        if self
+            .terminal
+            .as_ref()
+            .is_some_and(vz_terminal::Terminal::has_backlog)
+        {
+            // 大量の出力は数フレームに分けて処理する。読み取りスレッドが待っている間も続ける
+            ctx.request_repaint();
+        }
         self.handle_events(ctx);
         self.poll_huge_buffers(ctx);
         if let Some(slot) = self.buffers.get(self.active_buf) {
