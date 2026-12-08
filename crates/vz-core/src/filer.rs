@@ -3,7 +3,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -541,6 +541,36 @@ pub fn create_dir(dir: &Path, name: &str) -> io::Result<PathBuf> {
     Ok(dst)
 }
 
+/// フォルダ移動で入力したパスを解決する。前後の空白と `"` を除き、相対パスは `base` から辿る。
+/// `..`・`.` は文字列のまま畳む（`\\?\` 付きのパスは OS が `..` を解釈しないため）。
+pub fn resolve_dir_input(base: &Path, input: &str) -> io::Result<PathBuf> {
+    let trimmed = input.trim().trim_matches('"').trim();
+    if trimmed.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "移動先のフォルダを入力してください",
+        ));
+    }
+    let mut dir = base.to_path_buf();
+    for component in Path::new(trimmed).components() {
+        match component {
+            Component::ParentDir => {
+                dir.pop();
+            }
+            Component::CurDir => {}
+            Component::Prefix(_) => dir = PathBuf::from(component.as_os_str()),
+            other => dir.push(other),
+        }
+    }
+    if !dir.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("フォルダが見つかりません: {}", dir.display()),
+        ));
+    }
+    Ok(dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -671,6 +701,35 @@ mod tests {
         // Delete moved_sub
         delete_entry(&moved_sub).unwrap();
         assert!(!moved_sub.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_resolve_dir_input() {
+        let root = std::env::temp_dir().join(format!("vz_resolve_dir_{}", std::process::id()));
+        let base = root.join("base");
+        let other = root.join("other");
+        fs::create_dir_all(&base).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(root.join("file.txt"), "").unwrap();
+
+        // 絶対パス・引用符と空白付き
+        let quoted = format!("  \"{}\"  ", other.display());
+        assert_eq!(resolve_dir_input(&base, &quoted).unwrap(), other);
+        // 相対パス（.. と . を畳む）
+        assert_eq!(resolve_dir_input(&base, "../other/.").unwrap(), other);
+        assert_eq!(resolve_dir_input(&base, "..").unwrap(), root);
+        // 正規化したパス（Windows は \\?\ 付き）からも辿れる
+        let canonical_base = fs::canonicalize(&base).unwrap();
+        assert_eq!(
+            resolve_dir_input(&canonical_base, "../other").unwrap(),
+            fs::canonicalize(&other).unwrap()
+        );
+        // 空・存在しない・ファイル
+        assert!(resolve_dir_input(&base, "  ").is_err());
+        assert!(resolve_dir_input(&base, "../none").is_err());
+        assert!(resolve_dir_input(&base, "../file.txt").is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

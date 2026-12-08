@@ -52,6 +52,7 @@ use vz_core::diff::{self, DiffKind};
 use vz_core::encoding::TextEncoding;
 use vz_core::filer::{
     copy_entry, create_dir, create_file, delete_entry, format_size, move_entry, rename_entry,
+    resolve_dir_input,
     ActivePane, FileEntry, FilerState,
 };
 use vz_core::huge::HugeDoc;
@@ -127,6 +128,8 @@ enum FilerAction {
     CycleSort,
     BackToEditor,
     Quit,
+    /// 移動先のフォルダを入力して移る（F11）
+    ChangeDir,
     /// 「ファイル」メニューを開く（F12）
     OpenMenu,
     /// 割り当てなし（F キー欄の空欄）
@@ -353,6 +356,11 @@ enum FilerModal {
         input: String,
         just_opened: bool,
         project: bool,
+    },
+    /// ファイラーの表示中の窓のフォルダ移動（F11）
+    ChangeDir {
+        input: String,
+        just_opened: bool,
     },
     ConfirmCopyOrMove {
         is_move: bool,

@@ -77,6 +77,21 @@ impl VzEditorApp {
         Ok(())
     }
 
+    /// F11 のフォルダ移動: 入力したフォルダ（相対パスは表示中のフォルダから）へ表示中の窓を移す。
+    pub(super) fn filer_change_dir(&mut self, input: &str) {
+        let base = &self.filer.active_pane().current_dir;
+        match resolve_dir_input(base, input).and_then(|dir| self.filer_enter_dir(dir)) {
+            Ok(()) => {
+                let current = &self.filer.active_pane().current_dir;
+                self.status_message = format!(
+                    "フォルダを移動しました: {}",
+                    super::filer_view::filer_dir_label(current)
+                );
+            }
+            Err(e) => self.status_message = format!("フォルダ移動エラー: {e}"),
+        }
+    }
+
     /// ファイラーの表示中の窓で親フォルダへ移り、履歴に記録する。失敗はステータスに出す。
     pub(super) fn filer_go_parent(&mut self) {
         match self.filer.active_pane_mut().go_parent() {

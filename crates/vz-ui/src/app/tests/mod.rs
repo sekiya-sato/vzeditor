@@ -5,6 +5,7 @@ use super::*;
 
 mod editing_keys;
 mod files_history;
+mod filer_keys;
 mod printing;
 mod project_mode;
 mod send_app;

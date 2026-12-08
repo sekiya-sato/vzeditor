@@ -76,7 +76,7 @@ impl VzEditorApp {
             ("ソート", CycleSort),
             ("編集戻", BackToEditor),
             ("終了", Quit),
-            ("", Nop),
+            ("フォ移動", ChangeDir),
             ("メニュー", OpenMenu),
         ];
         if layer == FKeyLayer::Alt {

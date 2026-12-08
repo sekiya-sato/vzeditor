@@ -1,5 +1,6 @@
 //! ヘルプ、About、ファイラーの確認画面、パス入力欄。
 
+use super::filer_view::filer_dir_label;
 use super::*;
 
 impl VzEditorApp {
@@ -92,6 +93,7 @@ impl VzEditorApp {
                         ("F8", "ソート順切替（名前/更新/サイズ/拡張子）"),
                         ("ESC / F9", "エディタ画面へ戻る"),
                         ("F10", "アプリケーション終了"),
+                        ("F11", "フォルダ移動（移動先のフォルダを入力。相対パス可）"),
                         ("F12", "「ファイル」メニューへ (← → で他のメニュー、F12 / Esc で閉じる)"),
                         ("Alt+T / Alt+↑・↓・0", "最前面固定 / 背景の濃さ変更・透過解除"),
                         ("Alt+Shift+「+」「-」「0」", "文字の濃さ変更 / 透過解除"),
@@ -450,6 +452,27 @@ impl VzEditorApp {
                 } else if do_cancel {
                     keep_modal = false;
                     self.status_message = "フォルダ作成をキャンセルしました".to_string();
+                }
+            }
+
+            FilerModal::ChangeDir { input, just_opened } => {
+                let base = self.filer.active_pane().current_dir.clone();
+                let (do_submit, do_cancel) = name_input_dialog(
+                    ctx,
+                    "フォルダ移動 (F11)",
+                    format!("現在: {}", filer_dir_label(&base)),
+                    Some("移動先のフォルダを入力 (相対パスは現在のフォルダから)"),
+                    input,
+                    just_opened,
+                    "移動 (Enter)",
+                );
+
+                if do_submit {
+                    keep_modal = false;
+                    self.filer_change_dir(input);
+                } else if do_cancel {
+                    keep_modal = false;
+                    self.status_message = "フォルダ移動をキャンセルしました".to_string();
                 }
             }
 
@@ -1203,7 +1226,7 @@ fn about_text(text: &str, color: Color32) -> egui::RichText {
         .color(color)
 }
 
-/// 名前を 1 行で入力するダイアログ（リネーム・新規ファイル・新規フォルダ）。(確定, 取消) を返す。
+/// 名前を 1 行で入力するダイアログ（リネーム・新規ファイル・新規フォルダ・フォルダ移動）。(確定, 取消) を返す。
 fn name_input_dialog(
     ctx: &egui::Context,
     title: &str,

@@ -482,7 +482,7 @@ impl VzEditorApp {
     }
 }
 
-fn filer_dir_label(path: &Path) -> Cow<'_, str> {
+pub(super) fn filer_dir_label(path: &Path) -> Cow<'_, str> {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};

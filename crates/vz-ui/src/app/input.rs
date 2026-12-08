@@ -1,5 +1,6 @@
 //! エディターのキー入力の振り分けと、エディター・ファイラーの操作の実行。
 
+use super::filer_view::filer_dir_label;
 use super::function_keys::FKeyLayer;
 use super::*;
 
@@ -170,6 +171,13 @@ impl VzEditorApp {
                     input: String::new(),
                     just_opened: true,
                     project: false,
+                });
+            }
+            FilerAction::ChangeDir => {
+                let current = &self.filer.active_pane().current_dir;
+                self.filer_modal = Some(FilerModal::ChangeDir {
+                    input: filer_dir_label(current).into_owned(),
+                    just_opened: true,
                 });
             }
             FilerAction::CycleSort => {
