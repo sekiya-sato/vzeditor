@@ -631,6 +631,21 @@ mod tests {
         assert!(texts(b.last().unwrap()).concat().contains("299"));
     }
 
+    /// 画面では画像を表示する段落も、印刷では従来どおり `[IMG: …]` の文字で印字する
+    #[test]
+    fn test_markdown_print_keeps_images_as_text() {
+        let ctx = ctx_with_fonts();
+        let blocks = parse_markdown(&lines("![画面](docs/a.png)\n\n文中 ![図](b.png) です"));
+        let pages = layout_markdown_print(&ctx, &blocks, &PageSetup::default());
+        assert_eq!(pages.len(), 1);
+        assert!(!pages[0]
+            .iter()
+            .any(|i| !matches!(i, PrintItem::Text { .. } | PrintItem::Rect { .. })));
+        let all = texts(&pages[0]).concat();
+        assert!(all.contains("[IMG: 画面]"), "{all}");
+        assert!(all.contains("[IMG: 図]"), "{all}");
+    }
+
     #[test]
     fn test_markdown_print_stops_over_page_limit() {
         let ctx = ctx_with_fonts();

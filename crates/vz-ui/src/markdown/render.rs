@@ -1,3 +1,4 @@
+use super::images::{image_only, MdImageCache};
 use super::{MdBlock, MdInline};
 use eframe::egui::{
     self, text::LayoutJob, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke,
@@ -327,16 +328,57 @@ fn paint_rich_inlines(
     }
 }
 
+/// 画像を表示幅に収めて描く。表示できない画像・読み込み中は `[IMG: …]` の文字で描く。
+fn paint_image(
+    ui: &mut egui::Ui,
+    images: &mut MdImageCache,
+    alt: &str,
+    url: &str,
+    font_size: f32,
+    max_width: f32,
+    clicked_url: &mut Option<String>,
+) {
+    let Some(texture) = images.texture(ui.ctx(), url) else {
+        let inline = MdInline::Image {
+            alt: alt.to_string(),
+            url: url.to_string(),
+        };
+        paint_rich_inlines(
+            ui,
+            std::slice::from_ref(&inline),
+            InlineStyle::plain(font_size, MD_TEXT_BODY),
+            max_width,
+            clicked_url,
+        );
+        return;
+    };
+    // 画像の 1 画素を 1 ポイントで表示し、幅に収まらなければ縮める
+    let size = texture.size_vec2();
+    let size = size * (max_width / size.x).min(1.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().image(texture.id(), rect, uv, Color32::WHITE);
+    }
+    if !alt.is_empty() {
+        resp.on_hover_text(alt);
+    }
+}
+
 /// Render parsed Markdown blocks into the current central panel with VZ-harmonized navy styling.
 pub fn render_markdown_view(
     ui: &mut egui::Ui,
     id_salt: usize,
     blocks: &[MdBlock],
     font_size: f32,
-    scroll_y: f32,
-    apply_scroll_offset: bool,
+    scroll_to: Option<f32>,
     layout: &mut MdLayoutCache,
+    images: &mut MdImageCache,
 ) -> MdRenderOutput {
+    // 読み終わった画像があれば高さが変わるので測り直す
+    if images.poll(ui.ctx()) {
+        layout.clear();
+    }
     let avail = ui.available_rect_before_wrap();
     crate::window_style::bg_painter(ui.painter()).rect_filled(
         avail,
@@ -351,7 +393,7 @@ pub fn render_markdown_view(
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
 
-    if apply_scroll_offset {
+    if let Some(scroll_y) = scroll_to {
         scroll_area = scroll_area.vertical_scroll_offset(scroll_y.max(0.0));
     }
 
@@ -458,6 +500,21 @@ pub fn render_markdown_view(
                                 );
                             }
                             ui.add_space(block_gap * 0.7);
+                        }
+
+                        MdBlock::Paragraph(inlines) if image_only(inlines).is_some() => {
+                            for (alt, url) in image_only(inlines).unwrap_or_default() {
+                                paint_image(
+                                    ui,
+                                    images,
+                                    alt,
+                                    url,
+                                    font_size,
+                                    content_max_w,
+                                    &mut clicked_url,
+                                );
+                            }
+                            ui.add_space(block_gap);
                         }
 
                         MdBlock::Paragraph(inlines) => {
@@ -848,7 +905,13 @@ mod tests {
                     .frame(egui::Frame::NONE)
                     .show(ctx, |ui| {
                         out = Some(render_markdown_view(
-                            ui, 0, &blocks, 16.0, scroll, apply, layout,
+                            ui,
+                            0,
+                            &blocks,
+                            16.0,
+                            apply.then_some(scroll),
+                            layout,
+                            &mut MdImageCache::default(),
                         ));
                     });
             });

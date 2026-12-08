@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 eframe.workspace = true
+# Markdown ビューの画像。クリップボード（arboard）が使うのと同じ版・同じ形式（PNG・BMP）
+image = { version = "0.25", default-features = false, features = ["png", "bmp"] }
 unicode-width.workspace = true
 vz-config.workspace = true
 vz-core.workspace = true

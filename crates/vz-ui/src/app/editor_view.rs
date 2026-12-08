@@ -2,7 +2,9 @@
 
 use super::*;
 
-use crate::markdown::{parse_markdown, render_markdown_view, MdBlock, MdLayoutCache};
+use crate::markdown::{
+    local_file_path, parse_markdown, render_markdown_view, MdBlock, MdImageCache, MdLayoutCache,
+};
 use egui::{text::LayoutJob, TextFormat};
 use std::ops::Range;
 use std::time::Duration;
@@ -89,6 +91,8 @@ pub(super) struct MarkdownViewState {
     pub(super) blocks: Vec<MdBlock>,
     /// 見えていないブロックを飛ばすための、前のフレームで測ったブロックの位置
     layout: MdLayoutCache,
+    /// 画像だけの段落に表示する画像
+    images: MdImageCache,
 }
 
 impl Default for MarkdownViewState {
@@ -102,6 +106,7 @@ impl Default for MarkdownViewState {
             cache_revision: None,
             blocks: Vec::new(),
             layout: MdLayoutCache::default(),
+            images: MdImageCache::default(),
         }
     }
 }
@@ -133,16 +138,18 @@ impl VzEditorApp {
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
                 ui.multiply_opacity(window_style::text_alpha());
-                let view = &mut self.buffers[active_idx].markdown;
+                let slot = &mut self.buffers[active_idx];
+                let view = &mut slot.markdown;
+                view.images.set_base(slot.buffer.file_path.as_deref());
                 let apply_offset = view.scroll_dirty;
                 let out = render_markdown_view(
                     ui,
                     active_idx,
                     &view.blocks,
                     font_size,
-                    view.scroll_y,
-                    apply_offset,
+                    apply_offset.then_some(view.scroll_y),
                     &mut view.layout,
+                    &mut view.images,
                 );
                 view.scroll_y = out.scroll_y;
                 view.max_scroll_y = out.max_scroll_y;
@@ -1259,64 +1266,12 @@ impl VzEditorApp {
 /// 相対パスは `base`（リンク元のファイル）のフォルダから解決し、`#見出し`・`?…` と `%XX` を外す。
 /// `http:` などファイル以外のスキームや、ページ内リンク（`#…` だけ）は None。
 fn markdown_link_path(base: Option<&Path>, url: &str) -> Option<PathBuf> {
-    let url = url.trim();
-    let end = url.find(['#', '?']).unwrap_or(url.len());
-    let mut target = &url[..end];
-    if let Some(rest) = target
-        .get(..7)
-        .filter(|s| s.eq_ignore_ascii_case("file://"))
-        .map(|_| &target[7..])
-    {
-        // file:///C:/x.md → C:/x.md、file:///home/x.md → /home/x.md
-        let drive = rest.as_bytes().get(2) == Some(&b':') && rest.starts_with('/');
-        target = if drive { &rest[1..] } else { rest };
-    } else if let Some((scheme, _)) = target.split_once(':') {
-        // C:\x.md のドライブ名（1 文字）はスキームではない
-        let is_scheme = scheme.len() > 1
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-        if is_scheme {
-            return None;
-        }
-    }
-    if target.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(percent_decode(target));
+    let path = local_file_path(base, url)?;
     let is_md = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
-    if !is_md {
-        return None;
-    }
-    match base.and_then(Path::parent) {
-        Some(dir) if path.is_relative() => Some(dir.join(path)),
-        _ => Some(path),
-    }
-}
-
-/// `%XX` を元のバイトに戻す（UTF-8 として解釈し、不正なら置換文字）。
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = bytes
-            .get(i + 1..i + 3)
-            .and_then(|h| std::str::from_utf8(h).ok())
-            .filter(|_| bytes[i] == b'%')
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        if let Some(b) = hex {
-            out.push(b);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    is_md.then_some(path)
 }
 
 /// 折り返しで続く表示行が使い回す、論理行の (行番号, 文字数, 行全体の検索ヒット)。
