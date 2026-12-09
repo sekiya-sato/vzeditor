@@ -171,6 +171,33 @@ impl KeyMacro {
     }
 }
 
+/// 編集ダイアログの状態。
+#[derive(Debug, Clone)]
+pub(super) struct MacroEditor {
+    /// 編集前の名前
+    pub original: String,
+    pub name: String,
+    /// 1 行 1 操作（保存形式のまま）
+    pub text: String,
+    /// 保存できなかった理由
+    pub error: Option<String>,
+    pub just_opened: bool,
+}
+
+/// 編集ダイアログの文字列を操作の並びにする。空白だけの行は飛ばす。
+/// 読めない行があれば、その行番号（1 始まり）を返す。
+pub(super) fn parse_macro_text(text: &str) -> Result<Vec<MacroStep>, usize> {
+    let mut steps = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        steps.push(MacroStep::decode(line).ok_or(i + 1)?);
+    }
+    Ok(steps)
+}
+
 fn current_from_record(record: &MacroRecord) -> CurrentMacro {
     CurrentMacro {
         name: record.name.clone(),
@@ -472,7 +499,166 @@ impl VzEditorApp {
         self.status_message = format!("キーマクロ「{name}」を削除しました");
     }
 
-    /// 読み込みダイアログ（↑↓ で選択、Enter で実行、Delete で削除、ESC で閉じる）。開いたままなら true。
+    /// 一覧の `idx` 番目を編集するダイアログを開く。
+    pub(super) fn open_macro_editor(&mut self, idx: usize) {
+        let Some(record) = self.key_macro.list.macros.get(idx) else {
+            return;
+        };
+        // 1 行 1 操作で見せるので、改行を含む操作は編集できない
+        if record.steps.iter().any(|s| s.contains(['\r', '\n'])) {
+            self.status_message = format!(
+                "キーマクロ「{}」は改行を含む操作があるため編集できません",
+                record.name
+            );
+            return;
+        }
+        self.filer_modal = Some(FilerModal::EditMacro(MacroEditor {
+            original: record.name.clone(),
+            name: record.name.clone(),
+            text: record.steps.join("\n"),
+            error: None,
+            just_opened: true,
+        }));
+    }
+
+    /// 編集したマクロを保存する。保存できなければ理由を返す。
+    pub(super) fn save_edited_macro(&mut self, editor: &MacroEditor) -> Result<(), String> {
+        let name = editor.name.trim();
+        if name.is_empty() {
+            return Err("マクロの名前を入力してください".to_owned());
+        }
+        if name != editor.original && self.key_macro.list.get(name).is_some() {
+            return Err(format!("「{name}」という名前のキーマクロは既にあります"));
+        }
+        let steps = parse_macro_text(&editor.text)
+            .map_err(|line| format!("{line} 行目の操作を読めません"))?;
+        if steps.is_empty() {
+            return Err("操作を 1 つ以上入力してください".to_owned());
+        }
+        let record = MacroRecord {
+            name: name.to_owned(),
+            recorded_at: macros::now_label(),
+            // 修飾キーの順などを保存形式にそろえる
+            steps: steps.iter().map(MacroStep::encode).collect(),
+        };
+        self.update_macro_list(MacroEdit::Replace {
+            old: &editor.original,
+            record: &record,
+        });
+        if let Some(current) = &mut self.key_macro.current {
+            if current.name == editor.original {
+                *current = CurrentMacro {
+                    name: record.name,
+                    steps,
+                };
+            }
+        }
+        self.status_message = format!("キーマクロ「{name}」を保存しました");
+        Ok(())
+    }
+
+    /// 編集を終えて、読み込みダイアログへ戻る（`name` のマクロを選ぶ）。
+    fn back_to_macro_list(&mut self, name: &str) {
+        let list = &self.key_macro.list.macros;
+        if list.is_empty() {
+            return;
+        }
+        let selected = list.iter().position(|m| m.name == name).unwrap_or(0);
+        self.filer_modal = Some(FilerModal::LoadMacro { selected });
+    }
+
+    /// 編集ダイアログ（Ctrl+Enter で保存、ESC で取り消し）。開いたままなら true。
+    pub(super) fn render_macro_edit_modal(
+        &mut self,
+        ctx: &egui::Context,
+        editor: &mut MacroEditor,
+    ) -> bool {
+        let (mut save, mut cancel) = ctx.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::COMMAND, Key::Enter),
+                i.consume_key(egui::Modifiers::NONE, Key::Escape),
+            )
+        });
+        modal_window(ctx, "キーマクロの編集", TEXT_CYAN).show(ctx, |ui| {
+            let font = FontId::monospace(13.0);
+            let width = cell_width(ui, &font) * (MACRO_NAME_COLS + 20) as f32;
+            ui.set_min_width(width.max(440.0));
+            let caption = |ui: &mut egui::Ui, text: &str| {
+                ui.label(
+                    egui::RichText::new(text)
+                        .font(FontId::monospace(12.5))
+                        .color(TEXT_DIM_CYAN),
+                );
+            };
+            caption(ui, "名前");
+            let name = ui.add(
+                egui::TextEdit::singleline(&mut editor.name)
+                    .font(FontId::monospace(14.0))
+                    .desired_width(f32::INFINITY),
+            );
+            if editor.just_opened {
+                name.request_focus();
+                editor.just_opened = false;
+            }
+            ui.add_space(6.0);
+            caption(ui, "操作（1 行 1 操作）");
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut editor.text)
+                            .font(font.clone())
+                            .desired_rows(12)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+            ui.add_space(4.0);
+            for line in [
+                "K 修飾 キー … キー（例: K - Home、K CS L、K C ArrowDown）",
+                "T 文字 … 文字の入力（T の後の空白 1 つより後ろ全部）",
+                "X … 切り取り　C 修飾 … コピー　V 修飾 … 貼り付け",
+                "修飾: C=Ctrl S=Shift A=Alt R=キーリピート -=なし",
+            ] {
+                caption(ui, line);
+            }
+            if let Some(error) = &editor.error {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(error)
+                        .font(FontId::monospace(13.0))
+                        .color(TEXT_AMBER),
+                );
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(primary_button("保存 (Ctrl+Enter)")).clicked() {
+                    save = true;
+                }
+                if ui.button("キャンセル (ESC)").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if save {
+            return match self.save_edited_macro(editor) {
+                Ok(()) => {
+                    self.back_to_macro_list(editor.name.trim());
+                    false
+                }
+                Err(e) => {
+                    editor.error = Some(e);
+                    true
+                }
+            };
+        }
+        if cancel {
+            self.back_to_macro_list(&editor.original);
+            return false;
+        }
+        true
+    }
+
+    /// 読み込みダイアログ（↑↓ で選択、Enter で実行、F2 で編集、Delete で削除、ESC で閉じる）。開いたままなら true。
     pub(super) fn render_macro_list_modal(
         &mut self,
         ctx: &egui::Context,
@@ -485,6 +671,7 @@ impl VzEditorApp {
         *selected = (*selected).min(count - 1);
         let mut run: Option<usize> = None;
         let mut remove: Option<usize> = None;
+        let mut edit: Option<usize> = None;
         let mut close = false;
         ctx.input(|i| {
             if i.key_pressed(Key::ArrowUp) {
@@ -498,6 +685,9 @@ impl VzEditorApp {
             }
             if i.key_pressed(Key::Delete) {
                 remove = Some(*selected);
+            }
+            if i.key_pressed(Key::F2) {
+                edit = Some(*selected);
             }
             if i.key_pressed(Key::Escape) {
                 close = true;
@@ -573,6 +763,9 @@ impl VzEditorApp {
                 if ui.add(primary_button("実行 (Enter)")).clicked() {
                     run = Some(*selected);
                 }
+                if ui.button("編集 (F2)").clicked() {
+                    edit = Some(*selected);
+                }
                 if ui.button("削除 (Delete)").clicked() {
                     remove = Some(*selected);
                 }
@@ -581,6 +774,11 @@ impl VzEditorApp {
                 }
             });
         });
+        if let Some(idx) = edit {
+            self.open_macro_editor(idx);
+            // 開けなかったら一覧のまま
+            return self.filer_modal.is_none();
+        }
         if let Some(idx) = remove {
             self.remove_saved_macro(idx);
             return !self.key_macro.list.macros.is_empty();

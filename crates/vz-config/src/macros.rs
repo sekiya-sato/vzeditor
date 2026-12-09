@@ -48,6 +48,12 @@ pub enum MacroEdit<'a> {
     /// 実行するマクロにする（読み込み）
     Select(&'a str),
     Remove(&'a str),
+    /// 編集: `old` の位置のまま置き換える（名前の変更を含む）。`old` が無ければ先頭へ。
+    /// 実行するマクロだったら新しい名前を追う
+    Replace {
+        old: &'a str,
+        record: &'a MacroRecord,
+    },
 }
 
 impl MacroList {
@@ -126,6 +132,18 @@ impl MacroList {
                 self.macros.retain(|m| m.name != name);
                 if self.current.as_deref() == Some(name) {
                     self.current = None;
+                }
+            }
+            MacroEdit::Replace { old, record } => {
+                // 新しい名前の別のマクロは消す（名前の重複を残さない）
+                self.macros
+                    .retain(|m| m.name == old || m.name != record.name);
+                match self.macros.iter().position(|m| m.name == old) {
+                    Some(i) => self.macros[i] = record.clone(),
+                    None => self.macros.insert(0, record.clone()),
+                }
+                if self.current.as_deref() == Some(old) {
+                    self.current = Some(record.name.clone());
                 }
             }
         }
@@ -239,6 +257,31 @@ mod tests {
         list.apply(MacroEdit::Remove("b"));
         assert_eq!(list.current, None);
         assert_eq!(list.macros.len(), 1);
+    }
+
+    #[test]
+    fn test_replace_keeps_position_and_follows_current() {
+        let mut list = MacroList::default();
+        list.apply(MacroEdit::Save(&record("a", &["T 1"])));
+        list.apply(MacroEdit::Save(&record("b", &["T 2"])));
+        list.apply(MacroEdit::Save(&record("c", &["T 3"])));
+        list.apply(MacroEdit::Select("b"));
+        // b を d に名前を変えて編集: 位置（2 番目）のまま、実行するマクロも追う
+        list.apply(MacroEdit::Replace {
+            old: "b",
+            record: &record("d", &["T 4"]),
+        });
+        let names: Vec<&str> = list.macros.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["c", "d", "a"]);
+        assert_eq!(list.macros[1].steps, ["T 4"]);
+        assert_eq!(list.current.as_deref(), Some("d"));
+        // 消えていたものは先頭へ
+        list.apply(MacroEdit::Replace {
+            old: "無い",
+            record: &record("e", &["T 5"]),
+        });
+        assert_eq!(list.macros[0].name, "e");
+        assert_eq!(list.current.as_deref(), Some("d"));
     }
 
     #[test]

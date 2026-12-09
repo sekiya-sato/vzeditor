@@ -49,7 +49,7 @@ impl VzEditorApp {
                         ("Alt+F3", "クリップボードの文字列を既定の条件で次を検索 (見つからなければダイアログを表示)"),
                         ("Shift+F5", "検索ハイライトのオン / オフ"),
                         ("↑ / ↓（検索・置換・Grep の入力欄）", "空欄から履歴を表示 / 空欄まで戻る"),
-                        ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 読み込み (マクロメニュー)"),
+                        ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 読み込み (一覧で F2 編集・Delete 削除)"),
                         ("Ctrl+Tab / Ctrl+Shift+Tab", "バッファ切替"),
                         ("Ctrl+Shift+V / Alt+P", "Markdown 編集 / ビュー切替"),
                         ("Alt+E", "プロジェクトモード (左にフォルダツリーのタブ) / 前のタブへ戻る"),
@@ -497,6 +497,10 @@ impl VzEditorApp {
 
             FilerModal::LoadMacro { selected } => {
                 keep_modal = self.render_macro_list_modal(ctx, selected);
+            }
+
+            FilerModal::EditMacro(editor) => {
+                keep_modal = self.render_macro_edit_modal(ctx, editor);
             }
 
             FilerModal::ConfirmCopyOrMove {

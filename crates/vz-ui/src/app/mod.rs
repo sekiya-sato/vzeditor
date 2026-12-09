@@ -35,6 +35,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, Event, FontId, ImeEvent, Key, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
 };
+use macros::MacroEditor;
 use restore::SavedRestoreAnswer;
 use search::{highlight_ranges, SearchDialog, SearchState};
 use std::borrow::Cow;
@@ -52,8 +53,7 @@ use vz_core::diff::{self, DiffKind};
 use vz_core::encoding::TextEncoding;
 use vz_core::filer::{
     copy_entry, create_dir, create_file, delete_entry, format_size, move_entry, rename_entry,
-    resolve_dir_input,
-    ActivePane, FileEntry, FilerState,
+    resolve_dir_input, ActivePane, FileEntry, FilerState,
 };
 use vz_core::huge::HugeDoc;
 use vz_platform::dialog::{spawn_open_dialog, spawn_save_dialog, DialogResult};
@@ -435,6 +435,8 @@ enum FilerModal {
     LoadMacro {
         selected: usize,
     },
+    /// キーマクロの編集（読み込みダイアログの F2）。閉じたら読み込みダイアログへ戻る
+    EditMacro(MacroEditor),
     /// 前回の保存して終了で外部の変更と衝突した。差分を見せて、どちらを採用するか確認する
     ResolveConflict {
         path: PathBuf,

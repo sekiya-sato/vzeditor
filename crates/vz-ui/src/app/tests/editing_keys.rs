@@ -885,3 +885,69 @@ fn test_key_macro_steps_round_trip_and_load_selects_macro() {
     assert!(app.key_macro.current.is_none());
     assert_eq!(app.key_macro.list.macros.len(), 1);
 }
+
+#[test]
+fn test_parse_macro_text_skips_blank_lines_and_reports_bad_line() {
+    assert_eq!(
+        macros::parse_macro_text("K - Home\n\n  \nT a \r\nX"),
+        Ok(vec![
+            macros::MacroStep::Key {
+                key: Key::Home,
+                modifiers: egui::Modifiers::NONE,
+                repeat: false,
+            },
+            macros::MacroStep::Text("a ".to_owned()),
+            macros::MacroStep::Cut,
+        ])
+    );
+    assert_eq!(macros::parse_macro_text("T a\nK - 無い"), Err(2));
+}
+
+#[test]
+fn test_edit_saved_macro_renames_in_place_and_updates_current() {
+    let mut app = make_sakura_app("x\n");
+    for (name, text) in [("one", "1"), ("two", "2")] {
+        app.toggle_macro_recording();
+        type_editor(&mut app, text);
+        app.toggle_macro_recording();
+        app.save_recorded_macro(name);
+    }
+    app.filer_modal = None;
+    // 一覧の先頭（実行中の two）を編集する
+    app.open_macro_editor(0);
+    let Some(FilerModal::EditMacro(mut editor)) = app.filer_modal.take() else {
+        panic!("編集ダイアログが開かない");
+    };
+    assert_eq!(editor.original, "two");
+    assert_eq!(editor.text, "T 2");
+
+    // 既にある名前・読めない行・空は保存しない
+    editor.name = "one".to_owned();
+    assert!(app.save_edited_macro(&editor).is_err());
+    editor.name = "二".to_owned();
+    editor.text = "T 2\nZ".to_owned();
+    assert_eq!(
+        app.save_edited_macro(&editor),
+        Err("2 行目の操作を読めません".to_owned())
+    );
+    editor.text = "\n".to_owned();
+    assert!(app.save_edited_macro(&editor).is_err());
+    assert_eq!(app.key_macro.list.macros[0].name, "two");
+
+    editor.text = "T 3\nK SC Home".to_owned();
+    assert_eq!(app.save_edited_macro(&editor), Ok(()));
+    let names: Vec<&str> = app
+        .key_macro
+        .list
+        .macros
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(names, ["二", "one"]);
+    // 修飾キーの順は保存形式にそろえる
+    assert_eq!(app.key_macro.list.macros[0].steps, ["T 3", "K CS Home"]);
+    assert_eq!(app.key_macro.list.current.as_deref(), Some("二"));
+    // Shift+Ctrl+L で編集後の内容を実行する
+    app.run_current_macro();
+    assert_eq!(app.cur_buf().text_lines()[0], "123x");
+}
