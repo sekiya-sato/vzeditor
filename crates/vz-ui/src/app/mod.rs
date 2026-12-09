@@ -236,6 +236,9 @@ enum MenuAction {
     OpenRecentFolder(usize),
     /// ファイル→最近起動したファイル（履歴の位置）
     RunRecentFile(usize),
+    SelectBufferTab(usize),
+    SelectTerminalTab,
+    SelectBrowserTab(usize),
     ToggleFiler,
     Quit,
     /// 状態を記録して終了（Alt+Shift+F4。次に Shift を押して起動すると戻る）
@@ -318,6 +321,11 @@ enum MenuEntry {
     },
     /// 履歴の 1 件（サブメニュー内だけ）。`label` の先頭 1 文字がアクセスキー。開いているファイルは `checked`
     Recent {
+        label: String,
+        action: MenuAction,
+        checked: bool,
+    },
+    Tab {
         label: String,
         action: MenuAction,
         checked: bool,

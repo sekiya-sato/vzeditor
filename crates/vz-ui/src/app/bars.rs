@@ -350,23 +350,7 @@ impl VzEditorApp {
 
                     let mut hovered_file_tab = None;
                     for (idx, slot) in self.buffers.iter().enumerate() {
-                        let dirty_mark = if slot.buffer.dirty { "*" } else { "" };
-                        let view_mark = if slot.markdown.visible { "[V]" } else { "" };
-                        let name = slot.buffer.display_name();
-                        let favorite_mark = match &slot.buffer.file_path {
-                            Some(path) if self.history.is_favorite_file(path) => "★",
-                            _ => "",
-                        };
-                        // プロジェクトタブは「[P]ルート名:ファイル名」
-                        let project_mark = slot
-                            .project
-                            .as_ref()
-                            .map(|t| format!("[P]{}:", file_name_or_path(t.root())))
-                            .unwrap_or_default();
-                        let title = format!(
-                            "{}:{project_mark}{favorite_mark}{name}{dirty_mark}{view_mark}",
-                            idx + 1
-                        );
+                        let title = self.buffer_tab_title(idx, slot);
                         let response = ui
                             .push_id(slot.tab_id, |ui| {
                                 strip_tab(
@@ -383,7 +367,8 @@ impl VzEditorApp {
                             let copy_name = can_use_tab_gestures
                                 && response.double_clicked_by(primary)
                                 && slot.buffer.file_path.is_some();
-                            selected_tab = Some((idx, copy_name.then_some(name)));
+                            selected_tab =
+                                Some((idx, copy_name.then(|| slot.buffer.display_name())));
                         }
                         if can_use_tab_gestures {
                             if response.drag_started_by(primary) {
@@ -488,10 +473,7 @@ impl VzEditorApp {
         } else if let Some(idx) = favorite_tab {
             self.toggle_favorite_buffer(idx);
         } else if let Some((idx, copied_name)) = selected_tab {
-            if self.mode != AppMode::Editor {
-                self.enter_editor();
-            }
-            self.switch_buffer_to(idx);
+            self.show_buffer_tab(idx);
             if let Some(name) = copied_name {
                 self.status_message = format!("ファイル名をコピーしました: {name}");
                 self.copy_to_clipboard(name);
@@ -503,6 +485,32 @@ impl VzEditorApp {
         if let Some(i) = browser_clicked {
             self.show_browser_tab(i);
         }
+    }
+
+    pub(super) fn buffer_tab_title(&self, idx: usize, slot: &BufferSlot) -> String {
+        let name = slot.buffer.display_name();
+        let dirty_mark = if slot.buffer.dirty { "*" } else { "" };
+        let view_mark = if slot.markdown.visible { "[V]" } else { "" };
+        let favorite_mark = match &slot.buffer.file_path {
+            Some(path) if self.history.is_favorite_file(path) => "★",
+            _ => "",
+        };
+        let project_mark = slot
+            .project
+            .as_ref()
+            .map(|tree| format!("[P]{}:", file_name_or_path(tree.root())))
+            .unwrap_or_default();
+        format!(
+            "{}:{project_mark}{favorite_mark}{name}{dirty_mark}{view_mark}",
+            idx + 1
+        )
+    }
+
+    pub(super) fn show_buffer_tab(&mut self, idx: usize) {
+        if self.mode != AppMode::Editor {
+            self.enter_editor();
+        }
+        self.switch_buffer_to(idx);
     }
 
     /// バッファのファイルをお気に入りにする・外す（Shift+クリック）。
@@ -698,7 +706,7 @@ fn favorite_message(favorite: bool, path: &Path) -> String {
 
 /// バッファ帯のタブ 1 つ。
 /// バッファ帯のブラウザのタブ名: 「B:タイトル」（複数なら「B1:」「B2:」…）。タイトル（無ければ URL）は半角 12 文字まで。
-fn browser_tab_name(number: Option<usize>, label: &str) -> String {
+pub(super) fn browser_tab_name(number: Option<usize>, label: &str) -> String {
     let head = number.map_or_else(|| "B".to_string(), |n| format!("B{n}"));
     if label.is_empty() {
         head

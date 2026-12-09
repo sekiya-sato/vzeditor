@@ -147,6 +147,10 @@ impl VzEditorApp {
                         MenuAction::RunRecentFile,
                     ),
                 },
+                MenuEntry::Submenu {
+                    label: "タブ一覧",
+                    items: self.tab_menu_items(),
+                },
                 MenuEntry::Separator,
                 MenuEntry::Item {
                     label: if in_editor {
@@ -693,6 +697,38 @@ impl VzEditorApp {
         )
     }
 
+    fn tab_menu_items(&self) -> Vec<MenuEntry> {
+        let mut items: Vec<_> = self
+            .buffers
+            .iter()
+            .enumerate()
+            .map(|(idx, slot)| MenuEntry::Tab {
+                label: self.buffer_tab_title(idx, slot),
+                action: MenuAction::SelectBufferTab(idx),
+                checked: self.mode == AppMode::Editor && idx == self.active_buf,
+            })
+            .collect();
+        if self.terminal.is_some() {
+            items.push(MenuEntry::Tab {
+                label: "TERM".to_string(),
+                action: MenuAction::SelectTerminalTab,
+                checked: self.mode == AppMode::Terminal,
+            });
+        }
+        let many = self.browsers.len() > 1;
+        items.extend(
+            self.browsers
+                .iter()
+                .enumerate()
+                .map(|(idx, tab)| MenuEntry::Tab {
+                    label: bars::browser_tab_name(many.then_some(idx + 1), tab.label()),
+                    action: MenuAction::SelectBrowserTab(idx),
+                    checked: self.mode == AppMode::Browser && idx == self.active_browser,
+                }),
+        );
+        items
+    }
+
     pub(super) fn first_selectable_menu_idx(entries: &[MenuEntry]) -> usize {
         entries
             .iter()
@@ -701,6 +737,7 @@ impl VzEditorApp {
                     e,
                     MenuEntry::Item { enabled: true, .. }
                         | MenuEntry::Recent { .. }
+                        | MenuEntry::Tab { .. }
                         | MenuEntry::Submenu { .. }
                 )
             })
@@ -768,6 +805,13 @@ impl VzEditorApp {
             MenuAction::OpenRecentFile(idx) => self.open_recent_file(idx),
             MenuAction::OpenRecentFolder(idx) => self.open_recent_folder(idx),
             MenuAction::RunRecentFile(idx) => self.run_recent_file(idx),
+            MenuAction::SelectBufferTab(idx) => self.show_buffer_tab(idx),
+            MenuAction::SelectTerminalTab => {
+                if self.mode != AppMode::Terminal && self.terminal.is_some() {
+                    self.toggle_terminal(ctx);
+                }
+            }
+            MenuAction::SelectBrowserTab(idx) => self.show_browser_tab(idx),
             MenuAction::ToggleFiler => match self.mode {
                 AppMode::Filer => self.enter_editor(),
                 _ => self.enter_filer(),
@@ -920,7 +964,8 @@ impl VzEditorApp {
                                     enabled: true,
                                     ..
                                 }
-                                | MenuEntry::Recent { action, .. },
+                                | MenuEntry::Recent { action, .. }
+                                | MenuEntry::Tab { action, .. },
                             ) = items.get(self.submenu_selected_idx)
                             {
                                 self.execute_menu_action(ctx, *action);
@@ -1197,7 +1242,7 @@ impl VzEditorApp {
                                         resp.on_hover_text(super::search::HISTORY_HINT);
                                     }
                                 }
-                                MenuEntry::Recent { .. } => {}
+                                MenuEntry::Recent { .. } | MenuEntry::Tab { .. } => {}
                                 MenuEntry::Submenu { label, .. } => {
                                     let (rect, resp) = ui.allocate_exact_size(
                                         Vec2::new(popup_w, row_h),
@@ -1230,19 +1275,21 @@ impl VzEditorApp {
                 if let Some(MenuEntry::Submenu { items, .. }) = entries.get(parent_idx) {
                     let frame_pad = 4.0_f32;
                     let screen = ctx.screen_rect();
-                    // 履歴はパスが長いので、最も長い行に合わせて広げる（画面幅まで）
+                    // 履歴やタブ名は、最も長い行に合わせて広げる（画面幅まで）
                     let text_w = items
                         .iter()
                         .filter_map(|e| match e {
-                            MenuEntry::Recent { label, .. } => Some(ctx.fonts(|f| {
-                                f.layout_no_wrap(
-                                    recent_row_text(label),
-                                    FontId::monospace(12.5),
-                                    TEXT_WHITE,
-                                )
-                                .size()
-                                .x
-                            })),
+                            MenuEntry::Recent { label, .. } | MenuEntry::Tab { label, .. } => {
+                                Some(ctx.fonts(|f| {
+                                    f.layout_no_wrap(
+                                        recent_row_text(label),
+                                        FontId::monospace(12.5),
+                                        TEXT_WHITE,
+                                    )
+                                    .size()
+                                    .x
+                                }))
+                            }
                             _ => None,
                         })
                         .fold(0.0_f32, f32::max);
@@ -1261,15 +1308,75 @@ impl VzEditorApp {
                     );
                     let sub_selected = self.submenu_selected_idx;
                     let has_recent_items = matches!(items.first(), Some(MenuEntry::Recent { .. }));
+                    let has_tabs = matches!(items.first(), Some(MenuEntry::Tab { .. }));
                     let pointer_moved = ctx.input(|input| input.pointer.delta() != Vec2::ZERO);
+                    let mut y = anchor.min.y - frame_pad;
+                    let max_height =
+                        (screen.bottom() - popup_rect.top() - frame_pad * 2.0 - 3.0).max(row_h);
+                    if has_tabs {
+                        let height = (items.len() as f32 * (row_h + 1.0)).min(max_height);
+                        y = y.min(screen.bottom() - height - frame_pad * 2.0 - 3.0);
+                    }
                     let sub_resp = egui::Area::new(egui::Id::new("lz_menu_submenu"))
                         .order(egui::Order::Foreground)
-                        .fixed_pos(Pos2::new(x, anchor.min.y - frame_pad))
+                        .fixed_pos(Pos2::new(x, y))
                         .constrain(false)
                         .show(ctx, |ui| {
                             Self::menu_popup_frame().show(ui, |ui| {
                                 ui.set_width(sub_w);
                                 ui.spacing_mut().item_spacing.y = 1.0;
+                                if has_tabs {
+                                    let follow_selection = ctx.input(|input| {
+                                        [Key::ArrowDown, Key::ArrowUp, Key::ArrowRight, Key::Enter]
+                                            .into_iter()
+                                            .any(|key| input.key_pressed(key))
+                                    });
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("tab_list")
+                                        .max_height(max_height)
+                                        .show(ui, |ui| {
+                                            let width = ui.available_width();
+                                            for (idx, entry) in items.iter().enumerate() {
+                                                let MenuEntry::Tab {
+                                                    label,
+                                                    action,
+                                                    checked,
+                                                } = entry
+                                                else {
+                                                    continue;
+                                                };
+                                                let (rect, resp) = ui.allocate_exact_size(
+                                                    Vec2::new(width, row_h),
+                                                    Sense::click(),
+                                                );
+                                                if resp.hovered()
+                                                    && pointer_moved
+                                                    && !follow_selection
+                                                {
+                                                    self.submenu_selected_idx = idx;
+                                                }
+                                                let selected = idx == self.submenu_selected_idx;
+                                                if selected && follow_selection {
+                                                    ui.scroll_to_rect(rect, None);
+                                                }
+                                                Self::paint_menu_row(
+                                                    ui,
+                                                    rect,
+                                                    &recent_row_text(label),
+                                                    "",
+                                                    true,
+                                                    selected,
+                                                );
+                                                if *checked {
+                                                    Self::paint_menu_check(ui, rect);
+                                                }
+                                                if resp.clicked() {
+                                                    triggered_action = Some(*action);
+                                                }
+                                            }
+                                        });
+                                    return;
+                                }
                                 if has_recent_items {
                                     ui.label("Delete  履歴から削除");
                                 }

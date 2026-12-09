@@ -1,6 +1,121 @@
 use super::*;
 
 #[test]
+fn file_tab_list_switches_between_editor_terminal_and_browser() {
+    let mut app = make_test_app();
+    let none = egui::Modifiers::NONE;
+    let ctx = app.egui_ctx.clone();
+    let ctrl = mods(true, false);
+    run_editor(&ctx, &mut app, ctrl, vec![key_with(Key::N, ctrl)]);
+    assert_eq!(app.buffers.len(), 2);
+    app.new_browser_tab(None);
+    app.new_browser_tab(None);
+    app.browsers[1].title = "Example".to_string();
+    app.active_browser = 0;
+    let shell = if cfg!(windows) {
+        vz_terminal::ShellCommand {
+            program: "cmd.exe".into(),
+            args: vec!["/d".into(), "/q".into()],
+        }
+    } else {
+        vz_terminal::ShellCommand {
+            program: "/bin/sh".into(),
+            args: vec!["-i".into()],
+        }
+    };
+    app.terminal =
+        Some(vz_terminal::Terminal::spawn(&shell, &std::env::temp_dir(), 24, 80, || {}).unwrap());
+    app.mode = AppMode::Filer;
+
+    let entries = app.build_menu_entries(TopMenu::File);
+    let tab_idx = entries
+        .windows(2)
+        .position(|pair| {
+            matches!(
+                pair,
+                [
+                    MenuEntry::Submenu {
+                        label: "最近起動したファイル",
+                        ..
+                    },
+                    MenuEntry::Submenu {
+                        label: "タブ一覧",
+                        ..
+                    },
+                ]
+            )
+        })
+        .unwrap()
+        + 1;
+    let MenuEntry::Submenu { items, .. } = &entries[tab_idx] else {
+        panic!("タブ一覧がありません");
+    };
+    let labels: Vec<_> = items
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Tab {
+                label,
+                checked: false,
+                ..
+            } => label.as_str(),
+            _ => panic!("ファイラーで選択中のタブはありません"),
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        ["1:notes.md*", "2:[無題]", "TERM", "B1", "B2:Example"]
+    );
+
+    let press = |app: &mut VzEditorApp, key| {
+        let mut release = key_with(key, none);
+        if let Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_with(key, none), release],
+                ..Default::default()
+            },
+            |ctx| app.handle_events(ctx),
+        );
+    };
+    let select = |app: &mut VzEditorApp, row| {
+        app.open_top_menu(TopMenu::File);
+        app.menu_selected_idx = tab_idx;
+        press(app, Key::ArrowRight);
+        assert_eq!(app.open_submenu, Some(tab_idx));
+        for _ in 0..row {
+            press(app, Key::ArrowDown);
+        }
+        press(app, Key::Enter);
+        assert_eq!(app.open_menu, None);
+    };
+
+    select(&mut app, 0);
+    assert_eq!((app.mode, app.active_buf), (AppMode::Editor, 0));
+    let revision = app.cur_buf().revision;
+    run_editor(&ctx, &mut app, none, vec![Event::Text("x".to_owned())]);
+    assert!(app.cur_buf().revision > revision);
+    select(&mut app, 4);
+    assert_eq!((app.mode, app.active_browser), (AppMode::Browser, 1));
+    select(&mut app, 2);
+    assert_eq!(app.mode, AppMode::Terminal);
+    select(&mut app, 2);
+    assert_eq!(app.mode, AppMode::Terminal);
+    select(&mut app, 1);
+    assert_eq!((app.mode, app.active_buf), (AppMode::Editor, 1));
+
+    // ConPTY を閉じる前に、シェルを終了して出力を読み切る。
+    app.terminal.as_mut().unwrap().write(b"exit\r");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.terminal.is_some() && std::time::Instant::now() < deadline {
+        app.poll_terminal();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(app.terminal.is_none());
+}
+
+#[test]
 fn edit_menu_and_common_shortcut_switch_syntax_highlight() {
     let mut app = make_test_app();
     let ctx = app.egui_ctx.clone();
