@@ -52,7 +52,7 @@ impl VzEditorApp {
                         ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 一覧 (新規作成・複数回実行・F2 編集・Delete 削除)"),
                         ("Ctrl+Tab / Ctrl+Shift+Tab", "バッファ切替"),
                         ("Ctrl+Shift+V / Alt+P", "Markdown 編集 / ビュー切替"),
-                        ("Alt+E", "プロジェクトモード (左にフォルダツリーのタブ) / 前のタブへ戻る"),
+                        ("Alt+E", "プロジェクトモード (左パネルの「ファイルを探す」で名前検索) / 前のタブへ戻る"),
                         ("Ctrl+P", "印刷（A4 縦 / 横。確認ダイアログでプリンター・ページを選ぶ）"),
                         ("Ctrl++ / Ctrl+- / Ctrl+0", "フォントサイズ (Ctrl+ホイールも可)"),
                         ("Esc", "選択解除 / 2画面ファイラーへ切替"),
@@ -702,6 +702,10 @@ impl VzEditorApp {
                     keep_modal = false;
                     self.status_message = "ファイルを閉じるのをキャンセルしました".to_string();
                 }
+            }
+
+            FilerModal::FindProjectFile(search) => {
+                keep_modal = self.render_project_file_search(ctx, search);
             }
 
             FilerModal::ConfirmProjectReplace { path, name } => {

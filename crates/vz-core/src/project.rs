@@ -4,6 +4,42 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use walkdir::WalkDir;
+
+const PROJECT_FILE_LIMIT: usize = 50_000;
+
+/// ツリーの展開状態にかかわらず、検索に使う相対パスを集める。
+pub fn project_files(root: &Path, cancelled: &AtomicBool) -> io::Result<(Vec<PathBuf>, bool)> {
+    fs::read_dir(root)?;
+    let walker = WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry.file_type().is_dir()
+                || !matches!(
+                    entry.file_name().to_str(),
+                    Some(".git" | ".svn" | ".vs" | "target")
+                )
+        });
+    let mut files = Vec::new();
+    for entry in walker {
+        if cancelled.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        if entry.file_type().is_file() {
+            if files.len() == PROJECT_FILE_LIMIT {
+                return Ok((files, true));
+            }
+            if let Ok(path) = entry.path().strip_prefix(root) {
+                files.push(path.to_path_buf());
+            }
+        }
+    }
+    Ok((files, false))
+}
 
 /// フォルダ内の 1 項目。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,5 +360,28 @@ mod tests {
         assert!(tree.is_expanded(&root.join("src/sub")));
         assert!(!tree.is_expanded(&root));
         fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn test_project_files_find_nested_files_and_skip_excluded_directories() {
+        let root = temp_root("find");
+        for directory in ["nested", ".git", "target"] {
+            fs::create_dir(root.join(directory)).unwrap();
+            fs::write(root.join(directory).join("file.txt"), "").unwrap();
+        }
+        let cancelled = AtomicBool::new(false);
+        let (files, limited) = project_files(&root, &cancelled).unwrap();
+        assert_eq!(
+            files,
+            [
+                PathBuf::from("A.md"),
+                PathBuf::from("b.txt"),
+                PathBuf::from("nested").join("file.txt"),
+                PathBuf::from("src").join("main.rs"),
+            ]
+        );
+        assert!(!limited);
+        cancelled.store(true, Ordering::Relaxed);
+        assert!(project_files(&root, &cancelled).unwrap().0.is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 }

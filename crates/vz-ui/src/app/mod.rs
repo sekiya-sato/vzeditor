@@ -345,7 +345,7 @@ struct InlinePathPrompt {
     just_opened: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum FilerModal {
     Rename {
         src: PathBuf,
@@ -387,6 +387,7 @@ enum FilerModal {
         path: PathBuf,
         name: String,
     },
+    FindProjectFile(project_view::ProjectFileSearch),
     ConfirmQuit,
     /// 選択範囲が無く、バッファ全体（`lines` 行）を他アプリへ送る前の確認
     ConfirmSendBuffer {
@@ -435,13 +436,13 @@ enum FilerModal {
     LoadMacro {
         selected: usize,
     },
-    /// キーマクロの編集（読み込みダイアログの F2）。閉じたら読み込みダイアログへ戻る
     RepeatMacro {
         selected: usize,
         input: String,
         just_opened: bool,
         invalid: bool,
     },
+    /// キーマクロの編集（読み込みダイアログの F2）。閉じたら読み込みダイアログへ戻る
     EditMacro(MacroEditor),
     /// 前回の保存して終了で外部の変更と衝突した。差分を見せて、どちらを採用するか確認する
     ResolveConflict {
