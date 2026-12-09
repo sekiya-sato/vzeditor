@@ -173,6 +173,14 @@ impl MacroList {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(e) => return Err(e),
         };
+        if let MacroEdit::Replace { old, record } = edit {
+            if old != record.name && list.get(&record.name).is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("「{}」という名前のキーマクロは既にあります", record.name),
+                ));
+            }
+        }
         list.apply(edit);
         let temp = file.with_extension(format!("ini.{}.tmp", std::process::id()));
         fs::write(&temp, list.serialize())?;
@@ -292,6 +300,14 @@ mod tests {
         MacroList::update(&file, MacroEdit::Save(&record("other", &["T o"]))).unwrap();
         let mine = MacroList::update(&file, MacroEdit::Save(&record("mine", &["T m"]))).unwrap();
         assert_eq!(mine.macros.len(), 2);
+        let duplicate = MacroList::update(
+            &file,
+            MacroEdit::Replace {
+                old: "",
+                record: &record("other", &["T changed"]),
+            },
+        );
+        assert_eq!(duplicate.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(MacroList::load_from(&file), mine);
         // 一時ファイルは残らない（macros.ini と lock だけ）
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);

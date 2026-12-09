@@ -878,7 +878,7 @@ fn test_key_macro_steps_round_trip_and_load_selects_macro() {
         Some(FilerModal::LoadMacro { selected: 0 })
     ));
     app.filer_modal = None;
-    app.load_and_run_macro(1);
+    app.load_and_run_macro(1, 1);
     assert_eq!(app.key_macro.list.current.as_deref(), Some("one"));
     assert_eq!(app.cur_buf().text_lines()[0], "121x");
     app.remove_saved_macro(1);
@@ -918,7 +918,7 @@ fn test_edit_saved_macro_renames_in_place_and_updates_current() {
     let Some(FilerModal::EditMacro(mut editor)) = app.filer_modal.take() else {
         panic!("編集ダイアログが開かない");
     };
-    assert_eq!(editor.original, "two");
+    assert_eq!(editor.original.as_deref(), Some("two"));
     assert_eq!(editor.text, "T 2");
 
     // 既にある名前・読めない行・空は保存しない
@@ -950,4 +950,47 @@ fn test_edit_saved_macro_renames_in_place_and_updates_current() {
     // Shift+Ctrl+L で編集後の内容を実行する
     app.run_current_macro();
     assert_eq!(app.cur_buf().text_lines()[0], "123x");
+}
+
+#[test]
+fn test_create_macro_from_empty_list_and_repeat() {
+    let mut app = make_sakura_app("x\n");
+    app.open_macro_list();
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::LoadMacro { .. })
+    ));
+    app.open_new_macro_editor();
+    let Some(FilerModal::EditMacro(mut editor)) = app.filer_modal.take() else {
+        panic!("新規作成ダイアログが開かない");
+    };
+    assert!(editor.original.is_none());
+    editor.name = "prefix".to_owned();
+    editor.text = "T 1".to_owned();
+    assert_eq!(app.save_edited_macro(&editor), Ok(()));
+    assert!(app.save_edited_macro(&editor).is_err());
+    app.load_and_run_macro(0, 0);
+    assert_eq!(app.cur_buf().text_lines()[0], "x");
+    app.load_and_run_macro(0, 3);
+    assert_eq!(app.cur_buf().text_lines()[0], "111x");
+}
+
+#[test]
+fn test_repeat_macro_stops_at_dialog_on_last_step() {
+    let mut app = make_sakura_app("x\n");
+    app.open_new_macro_editor();
+    let Some(FilerModal::EditMacro(mut editor)) = app.filer_modal.take() else {
+        panic!("新規作成ダイアログが開かない");
+    };
+    editor.name = "close".to_owned();
+    editor.text = "T 1\nK S F4".to_owned();
+    assert_eq!(app.save_edited_macro(&editor), Ok(()));
+    app.load_and_run_macro(0, 3);
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmCloseBuffer { .. })
+    ));
+    assert_eq!(app.cur_buf().text_lines()[0], "1x");
+    assert!(app.status_message.contains("中断"));
+    assert!(!app.key_macro.playing);
 }

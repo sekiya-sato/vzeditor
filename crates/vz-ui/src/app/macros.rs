@@ -10,6 +10,7 @@ use vz_config::macros::{self, MacroEdit, MacroList, MacroRecord};
 
 /// 読み込みダイアログでマクロ名に使う幅（半角の桁数。全角は 2 桁）。
 const MACRO_NAME_COLS: usize = 48;
+pub(super) const MAX_MACRO_REPEATS: usize = 100;
 
 /// 記録する 1 操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,7 +176,7 @@ impl KeyMacro {
 #[derive(Debug, Clone)]
 pub(super) struct MacroEditor {
     /// 編集前の名前
-    pub original: String,
+    pub original: Option<String>,
     pub name: String,
     /// 1 行 1 操作（保存形式のまま）
     pub text: String,
@@ -279,7 +280,11 @@ impl VzEditorApp {
             recorded_at: macros::now_label(),
             steps: steps.iter().map(MacroStep::encode).collect(),
         };
-        self.update_macro_list(MacroEdit::Save(&record));
+        if let Err(error) = self.update_macro_list(MacroEdit::Save(&record)) {
+            self.key_macro.pending_save = Some(steps);
+            self.status_message = error;
+            return false;
+        }
         self.key_macro.current = Some(CurrentMacro {
             name: record.name,
             steps,
@@ -294,17 +299,22 @@ impl VzEditorApp {
             "キーマクロを保存せずに終了しました（Shift+Ctrl+L で実行できます）".to_string();
     }
 
-    fn update_macro_list(&mut self, edit: MacroEdit) {
+    fn update_macro_list(&mut self, edit: MacroEdit) -> Result<(), String> {
         match &self.key_macro.file {
-            Some(file) => match MacroList::update(file, edit) {
-                Ok(list) => self.key_macro.list = list,
-                Err(e) => self.status_message = format!("キーマクロを保存できません: {e}"),
-            },
+            Some(file) => {
+                self.key_macro.list = MacroList::update(file, edit)
+                    .map_err(|e| format!("キーマクロを保存できません: {e}"))?;
+            }
             None => self.key_macro.list.apply(edit),
         }
+        Ok(())
     }
 
     pub(super) fn run_current_macro(&mut self) {
+        self.run_current_macro_times(1);
+    }
+
+    fn run_current_macro_times(&mut self, count: usize) {
         if self.is_recording_macro() {
             self.status_message = "キーマクロの記録中は実行できません".to_string();
             return;
@@ -315,9 +325,11 @@ impl VzEditorApp {
                     .to_string();
             return;
         };
-        self.play_macro(&current.steps);
+        self.play_macro(&current.steps, count);
         if self.status_message.is_empty() {
-            self.status_message = if current.name.is_empty() {
+            self.status_message = if count > 1 {
+                format!("キーマクロ「{}」を {count} 回実行しました", current.name)
+            } else if current.name.is_empty() {
                 "キーマクロを実行しました".to_string()
             } else {
                 format!("キーマクロ「{}」を実行しました", current.name)
@@ -326,7 +338,7 @@ impl VzEditorApp {
     }
 
     /// 操作を今の画面（エディター / ターミナル）へ順に流す。別の画面・ダイアログへ移ったらそこで止める。
-    pub(super) fn play_macro(&mut self, steps: &[MacroStep]) {
+    fn play_macro(&mut self, steps: &[MacroStep], count: usize) {
         let mode = self.mode;
         if !macro_mode(mode) {
             self.status_message = "キーマクロはエディター・ターミナル画面で実行します".to_string();
@@ -334,18 +346,7 @@ impl VzEditorApp {
         }
         self.key_macro.playing = true;
         self.status_message.clear();
-        for step in steps {
-            if self.mode != mode
-                || self.filer_modal.is_some()
-                || self.inline_prompt.is_some()
-                || self.search.is_open()
-                || self.show_about
-                || self.open_menu.is_some()
-            {
-                self.status_message =
-                    "別の画面・ダイアログへ移ったので、キーマクロを中断しました".to_string();
-                break;
-            }
+        for step in (0..count).flat_map(|_| steps) {
             let (event, modifiers) = match step {
                 MacroStep::Key {
                     key,
@@ -380,6 +381,18 @@ impl VzEditorApp {
                 self.process_terminal_events(vec![event], modifiers);
             } else {
                 self.process_editor_events(vec![event], modifiers);
+            }
+            if self.mode != mode
+                || self.filer_modal.is_some()
+                || self.pending_dialog.is_some()
+                || self.inline_prompt.is_some()
+                || self.search.is_open()
+                || self.show_about
+                || self.open_menu.is_some()
+            {
+                self.status_message =
+                    "別の画面・ダイアログへ移ったので、キーマクロを中断しました".to_string();
+                break;
             }
         }
         self.key_macro.playing = false;
@@ -453,10 +466,6 @@ impl VzEditorApp {
         if let Some(file) = &self.key_macro.file {
             self.key_macro.list = MacroList::load_from(file);
         }
-        if self.key_macro.list.macros.is_empty() {
-            self.status_message = "保存したキーマクロがありません".to_string();
-            return;
-        }
         let selected = self
             .key_macro
             .list
@@ -474,20 +483,30 @@ impl VzEditorApp {
     }
 
     /// 一覧で選んだマクロを読み込んで実行する。
-    pub(super) fn load_and_run_macro(&mut self, idx: usize) {
+    pub(super) fn load_and_run_macro(&mut self, idx: usize, count: usize) {
+        if !(1..=MAX_MACRO_REPEATS).contains(&count) || (count > 1 && self.mode != AppMode::Editor)
+        {
+            return;
+        }
         let Some(record) = self.key_macro.list.macros.get(idx).cloned() else {
             return;
         };
-        self.update_macro_list(MacroEdit::Select(&record.name));
+        if let Err(error) = self.update_macro_list(MacroEdit::Select(&record.name)) {
+            self.status_message = error;
+            return;
+        }
         self.key_macro.current = Some(current_from_record(&record));
-        self.run_current_macro();
+        self.run_current_macro_times(count);
     }
 
     pub(super) fn remove_saved_macro(&mut self, idx: usize) {
         let Some(name) = self.key_macro.list.macros.get(idx).map(|m| m.name.clone()) else {
             return;
         };
-        self.update_macro_list(MacroEdit::Remove(&name));
+        if let Err(error) = self.update_macro_list(MacroEdit::Remove(&name)) {
+            self.status_message = error;
+            return;
+        }
         if self
             .key_macro
             .current
@@ -513,9 +532,19 @@ impl VzEditorApp {
             return;
         }
         self.filer_modal = Some(FilerModal::EditMacro(MacroEditor {
-            original: record.name.clone(),
+            original: Some(record.name.clone()),
             name: record.name.clone(),
             text: record.steps.join("\n"),
+            error: None,
+            just_opened: true,
+        }));
+    }
+
+    pub(super) fn open_new_macro_editor(&mut self) {
+        self.filer_modal = Some(FilerModal::EditMacro(MacroEditor {
+            original: None,
+            name: String::new(),
+            text: String::new(),
             error: None,
             just_opened: true,
         }));
@@ -527,7 +556,7 @@ impl VzEditorApp {
         if name.is_empty() {
             return Err("マクロの名前を入力してください".to_owned());
         }
-        if name != editor.original && self.key_macro.list.get(name).is_some() {
+        if editor.original.as_deref() != Some(name) && self.key_macro.list.get(name).is_some() {
             return Err(format!("「{name}」という名前のキーマクロは既にあります"));
         }
         let steps = parse_macro_text(&editor.text)
@@ -542,11 +571,11 @@ impl VzEditorApp {
             steps: steps.iter().map(MacroStep::encode).collect(),
         };
         self.update_macro_list(MacroEdit::Replace {
-            old: &editor.original,
+            old: editor.original.as_deref().unwrap_or_default(),
             record: &record,
-        });
+        })?;
         if let Some(current) = &mut self.key_macro.current {
-            if current.name == editor.original {
+            if editor.original.as_deref() == Some(&current.name) {
                 *current = CurrentMacro {
                     name: record.name,
                     steps,
@@ -560,9 +589,6 @@ impl VzEditorApp {
     /// 編集を終えて、読み込みダイアログへ戻る（`name` のマクロを選ぶ）。
     fn back_to_macro_list(&mut self, name: &str) {
         let list = &self.key_macro.list.macros;
-        if list.is_empty() {
-            return;
-        }
         let selected = list.iter().position(|m| m.name == name).unwrap_or(0);
         self.filer_modal = Some(FilerModal::LoadMacro { selected });
     }
@@ -579,7 +605,12 @@ impl VzEditorApp {
                 i.consume_key(egui::Modifiers::NONE, Key::Escape),
             )
         });
-        modal_window(ctx, "キーマクロの編集", TEXT_CYAN).show(ctx, |ui| {
+        let title = if editor.original.is_some() {
+            "キーマクロの編集"
+        } else {
+            "キーマクロの新規作成"
+        };
+        modal_window(ctx, title, TEXT_CYAN).show(ctx, |ui| {
             let font = FontId::monospace(13.0);
             let width = cell_width(ui, &font) * (MACRO_NAME_COLS + 20) as f32;
             ui.set_min_width(width.max(440.0));
@@ -652,7 +683,7 @@ impl VzEditorApp {
             };
         }
         if cancel {
-            self.back_to_macro_list(&editor.original);
+            self.back_to_macro_list(editor.original.as_deref().unwrap_or_default());
             return false;
         }
         true
@@ -665,28 +696,27 @@ impl VzEditorApp {
         selected: &mut usize,
     ) -> bool {
         let count = self.key_macro.list.macros.len();
-        if count == 0 {
-            return false;
-        }
-        *selected = (*selected).min(count - 1);
+        *selected = (*selected).min(count.saturating_sub(1));
         let mut run: Option<usize> = None;
         let mut remove: Option<usize> = None;
         let mut edit: Option<usize> = None;
+        let mut repeat = false;
+        let mut create = false;
         let mut close = false;
         ctx.input(|i| {
             if i.key_pressed(Key::ArrowUp) {
                 *selected = selected.saturating_sub(1);
             }
             if i.key_pressed(Key::ArrowDown) {
-                *selected = (*selected + 1).min(count - 1);
+                *selected = (*selected + 1).min(count.saturating_sub(1));
             }
-            if i.key_pressed(Key::Enter) {
+            if count > 0 && i.key_pressed(Key::Enter) {
                 run = Some(*selected);
             }
-            if i.key_pressed(Key::Delete) {
+            if count > 0 && i.key_pressed(Key::Delete) {
                 remove = Some(*selected);
             }
-            if i.key_pressed(Key::F2) {
+            if count > 0 && i.key_pressed(Key::F2) {
                 edit = Some(*selected);
             }
             if i.key_pressed(Key::Escape) {
@@ -702,9 +732,13 @@ impl VzEditorApp {
             let row_w = date_x + cell * 16.0 + 8.0;
             ui.set_min_width(row_w.max(440.0));
             ui.label(
-                egui::RichText::new("選んだマクロを読み込んで実行します")
-                    .font(FontId::monospace(12.5))
-                    .color(TEXT_DIM_CYAN),
+                egui::RichText::new(if count == 0 {
+                    "保存したキーマクロがありません"
+                } else {
+                    "選んだマクロを読み込んで実行します"
+                })
+                .font(FontId::monospace(12.5))
+                .color(TEXT_DIM_CYAN),
             );
             ui.add_space(4.0);
             egui::ScrollArea::vertical()
@@ -760,13 +794,32 @@ impl VzEditorApp {
                 });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.add(primary_button("実行 (Enter)")).clicked() {
+                if ui
+                    .add_enabled(count > 0, primary_button("実行 (Enter)"))
+                    .clicked()
+                {
                     run = Some(*selected);
                 }
-                if ui.button("編集 (F2)").clicked() {
+                if self.mode == AppMode::Editor
+                    && ui
+                        .add_enabled(count > 0, egui::Button::new("複数回実行…"))
+                        .clicked()
+                {
+                    repeat = true;
+                }
+                if ui.button("新規作成…").clicked() {
+                    create = true;
+                }
+                if ui
+                    .add_enabled(count > 0, egui::Button::new("編集 (F2)"))
+                    .clicked()
+                {
                     edit = Some(*selected);
                 }
-                if ui.button("削除 (Delete)").clicked() {
+                if ui
+                    .add_enabled(count > 0, egui::Button::new("削除 (Delete)"))
+                    .clicked()
+                {
                     remove = Some(*selected);
                 }
                 if ui.button("閉じる (ESC)").clicked() {
@@ -774,6 +827,22 @@ impl VzEditorApp {
                 }
             });
         });
+        if close {
+            return false;
+        }
+        if create {
+            self.open_new_macro_editor();
+            return false;
+        }
+        if repeat {
+            self.filer_modal = Some(FilerModal::RepeatMacro {
+                selected: *selected,
+                input: String::new(),
+                just_opened: true,
+                invalid: false,
+            });
+            return false;
+        }
         if let Some(idx) = edit {
             self.open_macro_editor(idx);
             // 開けなかったら一覧のまま
@@ -781,14 +850,14 @@ impl VzEditorApp {
         }
         if let Some(idx) = remove {
             self.remove_saved_macro(idx);
-            return !self.key_macro.list.macros.is_empty();
+            return true;
         }
         if let Some(idx) = run {
             // ダイアログを閉じてから実行する（開いたままだと再生がすぐ止まる）
             self.filer_modal = None;
-            self.load_and_run_macro(idx);
+            self.load_and_run_macro(idx, 1);
             return false;
         }
-        !close
+        true
     }
 }

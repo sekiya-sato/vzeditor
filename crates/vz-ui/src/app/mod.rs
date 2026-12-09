@@ -436,6 +436,12 @@ enum FilerModal {
         selected: usize,
     },
     /// キーマクロの編集（読み込みダイアログの F2）。閉じたら読み込みダイアログへ戻る
+    RepeatMacro {
+        selected: usize,
+        input: String,
+        just_opened: bool,
+        invalid: bool,
+    },
     EditMacro(MacroEditor),
     /// 前回の保存して終了で外部の変更と衝突した。差分を見せて、どちらを採用するか確認する
     ResolveConflict {

@@ -49,7 +49,7 @@ impl VzEditorApp {
                         ("Alt+F3", "クリップボードの文字列を既定の条件で次を検索 (見つからなければダイアログを表示)"),
                         ("Shift+F5", "検索ハイライトのオン / オフ"),
                         ("↑ / ↓（検索・置換・Grep の入力欄）", "空欄から履歴を表示 / 空欄まで戻る"),
-                        ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 読み込み (一覧で F2 編集・Delete 削除)"),
+                        ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 一覧 (新規作成・複数回実行・F2 編集・Delete 削除)"),
                         ("Ctrl+Tab / Ctrl+Shift+Tab", "バッファ切替"),
                         ("Ctrl+Shift+V / Alt+P", "Markdown 編集 / ビュー切替"),
                         ("Alt+E", "プロジェクトモード (左にフォルダツリーのタブ) / 前のタブへ戻る"),
@@ -501,6 +501,47 @@ impl VzEditorApp {
 
             FilerModal::EditMacro(editor) => {
                 keep_modal = self.render_macro_edit_modal(ctx, editor);
+            }
+
+            FilerModal::RepeatMacro {
+                selected,
+                input,
+                just_opened,
+                invalid,
+            } => {
+                let limit = macros::MAX_MACRO_REPEATS;
+                let caption = if *invalid {
+                    format!("1〜{limit} の整数を入力してください")
+                } else {
+                    let name = &self.key_macro.list.macros[*selected].name;
+                    format!("「{name}」を実行する回数 (1〜{limit})")
+                };
+                let (submit, cancel) = name_input_dialog(
+                    ctx,
+                    "キーマクロの複数回実行",
+                    caption,
+                    None,
+                    input,
+                    just_opened,
+                    "実行 (Enter)",
+                );
+                if cancel {
+                    self.filer_modal = Some(FilerModal::LoadMacro {
+                        selected: *selected,
+                    });
+                    keep_modal = false;
+                } else if submit {
+                    match input.trim().parse::<usize>() {
+                        Ok(count) if (1..=limit).contains(&count) => {
+                            self.load_and_run_macro(*selected, count);
+                            keep_modal = false;
+                        }
+                        _ => {
+                            *invalid = true;
+                            *just_opened = true;
+                        }
+                    }
+                }
             }
 
             FilerModal::ConfirmCopyOrMove {
