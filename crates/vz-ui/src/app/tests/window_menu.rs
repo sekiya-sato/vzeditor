@@ -1,6 +1,67 @@
 use super::*;
 
 #[test]
+fn file_tab_list_grows_to_show_all_tabs_when_they_fit() {
+    let mut app = make_test_app();
+    app.open_top_menu(TopMenu::File);
+    let tab_idx = app
+        .build_menu_entries(TopMenu::File)
+        .iter()
+        .position(|entry| {
+            matches!(
+                entry,
+                MenuEntry::Submenu {
+                    label: "タブ一覧",
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    app.open_submenu = Some(tab_idx);
+    let ctx = app.egui_ctx.clone();
+    let render = |app: &mut VzEditorApp, height| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, height))),
+                ..Default::default()
+            },
+            |ctx| app.render_menu_bar(ctx),
+        )
+    };
+    let _ = render(&mut app, 680.0);
+    let _ = render(&mut app, 680.0);
+    for _ in 1..12 {
+        app.new_empty_buffer();
+    }
+    let visible = |output: &egui::FullOutput, label: &str| {
+        output.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+                if text.galley.text() == label
+                    && shape.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
+        })
+    };
+    let labels: Vec<_> = app
+        .buffers
+        .iter()
+        .enumerate()
+        .map(|(idx, slot)| format!("  {}", app.buffer_tab_title(idx, slot)))
+        .collect();
+    let assert_all_visible = |output: &egui::FullOutput| {
+        for label in &labels {
+            assert!(
+                visible(output, label),
+                "画面内に表示されていないタブ: {label}"
+            );
+        }
+    };
+    assert_all_visible(&render(&mut app, 680.0));
+    let shorter = render(&mut app, 280.0);
+    assert!(visible(&shorter, &labels[0]));
+    assert!(!visible(&shorter, &labels[11]));
+    assert_all_visible(&render(&mut app, 680.0));
+}
+
+#[test]
 fn file_tab_list_switches_between_editor_terminal_and_browser() {
     let mut app = make_test_app();
     let none = egui::Modifiers::NONE;

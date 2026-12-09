@@ -1310,12 +1310,16 @@ impl VzEditorApp {
                     let has_recent_items = matches!(items.first(), Some(MenuEntry::Recent { .. }));
                     let has_tabs = matches!(items.first(), Some(MenuEntry::Tab { .. }));
                     let pointer_moved = ctx.input(|input| input.pointer.delta() != Vec2::ZERO);
-                    let mut y = anchor.min.y - frame_pad;
+                    let row_gap = 1.0;
+                    let frame_height = frame_pad * 2.0 + 3.0;
                     let max_height =
-                        (screen.bottom() - popup_rect.top() - frame_pad * 2.0 - 3.0).max(row_h);
+                        (screen.bottom() - bar_rect.bottom() - frame_height).max(row_h);
+                    let rows_height =
+                        items.len() as f32 * row_h + items.len().saturating_sub(1) as f32 * row_gap;
+                    let scroll_tabs = rows_height > max_height;
+                    let mut y = anchor.min.y - frame_pad;
                     if has_tabs {
-                        let height = (items.len() as f32 * (row_h + 1.0)).min(max_height);
-                        y = y.min(screen.bottom() - height - frame_pad * 2.0 - 3.0);
+                        y = y.min(screen.bottom() - rows_height.min(max_height) - frame_height);
                     }
                     let sub_resp = egui::Area::new(egui::Id::new("lz_menu_submenu"))
                         .order(egui::Order::Foreground)
@@ -1324,57 +1328,69 @@ impl VzEditorApp {
                         .show(ctx, |ui| {
                             Self::menu_popup_frame().show(ui, |ui| {
                                 ui.set_width(sub_w);
-                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.spacing_mut().item_spacing.y = row_gap;
                                 if has_tabs {
-                                    let follow_selection = ctx.input(|input| {
-                                        [Key::ArrowDown, Key::ArrowUp, Key::ArrowRight, Key::Enter]
+                                    let follow_selection = scroll_tabs
+                                        && ctx.input(|input| {
+                                            [
+                                                Key::ArrowDown,
+                                                Key::ArrowUp,
+                                                Key::ArrowRight,
+                                                Key::Enter,
+                                            ]
                                             .into_iter()
                                             .any(|key| input.key_pressed(key))
-                                    });
-                                    egui::ScrollArea::vertical()
-                                        .id_salt("tab_list")
-                                        .max_height(max_height)
-                                        .show(ui, |ui| {
-                                            let width = ui.available_width();
-                                            for (idx, entry) in items.iter().enumerate() {
-                                                let MenuEntry::Tab {
-                                                    label,
-                                                    action,
-                                                    checked,
-                                                } = entry
-                                                else {
-                                                    continue;
-                                                };
-                                                let (rect, resp) = ui.allocate_exact_size(
-                                                    Vec2::new(width, row_h),
-                                                    Sense::click(),
-                                                );
-                                                if resp.hovered()
-                                                    && pointer_moved
-                                                    && !follow_selection
-                                                {
-                                                    self.submenu_selected_idx = idx;
-                                                }
-                                                let selected = idx == self.submenu_selected_idx;
-                                                if selected && follow_selection {
-                                                    ui.scroll_to_rect(rect, None);
-                                                }
-                                                Self::paint_menu_row(
-                                                    ui,
-                                                    rect,
-                                                    &recent_row_text(label),
-                                                    "",
-                                                    true,
-                                                    selected,
-                                                );
-                                                if *checked {
-                                                    Self::paint_menu_check(ui, rect);
-                                                }
-                                                if resp.clicked() {
-                                                    triggered_action = Some(*action);
-                                                }
-                                            }
                                         });
+                                    let mut draw_tabs = |ui: &mut egui::Ui| {
+                                        let width = ui.available_width();
+                                        for (idx, entry) in items.iter().enumerate() {
+                                            let MenuEntry::Tab {
+                                                label,
+                                                action,
+                                                checked,
+                                            } = entry
+                                            else {
+                                                continue;
+                                            };
+                                            let (rect, resp) = ui.allocate_exact_size(
+                                                Vec2::new(width, row_h),
+                                                Sense::click(),
+                                            );
+                                            if resp.hovered() && pointer_moved && !follow_selection
+                                            {
+                                                self.submenu_selected_idx = idx;
+                                            }
+                                            let selected = idx == self.submenu_selected_idx;
+                                            if selected && follow_selection {
+                                                ui.scroll_to_rect(rect, None);
+                                            }
+                                            Self::paint_menu_row(
+                                                ui,
+                                                rect,
+                                                &recent_row_text(label),
+                                                "",
+                                                true,
+                                                selected,
+                                            );
+                                            if *checked {
+                                                Self::paint_menu_check(ui, rect);
+                                            }
+                                            if resp.clicked() {
+                                                triggered_action = Some(*action);
+                                            }
+                                        }
+                                    };
+                                    if scroll_tabs {
+                                        // Area の前フレームの高さでスクロール領域が縮まないようにする。
+                                        ui.set_max_height(max_height);
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("tab_list")
+                                            .min_scrolled_height(row_h)
+                                            .max_height(max_height)
+                                            .show(ui, draw_tabs);
+                                    } else {
+                                        draw_tabs(ui);
+                                    }
                                     return;
                                 }
                                 if has_recent_items {
