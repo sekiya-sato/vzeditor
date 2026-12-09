@@ -13,6 +13,7 @@ use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
 use unicode_width::UnicodeWidthChar;
@@ -46,12 +47,53 @@ fn classify_char(c: char) -> CharClass {
     }
 }
 
+/// 曖昧幅の文字のうち全角で描くもの（U+0000〜U+FFFF のビット集合）。
+/// 画面のフォントで測って `set_wide_ambiguous` で決める。設定しなければすべて半角。
+static WIDE_AMBIGUOUS: [AtomicU64; 0x10000 / 64] = [const { AtomicU64::new(0) }; 0x10000 / 64];
+
+/// East Asian Width が曖昧（A）で、フォントによって半角にも全角にもなる文字か。
+/// unicode-width の CJK 幅はギリシャ文字・キリル文字を半角とするので、その A の範囲は別に加える。
+pub fn is_ambiguous_width(c: char) -> bool {
+    c.width() == Some(1)
+        && (c.width_cjk() == Some(2) || matches!(c, 'Α'..='Ω' | 'α'..='ω' | 'Ё' | 'А'..='я' | 'ё'))
+}
+
+/// 全角で描くかどうかを測る対象の曖昧幅の文字（基本多言語面のみ）。
+pub fn ambiguous_width_chars() -> impl Iterator<Item = char> {
+    ('\u{A1}'..='\u{FFFF}').filter(|&c| is_ambiguous_width(c))
+}
+
+/// 全角で描く曖昧幅の文字を設定し直す（それ以外の曖昧幅の文字は半角に戻る）。
+pub fn set_wide_ambiguous(chars: impl IntoIterator<Item = char>) {
+    for word in &WIDE_AMBIGUOUS {
+        word.store(0, Ordering::Relaxed);
+    }
+    for c in chars {
+        let i = c as usize;
+        if i < 0x10000 && is_ambiguous_width(c) {
+            WIDE_AMBIGUOUS[i / 64].fetch_or(1 << (i % 64), Ordering::Relaxed);
+        }
+    }
+}
+
+/// `set_wide_ambiguous` で全角とした曖昧幅の文字か。
+pub fn is_wide_ambiguous(c: char) -> bool {
+    let i = c as usize;
+    i < 0x10000 && WIDE_AMBIGUOUS[i / 64].load(Ordering::Relaxed) & (1 << (i % 64)) != 0
+}
+
 /// Visual column width of a single character in a monospace terminal/editor grid.
+/// 曖昧幅の文字は、画面のフォントが全角で描くものを 2 とする（`set_wide_ambiguous`）。
 pub fn char_display_width(c: char) -> usize {
     if c == '\t' {
         4
     } else {
-        c.width().unwrap_or(1).max(1)
+        let w = c.width().unwrap_or(1).max(1);
+        if w == 1 && is_wide_ambiguous(c) {
+            2
+        } else {
+            w
+        }
     }
 }
 
@@ -761,6 +803,31 @@ impl TextBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 曖昧幅の文字は、全角に設定したものだけが幅 2 になる（他のテストと重ならない ¶ で確かめる）
+    #[test]
+    fn wide_ambiguous_chars_take_two_columns() {
+        for c in ['¶', '□', 'α', '※', '①'] {
+            assert!(
+                is_ambiguous_width(c),
+                "{c} {:?} {:?}",
+                c.width(),
+                c.width_cjk()
+            );
+        }
+        assert!(!is_ambiguous_width('a') && !is_ambiguous_width('あ') && !is_ambiguous_width('ｶ'));
+        assert!(ambiguous_width_chars().all(|c| c as u32 >= 0xA1 && is_ambiguous_width(c)));
+        assert!(ambiguous_width_chars().any(|c| c == '※'));
+
+        assert_eq!(char_display_width('¶'), 1);
+        set_wide_ambiguous(['¶', 'あ', 'a']);
+        assert_eq!(char_display_width('¶'), 2);
+        // 曖昧幅でない文字は設定しても変わらない
+        assert_eq!((char_display_width('あ'), char_display_width('a')), (2, 1));
+        assert!(!is_wide_ambiguous('a'));
+        set_wide_ambiguous([]);
+        assert_eq!(char_display_width('¶'), 1);
+    }
 
     #[test]
     fn mixed_breaks_round_trip_through_replace_all_and_history() {

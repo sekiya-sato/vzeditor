@@ -1,9 +1,11 @@
 //! 印刷の割付（A4 縦 / 横）。改ページ・折り返し・行番号・ヘッダーを OS に依存せず決める。
 //!
-//! 文字は等幅の升目に置く（半角 = 0.5em、全角 = 1em。エディターと同じ unicode-width の判定）。
+//! 文字は等幅の升目に置く（半角 = 0.5em、全角 = 1em。エディターと同じ unicode-width の判定で、
+//! 曖昧幅の文字は画面のフォントで全角に描くものを全角とする）。
 //! 長さの単位はポイント（1/72 インチ）。紙への出力は `vz-platform::print` が行う。
 //! エディターの本文（`vz-core`）には依存しない。
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use unicode_width::UnicodeWidthChar;
 
 /// 本文の文字サイズ（ポイント）の範囲と既定値。
@@ -148,9 +150,37 @@ pub fn printed_at_now() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
 }
 
+/// 曖昧幅の文字のうち全角の升目に置くもの（U+0000〜U+FFFF のビット集合）。
+/// エディターの `vz_core::buffer::set_wide_ambiguous` と同じ文字を `set_wide_ambiguous` で設定する。
+static WIDE_AMBIGUOUS: [AtomicU64; 0x10000 / 64] = [const { AtomicU64::new(0) }; 0x10000 / 64];
+
+/// 全角の升目に置く曖昧幅の文字を設定し直す（それ以外の曖昧幅の文字は半角に戻る）。
+/// どれが曖昧幅かは呼び出し側（`vz_core::buffer::is_ambiguous_width`）が決め、ここでは半角の文字だけ受け付ける。
+pub fn set_wide_ambiguous(chars: impl IntoIterator<Item = char>) {
+    for word in &WIDE_AMBIGUOUS {
+        word.store(0, Ordering::Relaxed);
+    }
+    for c in chars {
+        let i = c as usize;
+        if i < 0x10000 && c.width() == Some(1) {
+            WIDE_AMBIGUOUS[i / 64].fetch_or(1 << (i % 64), Ordering::Relaxed);
+        }
+    }
+}
+
 /// 文字が占める升目の数（半角 = 1、全角 = 2）。制御文字は 1。
+/// 曖昧幅の文字は `set_wide_ambiguous` で全角としたものを 2 とする。
 pub fn char_cells(c: char) -> usize {
-    c.width().unwrap_or(1)
+    let w = c.width().unwrap_or(1);
+    let i = c as usize;
+    if w == 1
+        && i < 0x10000
+        && WIDE_AMBIGUOUS[i / 64].load(Ordering::Relaxed) & (1 << (i % 64)) != 0
+    {
+        2
+    } else {
+        w
+    }
 }
 
 /// 文字列が占める升目の数。
@@ -582,5 +612,18 @@ mod tests {
         // 1 行が極端に長いと折り返しの上限で止める
         let huge_line = vec!["a".repeat(s.body_cols() * rows * PAGE_HARD_LIMIT)];
         assert_eq!(layout(&huge_line, s, "t", "d").unwrap_err(), TooLarge);
+    }
+
+    /// 曖昧幅の文字は、全角に設定したものだけ升目 2 つ（他のテストと重ならない ¶ で確かめる）
+    #[test]
+    fn test_wide_ambiguous_cells() {
+        assert_eq!(char_cells('¶'), 1);
+        set_wide_ambiguous(['¶', 'あ']);
+        assert_eq!(
+            (char_cells('¶'), char_cells('a'), char_cells('あ')),
+            (2, 1, 2)
+        );
+        set_wide_ambiguous([]);
+        assert_eq!(char_cells('¶'), 1);
     }
 }

@@ -1043,14 +1043,12 @@ fn window_style_key_action(
     }
 }
 
-/// 表示幅（セル数。幅の分からない文字は 1）。
+/// 表示幅（セル数。幅の分からない文字は 1。曖昧幅の文字は画面のフォントに合わせる）。
 fn display_cols(s: &str) -> usize {
-    use unicode_width::UnicodeWidthChar;
-    s.chars().map(|c| c.width().unwrap_or(1)).sum()
+    s.chars().map(vz_print::char_cells).sum()
 }
 
 fn truncate_path_left(s: &str, max_cols: usize) -> Cow<'_, str> {
-    use unicode_width::UnicodeWidthChar;
     if display_cols(s) <= max_cols {
         return Cow::Borrowed(s);
     }
@@ -1058,7 +1056,7 @@ fn truncate_path_left(s: &str, max_cols: usize) -> Cow<'_, str> {
     let mut start = s.len();
     let mut acc = 0usize;
     for (i, c) in s.char_indices().rev() {
-        let cw = c.width().unwrap_or(1);
+        let cw = vz_print::char_cells(c);
         if acc + cw > budget {
             break;
         }
@@ -1069,7 +1067,6 @@ fn truncate_path_left(s: &str, max_cols: usize) -> Cow<'_, str> {
 }
 
 fn truncate_display_right(s: &str, max_cols: usize) -> Cow<'_, str> {
-    use unicode_width::UnicodeWidthChar;
     if display_cols(s) <= max_cols {
         return Cow::Borrowed(s);
     }
@@ -1077,7 +1074,7 @@ fn truncate_display_right(s: &str, max_cols: usize) -> Cow<'_, str> {
     let mut out = String::new();
     let mut acc = 0usize;
     for c in s.chars() {
-        let cw = c.width().unwrap_or(1);
+        let cw = vz_print::char_cells(c);
         if acc + cw > budget {
             break;
         }
@@ -1095,6 +1092,7 @@ impl eframe::App for VzEditorApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        crate::fonts::apply_ambiguous_widths(ctx);
         window_style::set_opacity_percent(self.bg_opacity);
         window_style::set_text_opacity_percent(self.text_opacity);
         if self.native_window.is_none() {
