@@ -207,7 +207,7 @@ jobs:
               echo "## 引き継ぎ"
               echo
               echo "このファイルをエージェントに渡し、「macOS CI の失敗を直して」と依頼する。"
-              echo "手元（Windows）では Clang を指定して \`cargo check --all-targets --target aarch64-apple-darwin\` で型チェックできる（docs/readme_detail.md「macOS での検証」）。test・build・起動は、修正後にこのワークフローを再実行して確かめる。"
+              echo "手元では Ubuntu WSL2 の \`bash scripts/check-macos-wsl.sh\` で check と clippy ができる（docs/readme_detail.md「macOS での検証」）。test・build・起動は、修正後にこのワークフローを再実行して確かめる。"
             fi
           } > "$report"
 

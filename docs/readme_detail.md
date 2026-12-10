@@ -327,17 +327,17 @@ cargo build --release
 
 ### macOS での検証
 
-Windows では macOS 版のリンクと実行ができないため、手元では型チェックまで行い、テスト・ビルド・起動は GitHub Actions で確認します。
+macOS 版は手元ではリンク（macOS SDK が必要）も実行もできないため、手元では Ubuntu WSL2 で `check` と `clippy` まで行い、テスト・ビルド・起動は GitHub Actions で確認します。
 
-型チェックには Clang と macOS SDK が必要です。`objc2-exception-helper` が Objective-C をコンパイルするためです（シンタックスハイライトは Rust だけで書かれた `fancy-regex` を使うので、C のビルドはありません）。Visual Studio Installer で「Windows 用 C++ Clang コンパイラ」を追加し、SDK の場所を `SDKROOT` に指定して実行します（Clang のパスは VS 2026 Community の例）。
+#### 手元（Ubuntu WSL2）
 
-```powershell
-$llvm = 'C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\bin'
-$env:CC_aarch64_apple_darwin = "$llvm\clang.exe"
-$env:AR_aarch64_apple_darwin = "$llvm\llvm-ar.exe"
-$env:SDKROOT = 'C:\path\to\MacOSX.sdk'
-cargo check --all-targets --target aarch64-apple-darwin
+`cargo zigbuild` を使うと、macOS SDK なしで `aarch64-apple-darwin` 向けの `check --all-targets` と `clippy --all-targets` を行えます（`objc2-exception-helper` の Objective-C は zig のヘッダーでコンパイルされます）。初回は `uv tool install cargo-zigbuild` を実行してください（WSL 版のリリースと共通です）。ビルド出力は `~/vz-target-mac` に置きます。
+
+```bash
+bash scripts/check-macos-wsl.sh
 ```
+
+#### GitHub Actions
 
 - [.github/workflows/macos-ci.yml](../.github/workflows/macos-ci.yml) を Actions タブの「macOS CI」→「Run workflow」で手動実行します。ランナー（`macos-latest` / `macos-15-intel`）と起動確認の有無を選べます。
 - check → clippy → test → release ビルド → 15 秒起動して画面を撮る、の順に実行し、Summary に段階ごとの結果が出ます。
