@@ -4512,7 +4512,7 @@ dependencies = [
 
 [[package]]
 name = "vz-browser"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "raw-window-handle",
  "wry",
@@ -4520,7 +4520,7 @@ dependencies = [
 
 [[package]]
 name = "vz-config"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "chrono",
  "tempfile",
@@ -4528,7 +4528,7 @@ dependencies = [
 
 [[package]]
 name = "vz-core"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -4544,7 +4544,7 @@ dependencies = [
 
 [[package]]
 name = "vz-platform"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "arboard",
  "core-foundation",
@@ -4563,7 +4563,7 @@ dependencies = [
 
 [[package]]
 name = "vz-print"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "chrono",
  "unicode-width 0.2.3",
@@ -4571,7 +4571,7 @@ dependencies = [
 
 [[package]]
 name = "vz-terminal"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "portable-pty",
  "vt100",
@@ -4579,7 +4579,7 @@ dependencies = [
 
 [[package]]
 name = "vz-ui"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "eframe",
  "image",
@@ -4595,7 +4595,7 @@ dependencies = [
 
 [[package]]
 name = "vzeditor"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "chrono",
  "crossterm",
