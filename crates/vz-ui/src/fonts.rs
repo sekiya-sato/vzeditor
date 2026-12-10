@@ -57,18 +57,14 @@ pub fn apply_ambiguous_widths(ctx: &egui::Context) {
 mod tests {
     use super::*;
 
-    /// 日本語フォントでは □※ を全角、é を半角で描くので、測った結果もそうなる
     #[test]
-    fn measure_wide_ambiguous_follows_japanese_font() {
+    fn measure_wide_ambiguous_uses_font_advances() {
         let ctx = egui::Context::default();
-        if configure_japanese_fonts(&ctx).is_none() {
-            return; // 日本語フォントの無い環境
-        }
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             let wide = ctx.fonts(measure_wide_ambiguous);
-            for c in ['□', '※'] {
-                assert!(wide.contains(&c), "{c}");
-            }
+            // egui の同梱フォントでは ☎ は幅広の代替字形、□ と é は半角の等幅字形になる。
+            assert!(wide.contains(&'☎'));
+            assert!(!wide.contains(&'□'));
             assert!(!wide.contains(&'é'));
             assert!(wide.iter().all(|&c| vz_core::buffer::is_ambiguous_width(c)));
         });
