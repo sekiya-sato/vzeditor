@@ -388,6 +388,10 @@ enum FilerModal {
         name: String,
     },
     FindProjectFile(project_view::ProjectFileSearch),
+    FavoriteProjects {
+        selected: Option<PathBuf>,
+        open_failed: bool,
+    },
     ConfirmQuit,
     /// 選択範囲が無く、バッファ全体（`lines` 行）を他アプリへ送る前の確認
     ConfirmSendBuffer {

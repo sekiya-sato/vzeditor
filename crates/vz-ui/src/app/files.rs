@@ -518,7 +518,9 @@ impl VzEditorApp {
             DialogResult::OpenPaths(_) => {
                 self.status_message = "ファイルを開くのをキャンセルしました".to_string();
             }
-            DialogResult::Folder(Some(dir)) => self.open_project(dir),
+            DialogResult::Folder(Some(dir)) => {
+                self.open_project(dir);
+            }
             DialogResult::Folder(None) => {
                 self.status_message = "フォルダの選択をキャンセルしました".to_string();
             }

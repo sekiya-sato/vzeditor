@@ -146,7 +146,7 @@ fn test_project_tab_starts_without_line_numbers_and_narrow_tree() {
     let tree =
         egui::containers::panel::PanelState::load(&ctx, egui::Id::new("project_tree")).unwrap();
     assert!(
-        (148.0..=152.0).contains(&tree.rect.width()),
+        (176.0..=180.0).contains(&tree.rect.width()),
         "{}",
         tree.rect.width()
     );
@@ -173,6 +173,76 @@ fn test_project_tab_starts_without_line_numbers_and_narrow_tree() {
     app.toggle_line_numbers();
     assert!(!app.show_line_numbers);
     assert!(render(&mut app, Vec::new()) > normal_with_numbers);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_favorite_project_keys_switch_root_and_remove_only_registration() {
+    let dir = fresh_test_dir("vz_favorite_projects");
+    let first = dir.join("first");
+    let missing = dir.join("missing");
+    let second = dir.join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let mut app = make_test_app();
+    app.history_file = Some(dir.join("history.ini"));
+    app.open_project(first.clone());
+    app.cur_buf_mut().insert_text("未保存");
+    let tab = app.cur_slot().tab_id;
+    app.record_history(&[
+        Visit::AddFavoriteProject(&first),
+        Visit::AddFavoriteProject(&missing),
+        Visit::AddFavoriteProject(&second),
+    ]);
+
+    let press = |app: &mut VzEditorApp, path: &Path, key| {
+        app.filer_modal = Some(FilerModal::FavoriteProjects {
+            selected: Some(path.to_path_buf()),
+            open_failed: false,
+        });
+        let _ = egui::Context::default().run(
+            egui::RawInput {
+                events: vec![term_key_event(key, egui::Modifiers::NONE)],
+                ..Default::default()
+            },
+            |ctx| {
+                app.handle_events(ctx);
+                app.render_filer_modal(ctx);
+            },
+        );
+    };
+
+    press(&mut app, &missing, Key::Enter);
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::FavoriteProjects {
+            open_failed: true,
+            ..
+        })
+    ));
+    assert_eq!(app.cur_slot().project.as_ref().unwrap().root(), first);
+    assert_eq!(
+        app.history.favorite_projects,
+        [first.clone(), missing.clone(), second.clone()]
+    );
+
+    press(&mut app, &second, Key::Enter);
+    assert!(app.filer_modal.is_none());
+    assert_eq!(app.cur_slot().project.as_ref().unwrap().root(), second);
+    assert_eq!(app.cur_slot().tab_id, tab);
+    assert!(app.cur_buf().dirty);
+    assert_eq!(app.cur_buf().text_lines()[0], "未保存");
+
+    app.reload_history();
+    assert_eq!(
+        app.history.favorite_projects,
+        [second.clone(), first.clone(), missing.clone()]
+    );
+    press(&mut app, &second, Key::Delete);
+    app.reload_history();
+    assert_eq!(app.history.favorite_projects, [first, missing]);
+    assert_eq!(app.cur_slot().project.as_ref().unwrap().root(), second);
+    assert!(second.is_dir());
     fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -52,7 +52,8 @@ impl VzEditorApp {
                         ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 一覧 (新規作成・複数回実行・F2 編集・Delete 削除)"),
                         ("Ctrl+Tab / Ctrl+Shift+Tab", "バッファ切替"),
                         ("Ctrl+Shift+V / Alt+P", "Markdown 編集 / ビュー切替"),
-                        ("Alt+E", "プロジェクトモード (左パネルの「ファイルを探す」で名前検索) / 前のタブへ戻る"),
+                        ("Alt+E", "プロジェクトモード (左パネルでファイル検索・お気に入りプロジェクト) / 前のタブへ戻る"),
+                        ("Enter / Delete（お気に入りプロジェクト一覧）", "選択したルートを開く / お気に入りから削除"),
                         ("Ctrl+P", "印刷（A4 縦 / 横。確認ダイアログでプリンター・ページを選ぶ）"),
                         ("Ctrl++ / Ctrl+- / Ctrl+0", "フォントサイズ (Ctrl+ホイールも可)"),
                         ("Esc", "選択解除 / 2画面ファイラーへ切替"),
@@ -706,6 +707,13 @@ impl VzEditorApp {
 
             FilerModal::FindProjectFile(search) => {
                 keep_modal = self.render_project_file_search(ctx, search);
+            }
+
+            FilerModal::FavoriteProjects {
+                selected,
+                open_failed,
+            } => {
+                keep_modal = self.render_favorite_projects(ctx, selected, open_failed);
             }
 
             FilerModal::ConfirmProjectReplace { path, name } => {

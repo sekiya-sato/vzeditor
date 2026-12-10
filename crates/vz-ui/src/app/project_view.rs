@@ -183,12 +183,13 @@ enum TreeAction {
     Refresh,
     CollapseAll,
     ChangeRoot,
+    FavoriteProjects,
 }
 
 const TOOL_BUTTON_W: f32 = 26.0;
 const TOOL_BUTTON_GAP: f32 = 2.0;
-/// ツリーの幅の初期値と最小値: ツールバーのボタン 5 個が並ぶ幅（左右の余白 4 と枠線を含む）。
-const PROJECT_PANEL_MIN_W: f32 = TOOL_BUTTON_W * 5.0 + TOOL_BUTTON_GAP * 4.0 + 10.0;
+/// ツリーの幅の初期値と最小値: ツールバーのボタン 6 個が並ぶ幅（左右の余白 4 と枠線を含む）。
+const PROJECT_PANEL_MIN_W: f32 = TOOL_BUTTON_W * 6.0 + TOOL_BUTTON_GAP * 5.0 + 10.0;
 
 /// ツールバーのアイコン（絵文字はフォントで形が崩れるので線で描く）。
 #[derive(Clone, Copy)]
@@ -198,6 +199,7 @@ enum ToolIcon {
     Refresh,
     CollapseAll,
     ChangeRoot,
+    FavoriteProjects,
 }
 
 fn paint_tool_icon(painter: &egui::Painter, r: Rect, icon: ToolIcon) {
@@ -269,6 +271,16 @@ fn paint_tool_icon(painter: &egui::Painter, r: Rect, icon: ToolIcon) {
             painter.line_segment([p(0.25, 0.7), p(0.65, 0.7)], accent);
             painter.line_segment([p(0.5, 0.55), p(0.65, 0.7)], accent);
             painter.line_segment([p(0.5, 0.85), p(0.65, 0.7)], accent);
+        }
+        ToolIcon::FavoriteProjects => {
+            let points = (0..10)
+                .map(|i| {
+                    let angle = i as f32 * std::f32::consts::PI / 5.0;
+                    let radius = if i % 2 == 0 { 0.48 } else { 0.21 };
+                    p(0.5 + radius * angle.sin(), 0.5 - radius * angle.cos())
+                })
+                .collect();
+            painter.add(egui::Shape::closed_line(points, accent));
         }
     }
 }
@@ -372,6 +384,95 @@ impl VzEditorApp {
         true
     }
 
+    pub(super) fn render_favorite_projects(
+        &mut self,
+        ctx: &egui::Context,
+        selected: &mut Option<PathBuf>,
+        open_failed: &mut bool,
+    ) -> bool {
+        let Some(tree) = self.cur_slot().project.as_ref() else {
+            return false;
+        };
+        let (mut open, mut remove) = ctx.input_mut(|input| {
+            (
+                input.consume_key(egui::Modifiers::NONE, Key::Enter),
+                input.consume_key(egui::Modifiers::NONE, Key::Delete),
+            )
+        });
+        let mut add = false;
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("favorite_projects"))
+            .frame(dialog_frame(&ctx.style(), TEXT_CYAN))
+            .show(ctx, |ui| {
+                dialog_style(ui.style_mut());
+                ui.set_width((ctx.screen_rect().width() - 48.0).clamp(160.0, 520.0));
+                ui.heading("お気に入りプロジェクト");
+                ui.horizontal(|ui| {
+                    add = ui
+                        .button("追加")
+                        .on_hover_text("現在のルートを登録")
+                        .clicked();
+                    remove |= ui
+                        .add_enabled(selected.is_some(), egui::Button::new("削除 (Delete)"))
+                        .clicked();
+                });
+                ui.separator();
+                if self.history.favorite_projects.is_empty() {
+                    ui.label("お気に入りプロジェクトはありません");
+                }
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.screen_rect().height() - 160.0).clamp(80.0, 300.0))
+                    .show(ui, |ui| {
+                        for path in &self.history.favorite_projects {
+                            let label = path.to_string_lossy();
+                            let row = ui
+                                .add(
+                                    egui::Button::new(label.as_ref())
+                                        .selected(selected.as_ref() == Some(path))
+                                        .truncate(),
+                                )
+                                .on_hover_text(label.as_ref());
+                            if row.clicked() {
+                                *selected = Some(path.clone());
+                                *open_failed = false;
+                            }
+                            open |= row.double_clicked();
+                        }
+                    });
+                if *open_failed {
+                    ui.colored_label(TEXT_AMBER, &self.status_message);
+                }
+                ui.horizontal(|ui| {
+                    open |= ui
+                        .add_enabled(selected.is_some(), primary_button("開く (Enter)"))
+                        .clicked();
+                    close = ui.button("閉じる (ESC)").clicked();
+                });
+            });
+        if close || modal.should_close() {
+            return false;
+        }
+        if add {
+            let root = tree.root().to_path_buf();
+            self.record_history(&[Visit::AddFavoriteProject(&root)]);
+            *open_failed = false;
+        } else if remove {
+            if let Some(path) = selected.take() {
+                self.record_history(&[Visit::RemoveFavoriteProject(&path)]);
+                *open_failed = false;
+            }
+        } else if open {
+            if let Some(path) = selected {
+                if self.open_project(path.clone()) {
+                    self.record_history(&[Visit::UseFavoriteProject(path)]);
+                    return false;
+                }
+                *open_failed = true;
+            }
+        }
+        true
+    }
+
     /// プロジェクトタブの位置。
     pub(super) fn project_slot_idx(&self) -> Option<usize> {
         self.buffers.iter().position(|s| s.project.is_some())
@@ -428,12 +529,12 @@ impl VzEditorApp {
     }
 
     /// `root` をプロジェクトのルートにする。プロジェクトタブが無ければ作り、あればルートだけ替える。
-    pub(super) fn open_project(&mut self, root: PathBuf) {
+    pub(super) fn open_project(&mut self, root: PathBuf) -> bool {
         let tree = match ProjectTree::new(root.clone()) {
             Ok(tree) => tree,
             Err(e) => {
                 self.status_message = format!("フォルダを開けません: {} ({e})", root.display());
-                return;
+                return false;
             }
         };
         self.mode = AppMode::Editor;
@@ -448,6 +549,7 @@ impl VzEditorApp {
             self.project_line_numbers = false;
         }
         self.status_message = format!("プロジェクト: {}", root.display());
+        true
     }
 
     /// ツリーで選んだファイルを右のエディターに開く。未保存なら確認する。
@@ -620,6 +722,11 @@ impl VzEditorApp {
                             "ルートフォルダを変更",
                             TreeAction::ChangeRoot,
                         ),
+                        (
+                            ToolIcon::FavoriteProjects,
+                            "お気に入りプロジェクト",
+                            TreeAction::FavoriteProjects,
+                        ),
                     ];
                     for (icon, tip, act) in buttons {
                         let resp =
@@ -761,6 +868,15 @@ impl VzEditorApp {
             }
             TreeAction::CollapseAll => tree.collapse_all(),
             TreeAction::ChangeRoot => self.choose_project_root(),
+            TreeAction::FavoriteProjects => {
+                if self.filer_modal.is_none() && self.pending_dialog.is_none() {
+                    self.reload_history();
+                    self.filer_modal = Some(FilerModal::FavoriteProjects {
+                        selected: None,
+                        open_failed: false,
+                    });
+                }
+            }
         }
     }
 }

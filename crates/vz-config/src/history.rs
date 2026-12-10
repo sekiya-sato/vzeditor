@@ -9,6 +9,8 @@
 //! UTF-8<TAB>C:\work\fav.txt
 //! [favorite_folders]
 //! C:\fav
+//! [favorite_projects]
+//! C:\project
 //! [files]
 //! UTF-8<TAB>C:\work\a.txt
 //! [folders]
@@ -57,6 +59,9 @@ pub enum Visit<'a> {
     ToggleFavoriteFolder(&'a Path),
     RemoveFolder(&'a Path),
     RemoveLaunchedFile(&'a Path),
+    AddFavoriteProject(&'a Path),
+    UseFavoriteProject(&'a Path),
+    RemoveFavoriteProject(&'a Path),
     Search(&'a str),
     Replace(&'a str),
     GrepRoot(&'a str),
@@ -70,6 +75,8 @@ pub struct History {
     /// 先頭 `favorite_folders` 件がお気に入り（登録順）、続けてそれ以外を新しい順
     pub folders: Vec<PathBuf>,
     pub favorite_folders: usize,
+    /// お気に入りのプロジェクトルート。最後に一覧から開いたものが先頭。
+    pub favorite_projects: Vec<PathBuf>,
     /// OS の関連付けで起動したファイル。新しい順。
     pub launched_files: Vec<PathBuf>,
     pub queries: Vec<String>,
@@ -111,12 +118,13 @@ impl History {
                 }
             } else if matches!(
                 section,
-                "[folders]" | "[launched_files]" | "[favorite_folders]"
+                "[folders]" | "[launched_files]" | "[favorite_folders]" | "[favorite_projects]"
             ) {
                 let (entries, limit) = match section {
                     "[folders]" => (&mut history.folders, MAX_ENTRIES),
                     "[launched_files]" => (&mut history.launched_files, MAX_ENTRIES),
-                    _ => (&mut favorite_folders, usize::MAX),
+                    "[favorite_folders]" => (&mut favorite_folders, usize::MAX),
+                    _ => (&mut history.favorite_projects, usize::MAX),
                 };
                 let path = Path::new(line);
                 if entries.len() < limit && !entries.iter().any(|p| same_path(p, path)) {
@@ -165,6 +173,10 @@ impl History {
         if !favorite_folders.is_empty() {
             text.push_str("[favorite_folders]\n");
             push_paths(&mut text, favorite_folders);
+        }
+        if !self.favorite_projects.is_empty() {
+            text.push_str("[favorite_projects]\n");
+            push_paths(&mut text, &self.favorite_projects);
         }
         text.push_str("[files]\n");
         push_files(&mut text, files);
@@ -251,6 +263,25 @@ impl History {
                 })
             }
             Visit::RemoveLaunchedFile(path) => self.launched_files.retain(|p| !same_path(p, path)),
+            Visit::AddFavoriteProject(path) => {
+                if let Some(path) = normalize(path) {
+                    if !self.favorite_projects.iter().any(|p| same_path(p, &path)) {
+                        self.favorite_projects.push(path);
+                    }
+                }
+            }
+            Visit::UseFavoriteProject(path) => {
+                if let Some(index) = self
+                    .favorite_projects
+                    .iter()
+                    .position(|p| same_path(p, path))
+                {
+                    self.favorite_projects[..=index].rotate_right(1);
+                }
+            }
+            Visit::RemoveFavoriteProject(path) => {
+                self.favorite_projects.retain(|p| !same_path(p, path));
+            }
             Visit::Search(value) => remember_input(&mut self.queries, value),
             Visit::Replace(value) => remember_input(&mut self.replacements, value),
             Visit::GrepRoot(value) => remember_input(&mut self.grep_roots, value),
@@ -439,6 +470,27 @@ mod tests {
 
     fn abs(name: &str) -> PathBuf {
         std::env::temp_dir().join(name)
+    }
+
+    #[test]
+    fn test_favorite_projects_keep_selection_order_in_history() {
+        let first = abs("project-a");
+        let second = abs("project-b");
+        let unknown = abs("project-c");
+        let mut history = History::default();
+        history.apply(Visit::Folder(&first));
+        history.apply(Visit::AddFavoriteProject(&first));
+        history.apply(Visit::AddFavoriteProject(&second));
+        history.apply(Visit::AddFavoriteProject(&first));
+        history.apply(Visit::UseFavoriteProject(&unknown));
+        assert_eq!(history.favorite_projects, [first.clone(), second.clone()]);
+
+        history.apply(Visit::UseFavoriteProject(&second));
+        let mut restored = History::parse(&history.serialize());
+        assert_eq!(restored.favorite_projects, [second.clone(), first.clone()]);
+        restored.apply(Visit::RemoveFavoriteProject(&first));
+        assert_eq!(restored.favorite_projects, [second]);
+        assert_eq!(restored.folders, [first]);
     }
 
     #[test]
