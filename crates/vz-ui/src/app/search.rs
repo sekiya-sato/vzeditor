@@ -130,8 +130,8 @@ impl Default for SearchState {
             query: String::new(),
             query_history: InputHistory::default(),
             options: SearchOptions::default(),
-            // 先頭／末尾から再検索は既定でオン
-            wrap: true,
+            // 先頭／末尾から再検索は既定でオフ
+            wrap: false,
             show_miss: true,
             auto_close: true,
             replace: String::new(),
@@ -774,7 +774,7 @@ impl VzEditorApp {
         self.search.set_highlight(pattern);
         if self.cur_buf().is_huge() {
             // 巨大ファイルは裏のスレッドで探し、見つかったら選択する
-            self.start_huge_find(pattern, up, self.search.wrap);
+            self.start_huge_find(pattern, up, self.search.wrap, false);
             return true;
         }
         if let Some((start, end)) = pattern.find(self.cur_buf(), up, self.search.wrap) {
@@ -813,7 +813,7 @@ impl VzEditorApp {
         }
     }
 
-    /// クリップボードの文字列（1 行目）を既定の検索条件で次を検索する（Alt+F3）。
+    /// クリップボードの文字列（1 行目）を既定の検索条件で下→上に検索する（Alt+F3）。
     pub(super) fn find_clipboard_text(&mut self) {
         if self.mode != AppMode::Editor {
             return;
@@ -822,8 +822,8 @@ impl VzEditorApp {
         self.find_text_with_default_options(&text);
     }
 
-    /// `text` の 1 行目を既定の検索条件（正規表現などはオフ、先頭／末尾から再検索はオン）で
-    /// 次を検索する。見つかれば一致箇所を選択してカーソルを移し、検索ダイアログは閉じる。
+    /// `text` の 1 行目を既定の検索条件（正規表現・先頭／末尾から再検索などはオフ）で
+    /// 下へ探し、無ければ上へ探す。見つかれば一致箇所を選択してカーソルを移し、検索ダイアログは閉じる。
     /// 見つからなければ「見つかりません」を表示した検索ダイアログを開く。
     pub(super) fn find_text_with_default_options(&mut self, text: &str) {
         let query = text.lines().next().unwrap_or_default();
@@ -833,7 +833,7 @@ impl VzEditorApp {
         }
         self.search.query = query.to_string();
         self.search.options = SearchOptions::default();
-        self.search.wrap = true;
+        self.search.wrap = false;
         self.search.message.clear();
         let pattern = match self.search.pattern() {
             Ok(pattern) => pattern,
@@ -844,7 +844,14 @@ impl VzEditorApp {
         };
         self.remember_query();
         let show_miss = std::mem::replace(&mut self.search.show_miss, false);
-        let found = self.find_match(&pattern, false);
+        let found = if self.cur_buf().is_huge() && !pattern.is_multiline() {
+            // 巨大ファイルは裏のスレッドで下→上の順に探す
+            self.search.set_highlight(&pattern);
+            self.start_huge_find(&pattern, false, false, true);
+            true
+        } else {
+            self.find_match(&pattern, false) || self.find_match(&pattern, true)
+        };
         self.search.show_miss = show_miss;
         if found {
             self.search.close();
@@ -949,7 +956,7 @@ impl VzEditorApp {
             if self.cur_buf().is_huge() {
                 let cursor = self.cur_buf().cursor_pos();
                 self.cur_buf_mut().select_range(cursor, cursor);
-                self.start_huge_find(pattern, false, wrap);
+                self.start_huge_find(pattern, false, wrap, false);
                 self.status_message = "1件を置換しました（次を検索中）".into();
                 self.search.message = self.status_message.clone();
                 return Ok(());
@@ -1219,17 +1226,21 @@ mod tests {
         // ダイアログで選んだ条件（正規表現・大文字小文字の区別）は使わず、既定の条件で探す。
         app.search.options.regex = true;
         app.search.options.case_sensitive = true;
-        app.search.wrap = false;
+        app.search.wrap = true;
         app.find_text_with_default_options("foo\nignored");
         assert_eq!(app.search.dialog, None);
         assert_eq!(app.search.query, "foo");
         assert!(!app.search.options.regex && !app.search.options.case_sensitive);
-        assert!(app.search.wrap);
+        assert!(!app.search.wrap);
         assert_eq!(app.cur_buf().selection_range(), Some(((1, 0), (1, 3))));
         assert_eq!(app.cur_buf().cursor_pos(), (1, 3));
         // 「.」は文字どおりに探す（正規表現なら 1 行目の abc に一致する）。
         app.find_text_with_default_options("a.c");
         assert_eq!(app.cur_buf().selection_range(), Some(((1, 4), (1, 7))));
+        // 下に無ければ上へ探し、カーソルに近い一致を選ぶ（先頭からの再検索はしない）。
+        app.cur_buf_mut().select_range((3, 0), (3, 0));
+        app.find_text_with_default_options("foo");
+        assert_eq!(app.cur_buf().selection_range(), Some(((2, 0), (2, 3))));
         // 見つからなければ、表示を消す設定でも「見つかりません」の検索ダイアログを開く。
         app.search.show_miss = false;
         app.cur_buf_mut().select_range((2, 0), (2, 3));
@@ -1725,8 +1736,7 @@ mod tests {
         app.search.query = "$".into();
         app.search.options.regex = true;
         app.search.replace = ";".into();
-        // 再検索がオン（既定）だと先頭へ戻って置換を続けるので、末尾で止める
-        app.search.wrap = false;
+        // 再検索がオフ（既定）なので末尾で止まる
         for _ in 0..4 {
             app.perform_search_action(&ctx, DialogAction::Replace)
                 .unwrap();

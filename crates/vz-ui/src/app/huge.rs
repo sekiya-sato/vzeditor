@@ -248,7 +248,14 @@ impl Drop for HugeReplaceJob {
 
 impl VzEditorApp {
     /// 巨大ファイルで次（前）を検索する（裏のスレッド）。結果は `poll_huge_tasks` で選択する。
-    pub(super) fn start_huge_find(&mut self, pattern: &SearchPattern, up: bool, wrap: bool) {
+    /// `then_up` が真なら、見つからないときに選択の先頭から上へ（再検索なしで）探し直す。
+    pub(super) fn start_huge_find(
+        &mut self,
+        pattern: &SearchPattern,
+        up: bool,
+        wrap: bool,
+        then_up: bool,
+    ) {
         let buf = self.cur_buf();
         let Some(h) = buf.huge() else {
             return;
@@ -262,10 +269,13 @@ impl VzEditorApp {
         };
         let cursor = buf.cursor_pos();
         let (start, end) = buf.selection_range().unwrap_or((cursor, cursor));
-        let origin = if up { start } else { end };
-        let Some(origin) = h.pos_to_offset(origin.0, origin.1) else {
+        let (Some(start), Some(end)) = (
+            h.pos_to_offset(start.0, start.1),
+            h.pos_to_offset(end.0, end.1),
+        ) else {
             return;
         };
+        let origin = if up { start } else { end };
         let snapshot = h.doc_snapshot();
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
@@ -273,9 +283,15 @@ impl VzEditorApp {
         let spawned = std::thread::Builder::new()
             .name("vz-huge-search".into())
             .spawn(move || {
-                let _ = sender.send(huge_search::find(
-                    &snapshot, &matcher, origin, up, wrap, &stop,
-                ));
+                let hit =
+                    huge_search::find(&snapshot, &matcher, origin, up, wrap, &stop).or_else(|| {
+                        then_up
+                            .then(|| {
+                                huge_search::find(&snapshot, &matcher, start, true, false, &stop)
+                            })
+                            .flatten()
+                    });
+                let _ = sender.send(hit);
             });
         match spawned {
             Ok(_) => {
