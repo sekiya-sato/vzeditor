@@ -310,3 +310,36 @@ fn test_script_api_reads_and_edits_document() {
     app.menu_undo();
     assert_eq!(app.cur_buf().text_lines()[1], "bar 4 FOO0");
 }
+
+#[test]
+fn test_check_button_warns_without_touching_document() {
+    let mut app = make_sakura_app("a\nb\n");
+    app.open_new_macro_editor();
+    let Some(FilerModal::EditMacro(mut editor)) = app.filer_modal.take() else {
+        panic!("新規作成ダイアログが開かない");
+    };
+    editor.text = "editor.move_home();\neditor.insert(\"// \");\neditor.move_down();".to_owned();
+    app.check_edited_macro(&mut editor);
+    let findings = editor.findings.clone().unwrap();
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.level == vz_macro::lint::Level::Info),
+        "{findings:?}"
+    );
+    // 試しの実行は写しで行い、本物の文書は変えない
+    assert_eq!(app.cur_buf().text_lines()[..2], ["a", "b"]);
+
+    editor.text =
+        "editor.key(\"Ctrl+W\");\nwhile editor.find(\"a\") { editor.move_top(); }".to_owned();
+    app.check_edited_macro(&mut editor);
+    let findings = editor.findings.clone().unwrap();
+    let warnings: Vec<_> = findings
+        .iter()
+        .filter(|f| f.level == vz_macro::lint::Level::Warning)
+        .collect();
+    assert_eq!(warnings.len(), 2, "{findings:?}");
+    assert_eq!(warnings[0].line, Some(1));
+    assert!(warnings[1].message.contains("無限ループ"));
+    assert_eq!(app.cur_buf().text_lines()[..2], ["a", "b"]);
+}

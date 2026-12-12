@@ -10,6 +10,7 @@
 use super::*;
 use std::time::Duration;
 use vz_macro::api::{self, Value};
+use vz_macro::lint::{self, Finding, Level};
 use vz_macro::record::{self, Step};
 use vz_macro::store::{self, MacroEdit, MacroList, MacroRecord};
 use vz_macro::{Limits, MacroError, MacroHost, MacroRun};
@@ -198,6 +199,9 @@ pub(super) struct MacroEditor {
     /// ヘルプ欄（F1）
     pub show_help: bool,
     pub help_filter: String,
+    /// 「チェック」の結果と、そのときのスクリプト
+    pub findings: Option<Vec<Finding>>,
+    pub checked_text: String,
 }
 
 impl MacroEditor {
@@ -210,6 +214,8 @@ impl MacroEditor {
             just_opened: true,
             show_help: true,
             help_filter: String::new(),
+            findings: None,
+            checked_text: String::new(),
         }
     }
 }
@@ -727,6 +733,28 @@ impl VzEditorApp {
         Ok(())
     }
 
+    /// 「チェック」: 構文・書き方を調べ、今の文書の写しで試しに実行する（本物の文書は変えない）。
+    pub(super) fn check_edited_macro(&self, editor: &mut MacroEditor) {
+        let script = editor.text.replace("\r\n", "\n");
+        let buf = self.cur_buf();
+        let (lines, cursor) = if buf.is_huge() || self.mode != AppMode::Editor {
+            (Vec::new(), (0, 0))
+        } else {
+            let lines = buf.text_lines().iter().map(|l| l.to_string()).collect();
+            (lines, buf.cursor_pos())
+        };
+        let mut findings = lint::check_script(&script, lines, cursor);
+        if buf.is_huge() {
+            findings.push(Finding {
+                level: Level::Info,
+                line: None,
+                message: "巨大ファイルでは、空の文書で試しに実行しました".to_owned(),
+            });
+        }
+        editor.checked_text = editor.text.clone();
+        editor.findings = Some(findings);
+    }
+
     /// 編集を終えて、読み込みダイアログへ戻る（`name` のマクロを選ぶ）。
     fn back_to_macro_list(&mut self, name: &str) {
         let list = &self.key_macro.list.macros;
@@ -757,6 +785,7 @@ impl VzEditorApp {
         };
         let script_id = egui::Id::new("vz_macro_script");
         let mut snippet: Option<&'static str> = None;
+        let mut check = false;
         modal_window(ctx, title, TEXT_CYAN).show(ctx, |ui| {
             let font = FontId::monospace(13.0);
             let cell = cell_width(ui, &font);
@@ -810,9 +839,14 @@ impl VzEditorApp {
                     for line in [
                         "例: editor.move_home(); editor.insert(\"// \"); editor.move_down();",
                         "F1: ヘルプの表示 / 非表示（一覧をクリックするとカーソル位置に例を入れます）",
+                        "チェック: 文法と動作を調べ、不具合を起こしそうな所を警告します",
                         "実行中は ESC で停止。実行した変更は Ctrl+Z 1 回で戻せます",
                     ] {
                         caption(ui, line);
+                    }
+                    if let Some(findings) = &editor.findings {
+                        ui.add_space(4.0);
+                        render_findings(ui, findings, editor.checked_text != editor.text);
                     }
                     if let Some(error) = &editor.error {
                         ui.add_space(4.0);
@@ -824,6 +858,13 @@ impl VzEditorApp {
                     }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
+                        if ui
+                            .button("チェック")
+                            .on_hover_text("文法と動作を調べます（今の文書の写しで試しに実行。文書は変わりません）")
+                            .clicked()
+                        {
+                            check = true;
+                        }
                         if ui.add(primary_button("保存 (Ctrl+Enter)")).clicked() {
                             save = true;
                         }
@@ -848,6 +889,9 @@ impl VzEditorApp {
         });
         if let Some(snippet) = snippet {
             insert_at_cursor(ctx, script_id, &mut editor.text, snippet);
+        }
+        if check {
+            self.check_edited_macro(editor);
         }
         if save {
             return match self.save_edited_macro(editor) {
@@ -1057,6 +1101,44 @@ impl MacroHost for RunningHost<'_> {
     fn message(&mut self, text: &str) {
         self.app.status_message = text.to_owned();
     }
+}
+
+/// 「チェック」の結果。エラー・警告が無ければその旨を出す。
+fn render_findings(ui: &mut egui::Ui, findings: &[Finding], stale: bool) {
+    let font = FontId::monospace(12.5);
+    let problems = findings.iter().filter(|f| f.level != Level::Info).count();
+    let (head, color) = if problems == 0 {
+        ("チェック: 問題は見つかりませんでした".to_owned(), TEXT_CYAN)
+    } else {
+        (
+            format!("チェック: {problems} 件の問題があります"),
+            TEXT_AMBER,
+        )
+    };
+    ui.label(egui::RichText::new(head).font(font.clone()).color(color));
+    if stale {
+        ui.label(
+            egui::RichText::new("（チェックの後にスクリプトを変更しました）")
+                .font(font.clone())
+                .color(TEXT_DIM_CYAN),
+        );
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("vz_macro_findings")
+        .max_height(110.0)
+        .show(ui, |ui| {
+            for finding in findings {
+                let color = match finding.level {
+                    Level::Error | Level::Warning => TEXT_AMBER,
+                    Level::Info => TEXT_DIM_CYAN,
+                };
+                ui.label(
+                    egui::RichText::new(finding.to_string())
+                        .font(font.clone())
+                        .color(color),
+                );
+            }
+        });
 }
 
 /// Rhai の書き方の短い例（ヘルプ欄の先頭）。

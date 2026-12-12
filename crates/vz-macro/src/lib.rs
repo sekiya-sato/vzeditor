@@ -8,6 +8,7 @@ pub mod api;
 pub mod buffer;
 mod engine;
 pub mod legacy;
+pub mod lint;
 pub mod record;
 pub mod runner;
 pub mod store;
