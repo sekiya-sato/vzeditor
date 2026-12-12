@@ -198,7 +198,6 @@ fn test_terminal_macro_keys_leave_ctrl_l_to_shell_and_record_input() {
             macros::MacroStep::Key {
                 key: Key::L,
                 modifiers: ctrl,
-                repeat: false,
             },
             macros::MacroStep::Text("ls".to_owned()),
         ]
@@ -215,6 +214,11 @@ fn test_terminal_macro_keys_leave_ctrl_l_to_shell_and_record_input() {
         app.filer_modal,
         Some(FilerModal::SaveMacro { .. })
     ));
+    // 記録はスクリプトにする（Ctrl+L はキーのまま、文字は insert）
+    assert_eq!(
+        app.key_macro.pending_save.as_deref(),
+        Some("editor.key(\"Ctrl+L\");\neditor.insert(\"ls\");\n")
+    );
 }
 
 #[test]

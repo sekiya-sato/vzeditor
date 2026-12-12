@@ -178,7 +178,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "move_up",
         [N],
         Unit,
-        Some("ArrowUp"),
+        Some("Up"),
         "カーソルを上へ n 行（↑）",
         "editor.move_up();"
     ),
@@ -187,7 +187,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "move_down",
         [N],
         Unit,
-        Some("ArrowDown"),
+        Some("Down"),
         "カーソルを下へ n 行（↓）",
         "editor.move_down(3);"
     ),
@@ -196,7 +196,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "move_left",
         [N],
         Unit,
-        Some("ArrowLeft"),
+        Some("Left"),
         "カーソルを左へ n 文字（←）",
         "editor.move_left();"
     ),
@@ -205,7 +205,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "move_right",
         [N],
         Unit,
-        Some("ArrowRight"),
+        Some("Right"),
         "カーソルを右へ n 文字（→）",
         "editor.move_right(2);"
     ),
@@ -232,7 +232,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "move_word_left",
         [N],
         Unit,
-        Some("Ctrl+ArrowLeft"),
+        Some("Ctrl+Left"),
         "前の単語へ（Ctrl+←）",
         "editor.move_word_left();"
     ),
@@ -241,7 +241,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         "move_word_right",
         [N],
         Unit,
-        Some("Ctrl+ArrowRight"),
+        Some("Ctrl+Right"),
         "次の単語へ（Ctrl+→）",
         "editor.move_word_right();"
     ),
@@ -548,7 +548,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         }],
         Unit,
         None,
-        "キー操作をそのまま流す（例: \"Ctrl+Shift+F5\"、\"Shift+ArrowDown\"）",
+        "キー操作をそのまま流す（例: \"Ctrl+Shift+F5\"、\"Shift+Down\"）",
         "editor.key(\"Shift+End\");"
     ),
 ];
@@ -560,7 +560,8 @@ pub fn command(id: &str) -> Option<&'static CommandSpec> {
 
 /// キー（`Ctrl+Home` など、修飾は Ctrl・Shift・Alt の順）と同じ働きのコマンド。
 pub fn command_for_key(key: &str) -> Option<&'static CommandSpec> {
-    COMMANDS.iter().find(|c| c.key == Some(key))
+    let key = crate::record::normalize_key(key);
+    COMMANDS.iter().find(|c| c.key == Some(key.as_str()))
 }
 
 /// 引数の取り出し（`complete_args` 済みの前提。型が違えば既定の値）。

@@ -38,8 +38,8 @@ mod tests {
         let old: Vec<String> = [
             "K - Home",
             "T // ",
-            "K -R ArrowDown",
-            "K - ArrowDown",
+            "K -R Down",
+            "K - Down",
             "K CS F5",
             "X",
             "C -",

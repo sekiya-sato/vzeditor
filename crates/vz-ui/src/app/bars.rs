@@ -86,10 +86,14 @@ impl VzEditorApp {
                         }
 
 
-                        // キーマクロの記録中
+                        // マクロの記録中・実行中
                         if self.is_recording_macro() {
                             ui.add_space(8.0);
                             status_badge(ui, "REC", TEXT_AMBER);
+                        }
+                        if self.is_running_macro() {
+                            ui.add_space(8.0);
+                            status_badge(ui, "RUN", TEXT_AMBER);
                         }
 
                         // Status message (truncated so right-aligned controls never clip)
@@ -261,6 +265,10 @@ impl VzEditorApp {
                         if self.is_recording_macro() {
                             ui.add_space(8.0);
                             status_badge(ui, "REC", TEXT_AMBER);
+                        }
+                        if self.is_running_macro() {
+                            ui.add_space(8.0);
+                            status_badge(ui, "RUN", TEXT_AMBER);
                         }
                         let avail_msg_w = ui.available_width() - 10.0;
                         if !self.status_message.is_empty() && avail_msg_w > 48.0 {

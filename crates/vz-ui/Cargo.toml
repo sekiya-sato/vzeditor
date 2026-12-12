@@ -14,6 +14,7 @@ image = { version = "0.25", default-features = false, features = ["png", "bmp"] 
 unicode-width.workspace = true
 vz-config.workspace = true
 vz-core.workspace = true
+vz-macro.workspace = true
 vz-platform.workspace = true
 vz-print.workspace = true
 vz-terminal.workspace = true

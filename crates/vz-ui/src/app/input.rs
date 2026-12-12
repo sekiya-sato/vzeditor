@@ -199,7 +199,8 @@ impl VzEditorApp {
     // --- Event Dispatch ---
 
     pub(super) fn handle_events(&mut self, ctx: &egui::Context) {
-        if self.inline_prompt.is_some()
+        if self.is_running_macro()
+            || self.inline_prompt.is_some()
             || self.filer_modal.is_some()
             || self.search.is_open()
             || self.show_about
@@ -239,7 +240,7 @@ impl VzEditorApp {
         self.process_editor_events(events, modifiers_now);
     }
 
-    /// エディターの入力を処理する（キーマクロの再生も同じ処理を通る）。
+    /// エディターの入力を処理する（マクロの再生も同じ処理を通る）。
     pub(super) fn process_editor_events(
         &mut self,
         events: Vec<Event>,
@@ -327,7 +328,7 @@ impl VzEditorApp {
 
                     let ctrl = modifiers.ctrl || modifiers.command;
 
-                    // キーマクロ（記録しない）
+                    // マクロ（記録しない）
                     if let Some(command) = macros::macro_key_command(key, modifiers, true) {
                         suppress_text_this_frame = true;
                         if !repeat && !self.key_macro.playing {
@@ -338,7 +339,7 @@ impl VzEditorApp {
                         }
                         continue;
                     }
-                    // F12: 「ファイル」メニューへ（キーマクロには記録しない）
+                    // F12: 「ファイル」メニューへ（マクロには記録しない）
                     if key == Key::F12 && !ctrl && !modifiers.alt && !modifiers.shift {
                         if !repeat {
                             self.execute_editor_action(EditorAction::OpenMenu);
@@ -346,11 +347,7 @@ impl VzEditorApp {
                         }
                         continue;
                     }
-                    self.record_macro_step(macros::MacroStep::Key {
-                        key,
-                        modifiers,
-                        repeat,
-                    });
+                    self.record_macro_step(macros::MacroStep::Key { key, modifiers });
 
                     // F3 / Shift+F3: 次／前を検索。
                     if key == Key::F3 && !modifiers.alt && !(ctrl && modifiers.shift) {

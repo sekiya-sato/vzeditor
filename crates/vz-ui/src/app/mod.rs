@@ -274,11 +274,11 @@ enum MenuAction {
     ToggleSearchHighlight,
     ToggleSearchMarks,
     // Macro
-    /// キーマクロの記録開始 / 終了（Shift+Ctrl+M）
+    /// マクロの記録開始 / 終了（Shift+Ctrl+M）
     ToggleMacroRecord,
-    /// キーマクロの実行（Shift+Ctrl+L）
+    /// マクロの実行（Shift+Ctrl+L）
     RunMacro,
-    /// キーマクロの読み込み（Ctrl+L）
+    /// マクロの読み込み（Ctrl+L）
     LoadMacro,
     // Tools
     ToggleMarkdownView,
@@ -436,12 +436,12 @@ enum FilerModal {
         count: usize,
         shown: std::time::Instant,
     },
-    /// キーマクロの記録終了: 名前を付けて保存するか確認する
+    /// マクロの記録終了: 名前を付けて保存するか確認する
     SaveMacro {
         input: String,
         just_opened: bool,
     },
-    /// キーマクロの読み込み（保存した一覧から選んで実行）
+    /// マクロの読み込み（保存した一覧から選んで実行）
     LoadMacro {
         selected: usize,
     },
@@ -451,7 +451,7 @@ enum FilerModal {
         just_opened: bool,
         invalid: bool,
     },
-    /// キーマクロの編集（読み込みダイアログの F2）。閉じたら読み込みダイアログへ戻る
+    /// マクロの編集（読み込みダイアログの F2）。閉じたら読み込みダイアログへ戻る
     EditMacro(MacroEditor),
     /// 前回の保存して終了で外部の変更と衝突した。差分を見せて、どちらを採用するか確認する
     ResolveConflict {
@@ -559,7 +559,7 @@ pub struct VzEditorApp {
     /// 履歴（全プロセス共通。`history_file` が None なら記録はメモリだけ）
     history: History,
     history_file: Option<PathBuf>,
-    /// キーマクロ（記録・実行するマクロ・保存した一覧）
+    /// マクロ（記録・実行するマクロ・保存した一覧）
     key_macro: macros::KeyMacro,
     /// 状態の復元中は履歴に記録しない
     history_paused: bool,
@@ -741,7 +741,7 @@ impl VzEditorApp {
                 .map(History::load_from)
                 .unwrap_or_default(),
             history_file,
-            key_macro: macros::KeyMacro::load(vz_config::macros::macros_path()),
+            key_macro: macros::KeyMacro::load(vz_macro::store::macros_path()),
             history_paused: false,
             quit_after_save: false,
             close_after_save: None,
@@ -1152,6 +1152,8 @@ impl eframe::App for VzEditorApp {
             // 大量の出力は数フレームに分けて処理する。読み取りスレッドが待っている間も続ける
             ctx.request_repaint();
         }
+        // 実行中のマクロを進める（ESC で停止）。実行中はキー入力を受け付けない
+        self.poll_running_macro(ctx);
         self.handle_events(ctx);
         self.poll_huge_buffers(ctx);
         if let Some(slot) = self.buffers.get(self.active_buf) {

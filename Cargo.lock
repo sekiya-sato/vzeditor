@@ -4628,7 +4628,6 @@ dependencies = [
 name = "vz-config"
 version = "1.2.1"
 dependencies = [
- "chrono",
  "tempfile",
 ]
 
@@ -4703,6 +4702,7 @@ dependencies = [
  "vz-browser",
  "vz-config",
  "vz-core",
+ "vz-macro",
  "vz-platform",
  "vz-print",
  "vz-terminal",

@@ -382,24 +382,25 @@ impl VzEditorApp {
             TopMenu::Macro => vec![
                 MenuEntry::Item {
                     label: if self.is_recording_macro() {
-                        "キーマクロの記録終了"
+                        "マクロの記録終了"
                     } else {
-                        "キーマクロの記録開始"
+                        "マクロの記録開始"
                     },
                     shortcut: "Shift+Ctrl+M",
                     action: MenuAction::ToggleMacroRecord,
                     enabled: macro_ok,
                 },
                 MenuEntry::Item {
-                    label: "キーマクロの実行",
+                    label: "マクロの実行",
                     shortcut: "Shift+Ctrl+L",
                     action: MenuAction::RunMacro,
                     enabled: macro_ok
                         && !self.is_recording_macro()
+                        && !self.is_running_macro()
                         && self.key_macro.current.is_some(),
                 },
                 MenuEntry::Item {
-                    label: "キーマクロの読み込み…",
+                    label: "マクロの読み込み・編集…",
                     shortcut: "Ctrl+L",
                     action: MenuAction::LoadMacro,
                     enabled: macro_ok && !self.is_recording_macro(),

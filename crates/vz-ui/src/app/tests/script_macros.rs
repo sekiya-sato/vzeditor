@@ -1,0 +1,312 @@
+//! マクロ（記録 → スクリプト、実行、ESC 停止、Undo、一覧・編集）。
+
+use super::*;
+
+/// 名前と本文でマクロを作って保存する（一覧の先頭に入る）。
+fn save_script(app: &mut VzEditorApp, name: &str, script: &str) {
+    app.open_new_macro_editor();
+    let Some(FilerModal::EditMacro(mut editor)) = app.filer_modal.take() else {
+        panic!("新規作成ダイアログが開かない");
+    };
+    editor.name = name.to_owned();
+    editor.text = script.to_owned();
+    assert_eq!(app.save_edited_macro(&editor), Ok(()));
+}
+
+#[test]
+fn test_macro_records_script_and_replays() {
+    let none = mods(false, false);
+    let ctrl_shift = mods(true, true);
+    let mut app = make_sakura_app("abc\ndef\nghi\n");
+    press(&mut app, Key::M, ctrl_shift);
+    assert!(app.is_recording_macro());
+    // 行頭に "- " を入れて次の行へ
+    press(&mut app, Key::Home, none);
+    type_editor(&mut app, "- ");
+    press(&mut app, Key::ArrowDown, none);
+    press(&mut app, Key::M, ctrl_shift);
+    assert!(!app.is_recording_macro());
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::SaveMacro { .. })
+    ));
+    assert_eq!(
+        app.key_macro.current.as_ref().unwrap().script,
+        "editor.move_home();\neditor.insert(\"- \");\neditor.move_down();\n"
+    );
+    // 保存しなくても実行できる
+    app.filer_modal = None;
+    app.discard_recorded_macro();
+    press(&mut app, Key::L, ctrl_shift);
+    wait_macro(&mut app);
+    press(&mut app, Key::L, ctrl_shift);
+    wait_macro(&mut app);
+    assert_eq!(app.cur_buf().text_lines()[..3], ["- abc", "- def", "- ghi"]);
+    assert_eq!(app.cur_buf().cursor_pos(), (3, 0));
+    assert!(app.status_message.contains("実行しました"));
+    // Undo 1 回で 1 回分の実行前に戻る
+    app.menu_undo();
+    assert_eq!(app.cur_buf().text_lines()[..3], ["- abc", "- def", "ghi"]);
+    assert_eq!(app.cur_buf().cursor_pos(), (2, 0));
+}
+
+#[test]
+fn test_macro_paste_uses_clipboard_copied_in_macro() {
+    let mut app = make_sakura_app("one\ntwo\n");
+    app.toggle_macro_recording();
+    let ctx = egui::Context::default();
+    // Ctrl+C（選択なしは現在行）→ ↓ → Ctrl+V
+    run_editor(&ctx, &mut app, mods(true, false), vec![Event::Copy]);
+    press(&mut app, Key::ArrowDown, mods(false, false));
+    run_editor(
+        &ctx,
+        &mut app,
+        mods(true, false),
+        vec![Event::Paste("one\n".to_owned())],
+    );
+    app.toggle_macro_recording();
+    assert!(app.save_recorded_macro("dup"));
+    app.filer_modal = None;
+    assert_eq!(app.key_macro.list.macros[0].name, "dup");
+    assert_eq!(
+        app.key_macro.list.macros[0].script,
+        "editor.copy();\neditor.move_down();\neditor.paste();\n"
+    );
+    app.cur_buf_mut().set_cursor(0, 0);
+    app.clipboard_out = None;
+    app.run_current_macro();
+    wait_macro(&mut app);
+    assert_eq!(
+        app.cur_buf().text_lines()[..4],
+        ["one", "one", "one", "two"]
+    );
+}
+
+#[test]
+fn test_recorded_steps_become_script() {
+    let steps = [
+        macros::MacroStep::Key {
+            key: Key::ArrowDown,
+            modifiers: mods(false, false),
+        },
+        macros::MacroStep::Key {
+            key: Key::ArrowDown,
+            modifiers: mods(false, false),
+        },
+        macros::MacroStep::Key {
+            key: Key::Home,
+            modifiers: mods(true, false),
+        },
+        macros::MacroStep::Key {
+            key: Key::ArrowDown,
+            modifiers: mods(false, true),
+        },
+        macros::MacroStep::Text("a".to_owned()),
+        macros::MacroStep::Text("\"b\"".to_owned()),
+        macros::MacroStep::Cut,
+        macros::MacroStep::Copy(mods(true, true)),
+        macros::MacroStep::Paste(mods(true, true)),
+        macros::MacroStep::Paste(mods(false, true)),
+    ];
+    assert_eq!(
+        macros::steps_to_script(&steps),
+        "editor.move_down(2);\n\
+         editor.move_top();\n\
+         editor.key(\"Shift+Down\");\n\
+         editor.insert(\"a\\\"b\\\"\");\n\
+         editor.cut();\n\
+         editor.key(\"Ctrl+Shift+C\");\n\
+         editor.key(\"Ctrl+Shift+V\");\n\
+         editor.paste();\n"
+    );
+}
+
+#[test]
+fn test_load_selects_macro_and_remove() {
+    let mut app = make_sakura_app("x\n");
+    save_script(&mut app, "one", "editor.insert(\"1\");");
+    save_script(&mut app, "two", "editor.insert(\"2\");");
+    app.load_and_run_macro(0, 1);
+    wait_macro(&mut app);
+    // Ctrl+L で一覧（実行中の two が選ばれている）、古い one を読み込んで実行
+    press(&mut app, Key::L, mods(true, false));
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::LoadMacro { selected: 0 })
+    ));
+    app.filer_modal = None;
+    app.load_and_run_macro(1, 1);
+    wait_macro(&mut app);
+    assert_eq!(app.key_macro.list.current.as_deref(), Some("one"));
+    assert_eq!(app.cur_buf().text_lines()[0], "21x");
+    app.remove_saved_macro(1);
+    assert!(app.key_macro.current.is_none());
+    assert_eq!(app.key_macro.list.macros.len(), 1);
+}
+
+#[test]
+fn test_edit_saved_macro_checks_syntax_and_renames_in_place() {
+    let mut app = make_sakura_app("x\n");
+    save_script(&mut app, "one", "editor.insert(\"1\");");
+    save_script(&mut app, "two", "editor.insert(\"2\");");
+    app.load_and_run_macro(0, 1);
+    wait_macro(&mut app);
+    // 一覧の先頭（実行中の two）を編集する
+    app.open_macro_editor(0);
+    let Some(FilerModal::EditMacro(mut editor)) = app.filer_modal.take() else {
+        panic!("編集ダイアログが開かない");
+    };
+    assert_eq!(editor.original.as_deref(), Some("two"));
+    assert_eq!(editor.text, "editor.insert(\"2\");");
+
+    // 既にある名前・構文の誤り・空は保存しない
+    editor.name = "one".to_owned();
+    assert!(app.save_edited_macro(&editor).is_err());
+    editor.name = "二".to_owned();
+    editor.text = "editor.insert(\"3\");\neditor.move_home(".to_owned();
+    let err = app.save_edited_macro(&editor).unwrap_err();
+    assert!(err.starts_with("2 行"), "{err}");
+    editor.text = "\n ".to_owned();
+    assert!(app.save_edited_macro(&editor).is_err());
+    assert_eq!(app.key_macro.list.macros[0].name, "two");
+
+    editor.text = "editor.insert(\"3\");\r\neditor.move_top();".to_owned();
+    assert_eq!(app.save_edited_macro(&editor), Ok(()));
+    let names: Vec<&str> = app
+        .key_macro
+        .list
+        .macros
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(names, ["二", "one"]);
+    assert_eq!(
+        app.key_macro.list.macros[0].script,
+        "editor.insert(\"3\");\neditor.move_top();"
+    );
+    assert_eq!(app.key_macro.list.current.as_deref(), Some("二"));
+    // Shift+Ctrl+L で編集後の内容を実行する
+    app.run_current_macro();
+    wait_macro(&mut app);
+    assert_eq!(app.cur_buf().text_lines()[0], "23x");
+}
+
+#[test]
+fn test_repeat_runs_and_undo_reverts_all_rounds() {
+    let mut app = make_sakura_app("x\n");
+    save_script(&mut app, "prefix", "editor.insert(\"1\");");
+    app.load_and_run_macro(0, 0);
+    assert_eq!(app.cur_buf().text_lines()[0], "x");
+    app.load_and_run_macro(0, 3);
+    wait_macro(&mut app);
+    assert_eq!(app.cur_buf().text_lines()[0], "111x");
+    assert!(app.status_message.contains("3 回実行しました"));
+    app.menu_undo();
+    assert_eq!(app.cur_buf().text_lines()[0], "x");
+}
+
+#[test]
+fn test_repeat_macro_stops_at_dialog_on_last_step() {
+    let mut app = make_sakura_app("x\n");
+    save_script(
+        &mut app,
+        "close",
+        "editor.insert(\"1\");\neditor.key(\"Shift+F4\");",
+    );
+    app.load_and_run_macro(0, 3);
+    wait_macro(&mut app);
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmCloseBuffer { .. })
+    ));
+    assert_eq!(app.cur_buf().text_lines()[0], "1x");
+    assert!(
+        app.status_message.contains("中断"),
+        "{}",
+        app.status_message
+    );
+    assert!(!app.is_running_macro());
+    assert!(!app.key_macro.playing);
+}
+
+#[test]
+fn test_escape_stops_infinite_loop_and_undo_reverts_partial_edits() {
+    let mut app = make_sakura_app("x\n");
+    app.key_macro.current = Some(macros::CurrentMacro {
+        name: "loop".to_owned(),
+        script: "editor.insert(\"a\");\nloop { }".to_owned(),
+    });
+    app.run_current_macro();
+    assert!(app.is_running_macro());
+    let ctx = egui::Context::default();
+    let frame = |app: &mut VzEditorApp, key: Key| {
+        let input = egui::RawInput {
+            events: vec![key_with(key, mods(false, false))],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            app.poll_running_macro(ctx);
+            app.handle_events(ctx);
+        });
+    };
+    // 実行中はエディターのキーを受け付けない
+    frame(&mut app, Key::Home);
+    assert!(app.is_running_macro());
+    assert_eq!(app.cur_buf().cursor_pos(), (0, 1));
+    frame(&mut app, Key::Escape);
+    wait_macro(&mut app);
+    assert!(!app.is_running_macro());
+    assert!(
+        app.status_message.contains("ESC で停止しました"),
+        "{}",
+        app.status_message
+    );
+    // ESC でファイラーへ移らない
+    assert_eq!(app.mode, AppMode::Editor);
+    assert_eq!(app.cur_buf().text_lines()[0], "ax");
+    app.menu_undo();
+    assert_eq!(app.cur_buf().text_lines()[0], "x");
+}
+
+#[test]
+fn test_script_api_reads_and_edits_document() {
+    let mut app = make_sakura_app("foo\nbar\nfoo\n");
+    app.key_macro.current = Some(macros::CurrentMacro {
+        name: String::new(),
+        script: r#"
+            let n = 0;
+            while editor.find("foo") {
+                editor.insert("FOO" + n);
+                n += 1;
+            }
+            editor.goto_line(2);
+            editor.move_end();
+            editor.insert(" " + editor.line_count() + " " + editor.line_text(1));
+            editor.select_line();
+            if editor.has_selection() { editor.message("選択: " + editor.selected_text().len()); }
+        "#
+        .to_owned(),
+    });
+    app.run_current_macro();
+    wait_macro(&mut app);
+    assert_eq!(
+        app.cur_buf().text_lines()[..3],
+        ["FOO0", "bar 4 FOO0", "FOO1"]
+    );
+    assert_eq!(app.status_message, "選択: 11");
+    // エラーは行を示して止まり、そこまでの変更は Undo 1 回で戻る
+    app.key_macro.current = Some(macros::CurrentMacro {
+        name: "bad".to_owned(),
+        script: "editor.insert(\"z\");\neditor.goto_line(\"x\");".to_owned(),
+    });
+    app.run_current_macro();
+    wait_macro(&mut app);
+    assert!(
+        app.status_message.contains("2 行"),
+        "{}",
+        app.status_message
+    );
+    assert!(app.status_message.contains("中断"));
+    app.menu_undo();
+    assert_eq!(app.cur_buf().text_lines()[1], "bar 4 FOO0");
+}

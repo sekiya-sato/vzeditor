@@ -7,6 +7,7 @@ mod agents_panel;
 mod editing_keys;
 mod filer_keys;
 mod files_history;
+mod script_macros;
 mod printing;
 mod project_mode;
 mod send_app;
@@ -159,6 +160,11 @@ fn run_editor(ctx: &egui::Context, app: &mut VzEditorApp, m: egui::Modifiers, ev
         ..Default::default()
     };
     let _ = ctx.run(input, |ctx| app.handle_editor_events(ctx));
+}
+
+/// 実行中のマクロを終わるまで進める。
+fn wait_macro(app: &mut VzEditorApp) {
+    while app.poll_macro(std::time::Duration::from_millis(50)) {}
 }
 
 fn make_sakura_app(text: &str) -> VzEditorApp {

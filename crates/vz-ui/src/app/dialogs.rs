@@ -49,7 +49,7 @@ impl VzEditorApp {
                         ("Alt+F3", "クリップボードの文字列を既定の条件で下→上に検索 (見つからなければダイアログを表示)"),
                         ("Shift+F5", "検索ハイライトのオン / オフ"),
                         ("↑ / ↓（検索・置換・Grep の入力欄）", "空欄から履歴を表示 / 空欄まで戻る"),
-                        ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "キーマクロの記録開始・終了 / 実行 / 一覧 (新規作成・複数回実行・F2 編集・Delete 削除)"),
+                        ("Shift+Ctrl+M / Shift+Ctrl+L / Ctrl+L", "マクロ（Rhai）の記録開始・終了 / 実行 / 一覧 (新規作成・複数回実行・F2 編集・Delete 削除。実行中は ESC で停止)"),
                         ("Ctrl+Tab / Ctrl+Shift+Tab", "バッファ切替"),
                         ("Ctrl+Shift+V / Alt+P", "Markdown 編集 / ビュー切替"),
                         ("Alt+E", "プロジェクトモード (左パネルでファイル検索・お気に入りプロジェクト) / 前のタブへ戻る"),
@@ -109,7 +109,7 @@ impl VzEditorApp {
                         ("Ctrl+V / Shift+Ins", "貼り付け"),
                         ("マウスでドラッグ", "離した時点で選択範囲をコピー"),
                         ("Ctrl+Shift+C", "選択範囲（無ければ画面）の文字をコピー"),
-                        ("Shift+Ctrl+M / Shift+Ctrl+L", "キーマクロの記録開始・終了 / 実行 (読み込みはマクロメニュー。Ctrl+L はシェルへ)"),
+                        ("Shift+Ctrl+M / Shift+Ctrl+L", "マクロの記録開始・終了 / 実行 (読み込みはマクロメニュー。Ctrl+L はシェルへ)"),
                         ("ホイール", "履歴 (スクロールバック) を表示。キー入力で最新へ"),
                         ("exit", "シェルを終了するとターミナルを閉じる (Alt+K で新しく起動)"),
                         ("Alt+T / Alt+↑↓0 / Alt+C", "透過・最前面・送信は共通 (シェルへは送らない。Alt+W / S / O はシェルへ送る)"),
@@ -481,7 +481,7 @@ impl VzEditorApp {
             FilerModal::SaveMacro { input, just_opened } => {
                 let (do_submit, do_cancel) = name_input_dialog(
                     ctx,
-                    "キーマクロの記録終了",
+                    "マクロの記録終了",
                     "名前を付けて保存します（保存しなくても Shift+Ctrl+L で実行できます）"
                         .to_string(),
                     Some("マクロの名前（同じ名前は上書き）"),
@@ -520,7 +520,7 @@ impl VzEditorApp {
                 };
                 let (submit, cancel) = name_input_dialog(
                     ctx,
-                    "キーマクロの複数回実行",
+                    "マクロの複数回実行",
                     caption,
                     None,
                     input,

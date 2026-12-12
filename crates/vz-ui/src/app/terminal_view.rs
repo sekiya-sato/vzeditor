@@ -122,14 +122,14 @@ impl VzEditorApp {
         });
         let mut events = ctx.input(|i| i.events.clone());
         let modifiers_now = ctx.input(|i| i.modifiers);
-        // キーマクロのキーを取り除き、記録中なら操作を記録する
+        // マクロのキーを取り除き、記録中なら操作を記録する
         self.take_terminal_macro_events(&mut events, modifiers_now);
         if self.mode == AppMode::Terminal && self.filer_modal.is_none() {
             self.process_terminal_events(events, modifiers_now);
         }
     }
 
-    /// ターミナルの入力を処理する（キーマクロの再生も同じ処理を通る）。
+    /// ターミナルの入力を処理する（マクロの再生も同じ処理を通る）。
     /// Ctrl+Tab で元の画面へ戻り、それより後のキーはシェルへ送らない。
     pub(super) fn process_terminal_events(
         &mut self,

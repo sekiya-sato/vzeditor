@@ -1,6 +1,6 @@
 //! 記録した操作 → スクリプト文字列。
 //!
-//! キーは `Ctrl+Shift+Alt+<キー名>` の文字列（キー名は egui の名前: `Home`・`ArrowDown`・`F5`・`A` など）で受け取り、
+//! キーは `Ctrl+Shift+Alt+<キー名>` の文字列（キー名は egui の名前: `Home`・`Down`・`F5`・`A` など）で受け取り、
 //! 同じ働きのコマンドがあれば `editor.move_home();` に、無ければ `editor.key("Ctrl+F5");` にする。
 
 use crate::api::{self, CommandSpec};
@@ -16,7 +16,8 @@ pub enum Step {
     Comment(String),
 }
 
-/// 修飾キーとキー名からキーの文字列を作る（修飾は Ctrl・Shift・Alt の順）。
+/// 修飾キーとキー名からキーの文字列を作る（修飾は Ctrl・Shift・Alt の順。
+/// 矢印は egui の名前 `Up`・`Down`・`Left`・`Right` にそろえる）。
 pub fn key_name(ctrl: bool, shift: bool, alt: bool, key: &str) -> String {
     let mut text = String::new();
     for (on, name) in [(ctrl, "Ctrl+"), (shift, "Shift+"), (alt, "Alt+")] {
@@ -24,8 +25,16 @@ pub fn key_name(ctrl: bool, shift: bool, alt: bool, key: &str) -> String {
             text.push_str(name);
         }
     }
-    text.push_str(key);
+    text.push_str(key.strip_prefix("Arrow").unwrap_or(key));
     text
+}
+
+/// キーの文字列を `key_name` の形にそろえる（修飾の順・書き方、`ArrowDown` → `Down`）。
+pub fn normalize_key(text: &str) -> String {
+    match parse_key(text) {
+        Some(c) => key_name(c.ctrl, c.shift, c.alt, c.key),
+        None => text.to_owned(),
+    }
 }
 
 /// 修飾キーとキー名。
@@ -146,9 +155,9 @@ mod tests {
             key("Home"),
             Step::Text("/".into()),
             Step::Text("/ ".into()),
+            key("Down"),
             key("ArrowDown"),
-            key("ArrowDown"),
-            key("ArrowDown"),
+            key("Down"),
             key("Home"),
             key("Home"),
             key("Ctrl+Shift+F5"),
@@ -172,6 +181,8 @@ mod tests {
     fn test_key_name_and_parse() {
         assert_eq!(key_name(true, true, false, "Home"), "Ctrl+Shift+Home");
         assert_eq!(key_name(false, false, false, "F5"), "F5");
+        assert_eq!(key_name(false, true, false, "ArrowDown"), "Shift+Down");
+        assert_eq!(normalize_key("shift+ctrl+ArrowLeft"), "Ctrl+Shift+Left");
         assert_eq!(
             parse_key("shift+ctrl+L"),
             Some(KeyChord {
