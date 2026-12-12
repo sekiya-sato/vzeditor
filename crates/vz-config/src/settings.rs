@@ -22,7 +22,10 @@ pub struct WindowGeometry {
     pub maximized: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// プロジェクトモードの AI セッション表示（F4）で開く agentsview の既定の URL。
+pub const DEFAULT_AGENTS_VIEW_URL: &str = "http://127.0.0.1:8080/sessions";
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub opacity: u8,
     pub text_opacity: u8,
@@ -43,6 +46,10 @@ pub struct Settings {
     pub print_page_numbers: bool,
     /// 前回のウィンドウの位置とサイズ（未保存なら None = OS の既定位置）
     pub window: Option<WindowGeometry>,
+    /// AI セッション表示（F4）で開く URL（プロジェクトの絞り込みはここに付ける）
+    pub agents_view_url: String,
+    /// AI セッション表示の高さ（論理ピクセル）
+    pub agents_panel_height: f32,
 }
 
 impl Default for Settings {
@@ -60,6 +67,8 @@ impl Default for Settings {
             print_font_size: 10,
             print_page_numbers: true,
             window: None,
+            agents_view_url: DEFAULT_AGENTS_VIEW_URL.to_string(),
+            agents_panel_height: 300.0,
         }
     }
 }
@@ -94,6 +103,12 @@ impl Settings {
                 "window_height" => wh = finite(value).filter(|v| *v > 0.0),
                 "window_scale" => wscale = finite(value).filter(|v| *v > 0.0).unwrap_or(wscale),
                 "window_maximized" => wmax = value == "true",
+                "agents_view_url" if !value.is_empty() => s.agents_view_url = value.to_string(),
+                "agents_panel_height" => {
+                    s.agents_panel_height = finite(value)
+                        .filter(|v| *v > 0.0)
+                        .unwrap_or(s.agents_panel_height)
+                }
                 _ => {}
             }
         }
@@ -131,6 +146,10 @@ impl Settings {
             },
             self.print_font_size,
             self.print_page_numbers
+        ));
+        text.push_str(&format!(
+            "agents_view_url={}\nagents_panel_height={}\n",
+            self.agents_view_url, self.agents_panel_height
         ));
         if let Some(w) = &self.window {
             text.push_str(&format!(
@@ -219,10 +238,15 @@ mod tests {
                 scale: 1.5,
                 maximized: true,
             }),
+            agents_view_url: "http://localhost:9000/sessions?a=1".to_string(),
+            agents_panel_height: 240.5,
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
         assert!(Settings::parse("line_numbers=false").syntax_highlight);
-        let no_window = Settings { window: None, ..s };
+        let no_window = Settings {
+            window: None,
+            ..s.clone()
+        };
         assert_eq!(Settings::parse(&no_window.serialize()), no_window);
     }
 
@@ -273,5 +297,12 @@ window_height=500
         assert_eq!(s.print_font_size, 10);
         assert!(s.print_page_numbers);
         assert_eq!(s.window, None);
+        // AI セッション表示は agentsview の既定の URL
+        assert_eq!(s.agents_view_url, DEFAULT_AGENTS_VIEW_URL);
+        assert_eq!(s.agents_panel_height, 300.0);
+        // 空の URL・不正な高さは既定のまま
+        let s = Settings::parse("agents_view_url=\nagents_panel_height=-1\n");
+        assert_eq!(s.agents_view_url, DEFAULT_AGENTS_VIEW_URL);
+        assert_eq!(s.agents_panel_height, 300.0);
     }
 }

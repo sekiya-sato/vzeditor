@@ -41,6 +41,9 @@ pub enum EntryKind {
     Project,
     /// プロジェクトタブで開いていたフォルダ（直前の Project の後に 1 フォルダ 1 行）
     ProjectOpen,
+    /// プロジェクトタブの AI セッション表示（F4）。`path` は表示中の URL（無ければ設定の URL）、
+    /// `active` は表示していたか（直前の Project の後に 1 行）
+    AgentsView,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -130,6 +133,7 @@ pub fn serialize(entries: &[SessionEntry]) -> String {
             EntryKind::FilerRight => "filer-right",
             EntryKind::Project => "project",
             EntryKind::ProjectOpen => "project-open",
+            EntryKind::AgentsView => "agents-view",
         };
         out.push_str(&format!(
             "{kind}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
@@ -168,6 +172,7 @@ pub fn parse(text: &str) -> Vec<SessionEntry> {
             "filer-right" => EntryKind::FilerRight,
             "project" => EntryKind::Project,
             "project-open" => EntryKind::ProjectOpen,
+            "agents-view" => EntryKind::AgentsView,
             _ => continue,
         };
         let opt = |s: &str| (!s.is_empty()).then(|| PathBuf::from(s));
@@ -193,7 +198,7 @@ pub fn parse(text: &str) -> Vec<SessionEntry> {
             | EntryKind::FilerRight
             | EntryKind::Project
             | EntryKind::ProjectOpen => entry.path.is_some(),
-            EntryKind::Browser => true,
+            EntryKind::Browser | EntryKind::AgentsView => true,
         };
         if valid {
             entries.push(entry);
@@ -385,8 +390,22 @@ mod tests {
             path: Some(PathBuf::from(r"C:\work\proj\src")),
             ..SessionEntry::default()
         };
-        let entries = vec![project.clone(), open.clone()];
+        let agents = SessionEntry {
+            kind: EntryKind::AgentsView,
+            active: true,
+            path: Some(PathBuf::from(
+                "http://127.0.0.1:8080/sessions/efb5134b-5fe9-44f4-a989-361a8427c713?project=vzeditor",
+            )),
+            ..SessionEntry::default()
+        };
+        let entries = vec![project.clone(), open.clone(), agents.clone()];
         assert_eq!(parse(&serialize(&entries)), entries);
+        // AI セッション表示は URL が無くても戻す（設定の URL を開く）
+        let no_url = SessionEntry {
+            path: None,
+            ..agents
+        };
+        assert_eq!(parse(&serialize(std::slice::from_ref(&no_url))), [no_url]);
         // ルートの無い行は捨てる
         project.path = None;
         assert!(parse(&serialize(&[project])).is_empty());

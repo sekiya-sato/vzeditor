@@ -28,8 +28,8 @@ pub enum BrowserEvent {
     TitleChanged(String),
 }
 
-/// ページ上の Alt+B / Alt+K とタブ操作（Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab）を親（vz）へ知らせる。
-/// WebView にフォーカスがあると egui にキーが届かないため。
+/// ページ上の Alt+B / Alt+K / Alt+E / Alt+O・F4 とタブ操作（Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab）を
+/// 親（vz）へ知らせる（F4 は `4`）。WebView にフォーカスがあると egui にキーが届かないため。
 #[cfg(any(windows, target_os = "macos"))]
 const SHORTCUT_SCRIPT: &str = r#"
 window.addEventListener('keydown', function (e) {
@@ -37,8 +37,10 @@ window.addEventListener('keydown', function (e) {
   // code は合成入力などで空になることがあるので keyCode も見る（macOS の Option+B は key が別の文字）
   var is = function (code, kc) { return e.code === code || e.keyCode === kc; };
   var k = '';
-  if (e.altKey && !e.ctrlKey && !e.shiftKey) {
-    k = is('KeyB', 66) ? 'B' : is('KeyK', 75) ? 'K' : '';
+  if (!e.altKey && !e.ctrlKey && !e.shiftKey) {
+    k = is('F4', 115) ? '4' : '';
+  } else if (e.altKey && !e.ctrlKey && !e.shiftKey) {
+    k = is('KeyB', 66) ? 'B' : is('KeyK', 75) ? 'K' : is('KeyE', 69) ? 'E' : is('KeyO', 79) ? 'O' : '';
   } else if (e.ctrlKey && !e.altKey) {
     if (is('Tab', 9)) k = e.shiftKey ? 'P' : 'N';
     else if (!e.shiftKey) k = is('KeyT', 84) ? 'T' : is('KeyW', 87) ? 'W' : '';

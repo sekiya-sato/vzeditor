@@ -304,6 +304,10 @@ impl VzEditorApp {
                 Some(dir.to_path_buf()),
             ));
         }
+        // AI セッション表示（F4）: 表示中・表示していた URL（一度も出していなければ書かない）
+        if let Some(entry) = self.agents.session_entry() {
+            entries.push(entry);
+        }
     }
 
     /// 記録したプロジェクトタブを戻す。`last` は直前に戻したバッファ（そのタブのファイル）の位置。
@@ -371,6 +375,13 @@ impl VzEditorApp {
                     let tree = project.and_then(|i| self.buffers[i].project.as_mut());
                     if let (Some(tree), Some(dir)) = (tree, e.path.as_deref()) {
                         tree.restore_expanded(dir);
+                    }
+                    continue;
+                }
+                EntryKind::AgentsView => {
+                    if project.is_some() {
+                        let url = e.path.as_ref().map(|u| u.to_string_lossy().into_owned());
+                        self.agents.restore(url, e.active);
                     }
                     continue;
                 }

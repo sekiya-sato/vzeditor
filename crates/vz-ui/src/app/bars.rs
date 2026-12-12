@@ -557,7 +557,7 @@ impl VzEditorApp {
 
     pub(super) fn render_editor_fkey_bar(&mut self, ctx: &egui::Context) {
         let layer = FKeyLayer::current(ctx);
-        let keys = Self::editor_fkeys(layer);
+        let keys = Self::editor_fkeys(layer, self.agents_key_active());
         match Self::paint_fkey_bar(ctx, &keys, layer, FKEY_NUM_BG) {
             Some(EditorAction::Quit) => self.request_quit(ctx),
             Some(action) => self.execute_editor_action(action),
@@ -869,7 +869,7 @@ mod tests {
                 .map(|(i, (_, a))| (i, *a))
                 .collect()
         };
-        let sakura = |layer| VzEditorApp::editor_fkeys(layer);
+        let sakura = |layer| VzEditorApp::editor_fkeys(layer, false);
         assert_eq!(
             assigned(&sakura(FKeyLayer::Shift)),
             vec![
@@ -887,6 +887,10 @@ mod tests {
         );
         assert_eq!(sakura(FKeyLayer::Normal)[2].1, RepeatSearch(false));
         assert_eq!(sakura(FKeyLayer::Normal)[3].1, ToggleSplit);
+        // プロジェクトタブ（Windows）の F4 は AI セッション表示。Shift+F4 は閉じるのまま
+        let agents = |layer| VzEditorApp::editor_fkeys(layer, true);
+        assert_eq!(agents(FKeyLayer::Normal)[3], ("AI", ToggleAgentsPanel));
+        assert_eq!(agents(FKeyLayer::Shift)[3].1, CloseBuffer);
         let filer_alt = VzEditorApp::filer_fkeys(FKeyLayer::Alt);
         assert_eq!(filer_alt[3].1, FilerAction::Quit);
     }

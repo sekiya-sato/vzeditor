@@ -62,6 +62,7 @@ impl VzEditorApp {
                         ("Alt+Shift+H", "シンタックスハイライトの切替 (編集メニュー)"),
                         ("Alt+Shift+L", "行番号の表示 / 非表示 (編集メニュー。プロジェクトタブは非表示で始まり、タブごとに切替)"),
                         ("F4 / Alt+S / Alt+O", "上下に分割・分割解除 / もう一方のペインへ (境界のドラッグで高さ変更)"),
+                        ("F4（プロジェクトタブ・Windows）", "AI セッション表示 (agentsview) の切替。Alt+O でエディターと行き来、分割は Alt+S"),
                         ("Alt+Shift+「+」「-」「0」", "文字の濃さ"),
                         ("Alt+Shift+F4", "状態を記録して終了 (Shift を押して起動で復元)"),
                         ("Alt+C → C / Alt+C → X", "Claude Code / Codex へ送信 (選択範囲、無ければバッファ全体)"),
@@ -720,13 +721,13 @@ impl VzEditorApp {
                 let mut do_save_open = false;
                 let mut do_open = false;
                 let mut do_cancel = false;
-                modal_window(ctx, "ファイルを切り替える確認", TEXT_AMBER).show(ctx, |ui| {
                 let opening = match target {
                     project_view::ProjectTarget::File(path) => {
                         format!("「{}」", file_name_or_path(path))
                     }
                     project_view::ProjectTarget::Untitled => "新規（無題）".to_string(),
                 };
+                modal_window(ctx, "ファイルを切り替える確認", TEXT_AMBER).show(ctx, |ui| {
                     ui.set_min_width(380.0);
                     ui.label(
                         egui::RichText::new(format!(

@@ -3,6 +3,7 @@
 use super::wrap::wrap_breaks;
 use super::*;
 
+mod agents_panel;
 mod editing_keys;
 mod filer_keys;
 mod files_history;
@@ -99,6 +100,9 @@ pub(super) fn make_test_app() -> VzEditorApp {
         pending_terminal_cwd: None,
         return_mode: AppMode::Editor,
         browsers: Vec::new(),
+        agents: super::agents_view::AgentsPanel::default(),
+        agents_view_url: vz_config::settings::DEFAULT_AGENTS_VIEW_URL.to_string(),
+        agents_panel_height: 300.0,
         active_browser: 0,
         browser_view_rect: None,
         browser_url_editing: false,

@@ -56,6 +56,8 @@ impl VzEditorApp {
             print_font_size: self.print_setup.font_pt,
             print_page_numbers: self.print_setup.page_numbers,
             window: self.window_geometry,
+            agents_view_url: self.agents_view_url.clone(),
+            agents_panel_height: self.agents_panel_height,
         };
         if let Err(e) = settings.save() {
             self.status_message = format!("設定の保存に失敗しました: {e}");

@@ -12,6 +12,7 @@ impl VzEditorApp {
                 self.show_help = !self.show_help;
             }
             EditorAction::ToggleSplit => self.toggle_split(),
+            EditorAction::ToggleAgentsPanel => self.toggle_agents_panel(),
             EditorAction::NewBuffer => {
                 self.new_empty_buffer();
             }
@@ -355,7 +356,7 @@ impl VzEditorApp {
                     if key == Key::F3 && !modifiers.alt && !(ctrl && modifiers.shift) {
                         suppress_text_this_frame = true;
                         let layer = FKeyLayer::from_modifiers(modifiers);
-                        if let Some(action) = Self::editor_fkey_action(key, layer) {
+                        if let Some(action) = self.editor_fkey_action(key, layer) {
                             self.execute_editor_action(action);
                         }
                         continue;
@@ -367,7 +368,7 @@ impl VzEditorApp {
                         if !repeat && (shift_only || (!ctrl && !modifiers.alt && !modifiers.shift))
                         {
                             let layer = FKeyLayer::from_modifiers(modifiers);
-                            if let Some(action) = Self::editor_fkey_action(key, layer) {
+                            if let Some(action) = self.editor_fkey_action(key, layer) {
                                 self.execute_editor_action(action);
                                 if self.filer_modal.is_some() {
                                     return;

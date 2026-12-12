@@ -427,6 +427,16 @@ impl VzEditorApp {
                     enabled: true,
                 },
                 MenuEntry::Item {
+                    label: if self.agents.visible {
+                        "AI セッション表示を閉じる"
+                    } else {
+                        "AI セッション表示 (agentsview)"
+                    },
+                    shortcut: "F4（プロジェクト）",
+                    action: MenuAction::ToggleAgentsPanel,
+                    enabled: self.agents_key_active(),
+                },
+                MenuEntry::Item {
                     label: if self.mode == AppMode::Terminal {
                         "ターミナルから戻る"
                     } else {
@@ -484,7 +494,11 @@ impl VzEditorApp {
                     } else {
                         "上下に分割"
                     },
-                    shortcut: "F4 / Alt+S",
+                    shortcut: if self.agents_key_active() {
+                        "Alt+S"
+                    } else {
+                        "F4 / Alt+S"
+                    },
                     action: MenuAction::ToggleSplit,
                     enabled: in_editor && !self.cur_buf().is_huge(),
                 },
@@ -492,7 +506,7 @@ impl VzEditorApp {
                     label: "もう一方のペインへ",
                     shortcut: "Alt+O",
                     action: MenuAction::SwitchSplitPane,
-                    enabled: split_on,
+                    enabled: split_on || (self.agents_key_active() && self.agents.visible),
                 },
                 MenuEntry::Separator,
                 MenuEntry::Item {
@@ -889,7 +903,8 @@ impl VzEditorApp {
             }
             MenuAction::ToggleWordWrap => self.toggle_word_wrap(),
             MenuAction::ToggleSplit => self.toggle_split(),
-            MenuAction::SwitchSplitPane => self.switch_split_pane(),
+            MenuAction::SwitchSplitPane => self.switch_pane_or_agents(),
+            MenuAction::ToggleAgentsPanel => self.toggle_agents_panel(),
             MenuAction::ToggleTerminal => self.toggle_terminal(ctx),
             MenuAction::ToggleBrowser => self.toggle_browser(),
             MenuAction::NewBrowserTab => {

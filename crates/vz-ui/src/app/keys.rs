@@ -311,7 +311,7 @@ impl VzEditorApp {
         }
         if !(ctrl && shift) {
             let layer = FKeyLayer::from_modifiers(modifiers);
-            if let Some(action) = Self::editor_fkey_action(key, layer) {
+            if let Some(action) = self.editor_fkey_action(key, layer) {
                 self.execute_editor_action(action);
                 return true;
             }

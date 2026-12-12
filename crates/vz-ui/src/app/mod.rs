@@ -1,6 +1,7 @@
 //! 画面本体 `VzEditorApp`。状態・初期化・`eframe::App` と共通の補助関数を置き、
 //! 処理は役割ごとの子モジュールに分ける（docs/基本設計.md の「クレート構成」）。
 
+mod agents_view;
 mod bars;
 mod browser_view;
 mod dialogs;
@@ -90,6 +91,8 @@ enum AppMode {
 enum EditorAction {
     ToggleHelp,
     ToggleSplit,
+    /// プロジェクトタブの AI セッション表示（F4。Windows のみ）
+    ToggleAgentsPanel,
     NewBuffer,
     MoveLineStart,
     MoveLineEnd,
@@ -289,6 +292,8 @@ enum MenuAction {
     ToggleWordWrap,
     ToggleSplit,
     SwitchSplitPane,
+    /// プロジェクトタブの AI セッション表示（F4。Windows のみ）
+    ToggleAgentsPanel,
     OpacityUp,
     OpacityDown,
     OpacityReset,
@@ -629,6 +634,12 @@ pub struct VzEditorApp {
     return_mode: AppMode,
     /// 簡易ブラウザのタブ（空ならブラウザは閉じている。WebView は表示するときに作る）
     browsers: Vec<browser_view::BrowserTab>,
+    /// プロジェクトタブの AI セッション表示（F4。Windows のみ）
+    agents: agents_view::AgentsPanel,
+    /// AI セッション表示で開く URL（settings.ini の agents_view_url）
+    agents_view_url: String,
+    /// AI セッション表示の高さ（settings.ini の agents_panel_height）
+    agents_panel_height: f32,
     /// 選択中のブラウザのタブ
     active_browser: usize,
     /// WebView を置く領域（直前の描画で決めた、論理座標）
@@ -774,6 +785,9 @@ impl VzEditorApp {
             pending_terminal_cwd: None,
             return_mode: AppMode::Editor,
             browsers: Vec::new(),
+            agents: agents_view::AgentsPanel::default(),
+            agents_view_url: settings.agents_view_url.clone(),
+            agents_panel_height: settings.agents_panel_height,
             active_browser: 0,
             browser_view_rect: None,
             browser_url_editing: false,
@@ -1152,6 +1166,7 @@ impl eframe::App for VzEditorApp {
         match self.mode {
             AppMode::Editor => {
                 self.render_project_panel(ctx);
+                self.render_agents_panel(ctx);
                 if self.is_markdown_view() {
                     self.render_markdown_canvas(ctx);
                 } else {
@@ -1171,6 +1186,7 @@ impl eframe::App for VzEditorApp {
         self.render_drop_overlay(ctx);
         // WebView は egui の上に重なるので、描画の後で位置と表示を合わせる
         self.sync_browser(ctx, frame);
+        self.sync_agents_panel(ctx, frame);
         // Alt+C の2打目は送信先の選択なので、IME を切って文字として入力させない
         if self.send_prefix {
             ctx.output_mut(|o| o.ime = None);

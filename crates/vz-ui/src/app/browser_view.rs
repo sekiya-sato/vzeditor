@@ -391,15 +391,22 @@ impl VzEditorApp {
         }
     }
 
-    /// WebView の作成・位置・表示を画面に合わせ、ページからの知らせを処理する（毎フレーム、描画の後）。
-    /// 表示するのは選択中のタブだけ。メニュー・ダイアログは WebView の下に隠れるので、その間は WebView を隠す。
-    pub(super) fn sync_browser(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let overlay = self.open_menu.is_some()
+    /// メニュー・ダイアログ・ドラッグ中のファイルの表示中か。WebView は egui の上に重なるので、
+    /// その間は WebView を隠す（ブラウザと AI セッション表示で共用）。
+    pub(super) fn webview_covered(&self, ctx: &egui::Context) -> bool {
+        self.open_menu.is_some()
             || self.show_help
             || self.show_about
             || self.filer_modal.is_some()
             || self.inline_prompt.is_some()
-            || ctx.input(|i| !i.raw.hovered_files.is_empty());
+            || self.search.is_open()
+            || ctx.input(|i| !i.raw.hovered_files.is_empty())
+    }
+
+    /// WebView の作成・位置・表示を画面に合わせ、ページからの知らせを処理する（毎フレーム、描画の後）。
+    /// 表示するのは選択中のタブだけ。メニュー・ダイアログは WebView の下に隠れるので、その間は WebView を隠す。
+    pub(super) fn sync_browser(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let overlay = self.webview_covered(ctx);
         let rect = self
             .browser_view_rect
             .filter(|_| self.mode == AppMode::Browser);
@@ -499,6 +506,9 @@ impl VzEditorApp {
         match shortcut {
             Some('B') => self.toggle_browser(),
             Some('K') => self.toggle_terminal(ctx),
+            Some('E') => self.toggle_project_mode(),
+            // F4・Alt+O はプロジェクトモードの AI セッション表示のキー（ブラウザでは使わない）
+            Some('4' | 'O') => {}
             Some(c) => self.browser_tab_shortcut(c),
             None => {}
         }
@@ -509,7 +519,7 @@ impl VzEditorApp {
 }
 
 /// egui の論理座標の矩形 → WebView の物理ピクセル。
-fn to_bounds(rect: Rect, ppp: f32) -> Bounds {
+pub(super) fn to_bounds(rect: Rect, ppp: f32) -> Bounds {
     Bounds {
         x: (rect.min.x * ppp).round() as i32,
         y: (rect.min.y * ppp).round() as i32,

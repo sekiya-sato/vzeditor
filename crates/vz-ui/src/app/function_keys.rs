@@ -25,7 +25,11 @@ impl FKeyLayer {
 
 impl VzEditorApp {
     /// エディターの F キー欄（F1〜F12 の順のラベルと動作）。`layer` は押している修飾キー。
-    pub(super) fn editor_fkeys(layer: FKeyLayer) -> [(&'static str, EditorAction); 12] {
+    /// `agents` はプロジェクトタブ（Windows）で、F4 を AI セッション表示にする。
+    pub(super) fn editor_fkeys(
+        layer: FKeyLayer,
+        agents: bool,
+    ) -> [(&'static str, EditorAction); 12] {
         use EditorAction::*;
         const NONE: (&str, EditorAction) = ("", Nop);
         // サクラ互換の割り当て。未対応のキーは空欄。
@@ -45,6 +49,9 @@ impl VzEditorApp {
                 ]);
                 keys[10] = ("特殊", CopySpecialLine);
                 keys[11] = ("メニュー", OpenMenu);
+                if agents {
+                    keys[3] = ("AI", ToggleAgentsPanel);
+                }
             }
             FKeyLayer::Shift => {
                 keys[2] = ("前検索", RepeatSearch(true));
@@ -85,10 +92,15 @@ impl VzEditorApp {
         keys
     }
 
-    pub(super) fn editor_fkey_action(key: Key, layer: FKeyLayer) -> Option<EditorAction> {
+    pub(super) fn editor_fkey_action(&self, key: Key, layer: FKeyLayer) -> Option<EditorAction> {
         let idx = fkey_index(key)?;
-        let action = Self::editor_fkeys(layer)[idx].1;
+        let action = Self::editor_fkeys(layer, self.agents_key_active())[idx].1;
         (action != EditorAction::Nop).then_some(action)
+    }
+
+    /// F4 が AI セッション表示か（Windows のプロジェクトタブ）。
+    pub(super) fn agents_key_active(&self) -> bool {
+        super::agents_view::agents_view_supported() && self.is_project_tab_active()
     }
 
     pub(super) fn filer_fkey_action(key: Key) -> Option<FilerAction> {
