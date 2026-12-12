@@ -1,0 +1,14 @@
+[package]
+name = "vz-macro"
+description = "VZ Editor: スクリプトマクロ（Editor Command API・Rhai・記録からの生成・保存）"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+rhai = { version = "1.27", default-features = false, features = ["std", "no_module", "no_custom_syntax", "only_i64", "no_float", "no_time"] }
+vz-config.workspace = true
+vz-core.workspace = true
