@@ -176,6 +176,28 @@ fn test_typing_coalesces_and_undo_limit() {
 }
 
 #[test]
+fn test_undo_group_reverts_at_once() {
+    let dir = TempDir::new("group");
+    let path = dir.0.join("a.txt");
+    std::fs::write(&path, b"hello\n").unwrap();
+    let mut doc = HugeDoc::open_with_chunk(&path, 4096).unwrap();
+    doc.wait_index();
+    doc.insert(0, "0").unwrap();
+    doc.begin_group();
+    for i in 0..5 {
+        doc.insert(1, &format!("{i}")).unwrap();
+        // グループ中は区切らない
+        assert!(!doc.snapshot());
+    }
+    doc.end_group();
+    assert_eq!(doc.line_text(0), "043210hello");
+    doc.undo();
+    assert_eq!(doc.line_text(0), "0hello");
+    doc.redo();
+    assert_eq!(doc.line_text(0), "043210hello");
+}
+
+#[test]
 fn test_editing_while_indexing() {
     let dir = TempDir::new("pending");
     let orig = sample(5);

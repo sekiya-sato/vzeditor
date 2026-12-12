@@ -169,6 +169,8 @@ pub struct HugeDoc {
     /// 保存した（開いた）時点のまとまりの番号
     saved_rev: u64,
     last_insert: Option<InsertCache>,
+    /// Undo グループ（マクロの実行）中。閉じるまで変更を 1 つの Undo 単位にまとめる
+    group: bool,
     /// 保存中・すべて置換の書き出し中（編集できない）
     busy: bool,
     /// 長い行の文字位置の目印: (行頭の文書内位置, marks[k] = k*COL_STRIDE 文字目の行内バイト位置)
@@ -230,6 +232,7 @@ impl HugeDoc {
             next_rev: 1,
             saved_rev: 0,
             last_insert: None,
+            group: false,
             busy: false,
             opened_stamp,
             col_cache: RefCell::new(VecDeque::new()),
@@ -794,10 +797,22 @@ impl HugeDoc {
         }
     }
 
+    /// Undo グループを始める（今までの変更は閉じる）。
+    pub fn begin_group(&mut self) {
+        self.snapshot();
+        self.group = true;
+    }
+
+    /// Undo グループを閉じ、その間の変更を 1 つの Undo 単位にする。
+    pub fn end_group(&mut self) {
+        self.group = false;
+        self.snapshot();
+    }
+
     /// vis の text_snapshot: 開いている変更を 1 つの Undo 単位として閉じる。閉じたら true。
     pub fn snapshot(&mut self) -> bool {
         self.last_insert = None;
-        if self.current.is_empty() {
+        if self.group || self.current.is_empty() {
             return false;
         }
         let id = self.next_rev;
@@ -824,6 +839,8 @@ impl HugeDoc {
         if self.busy {
             return None;
         }
+        // グループ中の Undo は、そこまでの変更をまとめて戻す
+        self.group = false;
         self.snapshot();
         let (id, rev) = self.undo.pop_back()?;
         self.col_cache.borrow_mut().clear();
@@ -843,6 +860,7 @@ impl HugeDoc {
         if self.busy {
             return None;
         }
+        self.group = false;
         self.snapshot();
         let (id, rev) = self.redo.pop()?;
         self.col_cache.borrow_mut().clear();

@@ -20,6 +20,30 @@ pub(super) struct LineUndo {
     span: Option<LineSpan>,
 }
 
+/// 履歴の 1 件。Undo グループ（マクロの実行）は複数の変更を 1 件にまとめる。
+pub(super) enum UndoEntry {
+    One(LineUndo),
+    /// 末尾から順に当てる（積んだ順の逆）
+    Group(Vec<LineUndo>),
+}
+
+impl UndoEntry {
+    fn parts_mut(&mut self) -> &mut [LineUndo] {
+        match self {
+            UndoEntry::One(entry) => std::slice::from_mut(entry),
+            UndoEntry::Group(entries) => entries,
+        }
+    }
+
+    #[cfg(test)]
+    fn parts(&self) -> &[LineUndo] {
+        match self {
+            UndoEntry::One(entry) => std::slice::from_ref(entry),
+            UndoEntry::Group(entries) => entries,
+        }
+    }
+}
+
 /// 行 start のバイト位置 byte から inserted バイトを、removed に戻す。
 struct LineSpan {
     byte: usize,
@@ -159,24 +183,73 @@ impl TextBuffer {
     }
 
     /// アンドゥ履歴に積む（上限を超えたら古いものから捨てる）。リドゥ履歴は消す。
+    /// Undo グループ中はグループに加える。
     fn push_undo(&mut self, entry: LineUndo) {
+        self.redo_stack.clear();
+        match &mut self.undo_group {
+            Some(group) => group.push(entry),
+            None => self.push_undo_entry(UndoEntry::One(entry)),
+        }
+    }
+
+    fn push_undo_entry(&mut self, entry: UndoEntry) {
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
             self.undo_stack.pop_front();
         }
         self.undo_stack.push_back(entry);
-        self.redo_stack.clear();
+    }
+
+    /// Undo グループを始める。閉じるまでの変更は Undo 1 回で戻る（上限の数え方でも 1 件）。
+    /// 既に始めていれば何もしない。
+    pub fn begin_undo_group(&mut self) {
+        if let Some(h) = self.huge.as_mut() {
+            h.begin_group();
+            return;
+        }
+        if self.undo_group.is_none() {
+            self.typing_at = None;
+            self.undo_group = Some(Vec::new());
+        }
+    }
+
+    /// Undo グループを閉じる。始めていなければ何もしない。
+    pub fn end_undo_group(&mut self) {
+        if let Some(h) = self.huge.as_mut() {
+            h.end_group();
+            return;
+        }
+        let Some(group) = self.undo_group.take() else {
+            return;
+        };
+        self.typing_at = None;
+        match group.len() {
+            0 => {}
+            1 => {
+                let entry = group.into_iter().next().map(UndoEntry::One);
+                self.push_undo_entry(entry.expect("1 件"));
+            }
+            _ => self.push_undo_entry(UndoEntry::Group(group)),
+        }
     }
 
     /// 保存や再読み込みでディスク上の基準が変わったとき、履歴側の状態を未保存にする。
     pub(super) fn mark_history_dirty(&mut self) {
-        for entry in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+        for entry in self.history_mut() {
             entry.dirty = true;
         }
     }
 
+    fn history_mut(&mut self) -> impl Iterator<Item = &mut LineUndo> {
+        self.undo_stack
+            .iter_mut()
+            .chain(&mut self.redo_stack)
+            .flat_map(UndoEntry::parts_mut)
+            .chain(self.undo_group.iter_mut().flatten())
+    }
+
     /// 保存後は、その文字コードを以後の保存に使う（Undo / Redo で戻さない）。
     pub(super) fn mark_history_saved(&mut self) {
-        for entry in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+        for entry in self.history_mut() {
             entry.dirty = true;
             entry.encoding = None;
         }
@@ -184,7 +257,14 @@ impl TextBuffer {
 
     /// 直前に積んだ履歴（再読み込み）を戻すとき、文字コードも `previous` に戻す。
     pub(super) fn record_encoding_change(&mut self, previous: TextEncoding) {
-        if let Some(entry) = self.undo_stack.back_mut() {
+        let last = match &mut self.undo_group {
+            Some(group) => group.last_mut(),
+            None => self
+                .undo_stack
+                .back_mut()
+                .and_then(|e| e.parts_mut().last_mut()),
+        };
+        if let Some(entry) = last {
             entry.encoding = Some(previous);
         }
     }
@@ -192,7 +272,10 @@ impl TextBuffer {
     pub fn can_undo(&self) -> bool {
         match &self.huge {
             Some(h) => h.can_undo(),
-            None => !self.undo_stack.is_empty(),
+            None => {
+                !self.undo_stack.is_empty()
+                    || self.undo_group.as_ref().is_some_and(|g| !g.is_empty())
+            }
         }
     }
 
@@ -225,10 +308,16 @@ impl TextBuffer {
             let pos = h.undo();
             return self.after_huge_history(pos);
         }
+        // グループ中の Undo はグループの中の変更を 1 つずつ戻す
+        if let Some(prev) = self.undo_group.as_mut().and_then(Vec::pop) {
+            let inverse = self.apply_line_undo(prev);
+            self.redo_stack.push(UndoEntry::One(inverse));
+            return true;
+        }
         let Some(prev) = self.undo_stack.pop_back() else {
             return false;
         };
-        let inverse = self.apply_line_undo(prev);
+        let inverse = self.apply_undo_entry(prev);
         self.redo_stack.push(inverse);
         true
     }
@@ -241,9 +330,27 @@ impl TextBuffer {
         let Some(next) = self.redo_stack.pop() else {
             return false;
         };
-        let inverse = self.apply_line_undo(next);
-        self.undo_stack.push_back(inverse);
+        let inverse = self.apply_undo_entry(next);
+        match (&mut self.undo_group, inverse) {
+            (Some(group), UndoEntry::One(entry)) => group.push(entry),
+            (Some(group), UndoEntry::Group(entries)) => group.extend(entries),
+            (None, inverse) => self.undo_stack.push_back(inverse),
+        }
         true
+    }
+
+    /// 1 件を当て、逆向きの 1 件を返す。グループは末尾から当て、逆向きも同じ形にする。
+    fn apply_undo_entry(&mut self, entry: UndoEntry) -> UndoEntry {
+        match entry {
+            UndoEntry::One(entry) => UndoEntry::One(self.apply_line_undo(entry)),
+            UndoEntry::Group(entries) => UndoEntry::Group(
+                entries
+                    .into_iter()
+                    .rev()
+                    .map(|entry| self.apply_line_undo(entry))
+                    .collect(),
+            ),
+        }
     }
 
     fn apply_line_undo(&mut self, entry: LineUndo) -> LineUndo {
@@ -296,8 +403,53 @@ impl TextBuffer {
 
 #[cfg(test)]
 mod tests {
-    use super::TextBuffer;
+    use super::{TextBuffer, UndoEntry, MAX_UNDO_HISTORY};
     use std::fs;
+
+    #[test]
+    fn undo_group_reverts_all_edits_at_once() {
+        let mut buf = TextBuffer::from_lines(vec!["a".into(), "b".into()]);
+        buf.insert_text("0");
+        buf.set_cursor(0, 2);
+        buf.begin_undo_group();
+        for _ in 0..(MAX_UNDO_HISTORY + 10) {
+            buf.insert_text("x");
+        }
+        buf.move_down();
+        buf.insert_text("\ny");
+        buf.end_undo_group();
+        assert_eq!(buf.line_count(), 3);
+        // グループは 1 回で戻り、カーソルも実行前へ戻る。その前の入力は残る
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["0a", "b"]);
+        assert_eq!(buf.cursor_pos(), (0, 2));
+        assert!(buf.redo());
+        assert_eq!(buf.line_count(), 3);
+        assert!(buf.undo() && buf.undo());
+        assert_eq!(buf.text_lines(), ["a", "b"]);
+        assert!(!buf.can_undo());
+    }
+
+    #[test]
+    fn undo_inside_group_and_empty_group() {
+        let mut buf = TextBuffer::new();
+        buf.begin_undo_group();
+        buf.end_undo_group();
+        assert!(!buf.can_undo());
+        buf.begin_undo_group();
+        buf.insert_text("a");
+        buf.insert_text("b");
+        assert!(buf.can_undo());
+        // グループ中の Undo / Redo は 1 つずつ
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), ["a"]);
+        assert!(buf.redo());
+        buf.insert_text("c");
+        buf.end_undo_group();
+        assert_eq!(buf.text_lines(), ["abc"]);
+        assert!(buf.undo());
+        assert_eq!(buf.text_lines(), [""]);
+    }
 
     #[test]
     fn undo_redo_across_save_point() {
@@ -395,7 +547,7 @@ mod tests {
         buf.select_range((1, 1), (2, 1));
         buf.overwrite_text("日\r\n本\r語");
         assert_eq!(buf.text_lines(), ["先頭", "a日", "本", "語d", "末尾"]);
-        let entry = buf.undo_stack.back().unwrap();
+        let entry = &buf.undo_stack.back().unwrap().parts()[0];
         assert_eq!((entry.start, entry.remove_count), (1, 3));
         assert_eq!(entry.lines, ["ab", "cd"]);
         buf.set_cursor(4, 1);
@@ -444,6 +596,7 @@ mod tests {
         assert!(buf
             .undo_stack
             .iter()
+            .flat_map(UndoEntry::parts)
             .all(|e| e.lines.is_empty() && e.span.as_ref().is_some_and(|s| s.removed.len() <= 3)));
 
         // 1 キーずつ戻り、カーソルも各キーの前に戻る（最後のキーから）
@@ -487,7 +640,7 @@ mod tests {
     fn replace_all_keeps_only_the_changed_middle() {
         let mut buf = TextBuffer::from_lines(["before", "old", "after"].map(String::from).into());
         buf.replace_all(["before", "new", "line", "after"].map(String::from).into());
-        let entry = buf.undo_stack.back().unwrap();
+        let entry = &buf.undo_stack.back().unwrap().parts()[0];
         assert_eq!((entry.start, entry.remove_count), (1, 2));
         assert_eq!(entry.lines, ["old"]);
         assert!(buf.undo());

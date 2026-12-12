@@ -5,7 +5,7 @@ mod movement;
 use crate::encoding::TextEncoding;
 use crate::huge::{HugeDoc, HUGE_FILE_THRESHOLD};
 use crate::search::JoinedText;
-use history::LineUndo;
+use history::{LineUndo, UndoEntry};
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -327,8 +327,10 @@ pub struct TextBuffer {
     line_changes: VecDeque<(Range<u64>, usize, usize)>,
     pub encoding: TextEncoding,
     pub line_ending: &'static str,
-    undo_stack: VecDeque<LineUndo>,
-    redo_stack: Vec<LineUndo>,
+    undo_stack: VecDeque<UndoEntry>,
+    redo_stack: Vec<UndoEntry>,
+    /// Undo グループ（マクロの実行）中に積んだ履歴。閉じるときに 1 件にまとめる。
+    undo_group: Option<Vec<LineUndo>>,
     /// 範囲選択の起点（行, 文字位置）。カーソルとの間が選択範囲。None なら選択なし。
     /// 編集操作と検索結果の選択に使う。
     pub anchor: Option<(usize, usize)>,
@@ -366,6 +368,7 @@ impl TextBuffer {
             line_ending: "\n",
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
+            undo_group: None,
             anchor: None,
             disk_stamp: None,
             joined: RefCell::new(None),
