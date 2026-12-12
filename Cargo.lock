@@ -4720,6 +4720,7 @@ dependencies = [
  "unicode-width 0.2.3",
  "vz-config",
  "vz-core",
+ "vz-macro",
  "vz-platform",
  "vz-ui",
  "winit",

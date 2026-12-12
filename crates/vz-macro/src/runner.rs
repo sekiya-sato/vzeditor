@@ -97,6 +97,11 @@ impl Link {
         self.replies.recv().map_err(|_| STOPPED.to_owned())?
     }
 
+    /// 止める指示（ESC）が出ている。
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
     pub(crate) fn print(&self, text: &str) {
         let _ = self.events.send(Event::Print(text.to_owned()));
     }

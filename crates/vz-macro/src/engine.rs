@@ -85,9 +85,14 @@ fn call(
     let args = spec
         .complete_args(args)
         .map_err(|e| runtime_error(e, pos))?;
-    link.call(spec.id, args)
-        .map(to_dynamic)
-        .map_err(|e| runtime_error(e, pos))
+    match link.call(spec.id, args) {
+        Ok(value) => Ok(to_dynamic(value)),
+        // 止めたときは、スクリプトの try で受け止められない打ち切りにする
+        Err(_) if link.is_stopped() => {
+            Err(Box::new(EvalAltResult::ErrorTerminated(Dynamic::UNIT, pos)))
+        }
+        Err(e) => Err(runtime_error(e, pos)),
+    }
 }
 
 /// `editor.<method>(...)` と `vz.execute(id, ...)` を登録する。

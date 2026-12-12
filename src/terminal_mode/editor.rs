@@ -3,10 +3,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use std::time::Duration;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use vz_core::buffer::{file_stamp, TextBuffer};
 use vz_core::huge::search::{self, Matcher};
 use vz_core::search::{SearchOptions, SearchPattern, TextRange};
+use vz_macro::api::{self, Value};
+use vz_macro::record::{self, Step};
+use vz_macro::store::{self, MacroEdit, MacroList, MacroRecord};
+use vz_macro::{Limits, MacroHost, MacroRun};
 
 #[derive(Default)]
 pub(super) struct Document {
@@ -22,6 +28,8 @@ pub(super) enum Action {
     ReplaceSearch,
     Replace,
     GoTo,
+    /// 記録したマクロに名前を付けて保存する（空なら保存しない）
+    SaveMacro,
     Close,
     Quit,
 }
@@ -40,6 +48,7 @@ impl Prompt {
             Action::ReplaceSearch => "置換する文字列",
             Action::Replace => "置換後の文字列",
             Action::GoTo => "行番号",
+            Action::SaveMacro => "マクロの名前（空なら保存しない）",
             Action::Close => "この文書の変更を破棄して閉じますか (y/N)",
             Action::Quit => "未保存の文書をすべて破棄して終了しますか (y/N)",
         }
@@ -50,10 +59,14 @@ impl Prompt {
     }
 }
 
-enum MacroStep {
-    Key(KeyEvent),
-    Paste(String),
+/// 実行するマクロ（名前が空なら保存していない記録）。
+struct CurrentMacro {
+    name: String,
+    script: String,
 }
+
+/// 再生中に ESC が押されたか（端末の入力を覗く。テストでは押されない）。
+pub(super) type EscapeCheck = fn() -> bool;
 
 pub(super) struct Editor {
     pub documents: Vec<Document>,
@@ -66,8 +79,11 @@ pub(super) struct Editor {
     auto_indent: bool,
     clipboard: Option<String>,
     search: Option<SearchPattern>,
-    recording: Option<Vec<MacroStep>>,
-    last_macro: Vec<MacroStep>,
+    recording: Option<Vec<Step>>,
+    last_macro: Option<CurrentMacro>,
+    /// マクロの保存先（GUI と共通の macros2.ini。None なら保存しない）
+    macro_file: Option<PathBuf>,
+    escape_pressed: EscapeCheck,
 }
 
 impl Editor {
@@ -84,7 +100,9 @@ impl Editor {
             clipboard: None,
             search: None,
             recording: None,
-            last_macro: Vec::new(),
+            last_macro: None,
+            macro_file: None,
+            escape_pressed: || false,
         };
         let mut errors = Vec::new();
         for path in paths {
@@ -98,6 +116,19 @@ impl Editor {
         editor.current = 0;
         editor.message = errors.join(" / ");
         editor
+    }
+
+    /// GUI と共通のマクロの保存先を使う。保存した「実行するマクロ」を読み込む。
+    pub fn use_macro_file(&mut self, file: Option<PathBuf>, escape_pressed: EscapeCheck) {
+        self.escape_pressed = escape_pressed;
+        if let Some(file) = &file {
+            let list = MacroList::load_from(file);
+            self.last_macro = list.current_macro().map(|m| CurrentMacro {
+                name: m.name.clone(),
+                script: m.script.clone(),
+            });
+        }
+        self.macro_file = file;
     }
 
     pub fn buffer_mut(&mut self) -> &mut TextBuffer {
@@ -187,7 +218,7 @@ impl Editor {
     pub fn paste(&mut self, text: &str) {
         if self.records_editing_input() {
             if let Some(steps) = &mut self.recording {
-                steps.push(MacroStep::Paste(text.into()));
+                steps.push(Step::Text(text.into()));
             }
         }
         self.apply_paste(text);
@@ -231,8 +262,8 @@ impl Editor {
             }
         }
         if self.records_editing_input() && (self.prompt.is_some() || is_macro_editing_key(key)) {
-            if let Some(steps) = &mut self.recording {
-                steps.push(MacroStep::Key(key));
+            if let (Some(steps), Some(step)) = (&mut self.recording, macro_step(key)) {
+                steps.push(step);
             }
         }
         self.apply_key(key, stop)
@@ -257,7 +288,14 @@ impl Editor {
         self.message = match self.recording.take() {
             Some(steps) if steps.is_empty() => "記録した操作がありません",
             Some(steps) => {
-                self.last_macro = steps;
+                // 保存しなくても、この記録を実行するマクロにする
+                self.last_macro = Some(CurrentMacro {
+                    name: String::new(),
+                    script: record::to_script(&steps),
+                });
+                if self.macro_file.is_some() {
+                    self.start_prompt(Action::SaveMacro);
+                }
                 "マクロの記録を終了しました（Alt+L で再生）"
             }
             None => {
@@ -268,28 +306,78 @@ impl Editor {
         .into();
     }
 
+    /// 記録したマクロを名前を付けて保存する（GUI と共通の一覧の先頭へ）。
+    fn save_macro(&mut self, name: &str) {
+        let name = name.trim();
+        let (Some(file), Some(current)) = (&self.macro_file, &mut self.last_macro) else {
+            return;
+        };
+        if name.is_empty() {
+            self.message = "マクロを保存せずに終了しました（Alt+L で再生）".into();
+            return;
+        }
+        let record = MacroRecord {
+            name: name.to_owned(),
+            recorded_at: store::now_label(),
+            lang: store::LANG_RHAI.to_owned(),
+            script: current.script.clone(),
+        };
+        self.message = match MacroList::update(file, MacroEdit::Save(&record)) {
+            Ok(_) => {
+                current.name = record.name;
+                format!("マクロ「{name}」を保存しました（Alt+L で再生）")
+            }
+            Err(err) => format!("マクロを保存できません: {err}"),
+        };
+    }
+
+    /// マクロを実行する。ESC で止める。実行した変更は Ctrl+Z 1 回で戻る。
     fn play_macro(&mut self, stop: &AtomicBool) {
         if self.is_recording() {
             self.message = "マクロの記録を終了してから再生してください".into();
             return;
         }
-        if self.last_macro.is_empty() {
+        let Some(current) = &self.last_macro else {
             self.message = "先にマクロを記録してください".into();
             return;
+        };
+        let name = current.name.clone();
+        let mut run = MacroRun::start(current.script.clone(), Limits::default());
+        for doc in &mut self.documents {
+            doc.buffer.begin_undo_group();
         }
-        let steps = std::mem::take(&mut self.last_macro);
-        for step in &steps {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            match step {
-                MacroStep::Key(key) => {
-                    self.apply_key(*key, stop);
+        self.message.clear();
+        let escape = self.escape_pressed;
+        let result = {
+            let mut host = TuiHost {
+                editor: self,
+                stop,
+                select: false,
+            };
+            loop {
+                if stop.load(Ordering::Relaxed) || escape() {
+                    run.stop();
                 }
-                MacroStep::Paste(text) => self.apply_paste(text),
+                if let Some(result) = run.poll(&mut host, Duration::from_millis(20)) {
+                    break result;
+                }
+            }
+        };
+        for doc in &mut self.documents {
+            doc.buffer.end_undo_group();
+        }
+        let label = if name.is_empty() {
+            "マクロ".to_owned()
+        } else {
+            format!("マクロ「{name}」")
+        };
+        match result {
+            Ok(()) if self.message.is_empty() => self.message = format!("{label}を実行しました"),
+            Ok(()) => {}
+            Err(err) => {
+                self.message = format!("{label}を中断しました: {err}（Ctrl+Z で実行前に戻せます）")
             }
         }
-        self.last_macro = steps;
     }
 
     fn apply_key(&mut self, key: KeyEvent, stop: &AtomicBool) -> bool {
@@ -539,6 +627,7 @@ impl Editor {
                 }
                 self.message = format!("1〜{} の行番号を入力してください", buf.line_count());
             }
+            Action::SaveMacro => self.save_macro(&input),
             Action::Close | Action::Quit => {}
         }
     }
@@ -561,6 +650,176 @@ impl Editor {
             }
         }
     }
+}
+
+/// マクロを実行するときの本体。キーと同じ働きのコマンドは、そのキーとして流す。
+struct TuiHost<'a> {
+    editor: &'a mut Editor,
+    stop: &'a AtomicBool,
+    /// `editor.select_begin()` の後（移動で選択を広げる）
+    select: bool,
+}
+
+impl MacroHost for TuiHost<'_> {
+    fn execute(&mut self, id: &str, args: &[Value]) -> Result<Value, String> {
+        if self.editor.help {
+            return Err("ヘルプの表示中は実行できません".into());
+        }
+        let spec = api::command(id).ok_or_else(|| format!("コマンド {id} はありません"))?;
+        if let Some(key) = spec.key {
+            let mut event = tui_key(key).ok_or_else(|| format!("キー {key} を読めません"))?;
+            if self.select && id.starts_with("cursor.") {
+                event.modifiers |= KeyModifiers::SHIFT;
+            }
+            let times = if spec.has_count() {
+                api::int_arg(args, 0).max(0)
+            } else {
+                1
+            };
+            for _ in 0..times {
+                self.editor.apply_key(event, self.stop);
+            }
+            return Ok(Value::Unit);
+        }
+        let editor = &mut *self.editor;
+        match id {
+            "input.key" => {
+                let key = api::str_arg(args, 0);
+                let event = tui_key(key).ok_or_else(|| format!("キー {key} を読めません"))?;
+                editor.apply_key(event, self.stop);
+                return Ok(Value::Unit);
+            }
+            "edit.insert" => {
+                editor.apply_paste(api::str_arg(args, 0));
+                return Ok(Value::Unit);
+            }
+            "ui.message" => {
+                editor.message = api::str_arg(args, 0).to_owned();
+                return Ok(Value::Unit);
+            }
+            _ => {}
+        }
+        if editor.prompt.is_some() {
+            return Err(format!(
+                "{} は入力欄を開いている間は使えません",
+                spec.method
+            ));
+        }
+        let buffer = editor.buffer_mut();
+        match id {
+            "select.begin" => {
+                buffer.begin_selection_if_none();
+                self.select = true;
+                Ok(Value::Unit)
+            }
+            "edit.delete_line" => {
+                buffer.delete_current_line();
+                Ok(Value::Unit)
+            }
+            "edit.duplicate_line" => {
+                buffer.duplicate_line();
+                Ok(Value::Unit)
+            }
+            _ => {
+                if id == "select.clear" {
+                    self.select = false;
+                }
+                vz_macro::buffer::buffer_command(buffer, id, args)
+                    .unwrap_or_else(|| Err(format!("{} は端末モードでは使えません", spec.method)))
+            }
+        }
+    }
+
+    fn message(&mut self, text: &str) {
+        self.editor.message = text.to_owned();
+    }
+}
+
+/// 端末のキーを、マクロに記録する操作にする（文字は入力、ほかはキーの文字列）。
+fn macro_step(key: KeyEvent) -> Option<Step> {
+    use KeyCode::*;
+    let mods = key.modifiers;
+    let name = match key.code {
+        Char(c) if (mods - KeyModifiers::SHIFT).is_empty() && !c.is_control() => {
+            return Some(Step::Text(c.to_string()));
+        }
+        Char(' ') => "Space".to_owned(),
+        Char(c) => c.to_uppercase().collect(),
+        Up => "Up".into(),
+        Down => "Down".into(),
+        Left => "Left".into(),
+        Right => "Right".into(),
+        Home => "Home".into(),
+        End => "End".into(),
+        PageUp => "PageUp".into(),
+        PageDown => "PageDown".into(),
+        Enter => "Enter".into(),
+        Backspace => "Backspace".into(),
+        Delete => "Delete".into(),
+        Insert => "Insert".into(),
+        Tab | BackTab => "Tab".into(),
+        Esc => "Escape".into(),
+        F(n) => format!("F{n}"),
+        _ => return None,
+    };
+    let shift = mods.contains(KeyModifiers::SHIFT) || key.code == BackTab;
+    Some(Step::Key(record::key_name(
+        mods.contains(KeyModifiers::CONTROL),
+        shift,
+        mods.contains(KeyModifiers::ALT),
+        &name,
+    )))
+}
+
+/// キーの文字列（`Ctrl+Home`）を端末のキーにする。
+fn tui_key(text: &str) -> Option<KeyEvent> {
+    use KeyCode::*;
+    let chord = record::parse_key(text)?;
+    let name = chord.key.strip_prefix("Arrow").unwrap_or(chord.key);
+    let code = match name {
+        "Up" => Up,
+        "Down" => Down,
+        "Left" => Left,
+        "Right" => Right,
+        "Home" => Home,
+        "End" => End,
+        "PageUp" => PageUp,
+        "PageDown" => PageDown,
+        "Enter" => Enter,
+        "Backspace" => Backspace,
+        "Delete" => Delete,
+        "Insert" => Insert,
+        "Tab" if chord.shift => BackTab,
+        "Tab" => Tab,
+        "Escape" | "Esc" => Esc,
+        "Space" => Char(' '),
+        _ => match name.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()) {
+            Some(n) => F(n),
+            None => {
+                let mut chars = name.chars();
+                let c = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                Char(if chord.shift && !chord.ctrl && !chord.alt {
+                    c.to_ascii_uppercase()
+                } else {
+                    c.to_ascii_lowercase()
+                })
+            }
+        },
+    };
+    let mut mods = KeyModifiers::NONE;
+    for (on, m) in [
+        (chord.ctrl, KeyModifiers::CONTROL),
+        (chord.shift, KeyModifiers::SHIFT),
+        (chord.alt, KeyModifiers::ALT),
+    ] {
+        if on {
+            mods |= m;
+        }
+    }
+    Some(KeyEvent::new(code, mods))
 }
 
 fn is_macro_editing_key(key: KeyEvent) -> bool {
@@ -755,6 +1014,110 @@ mod tests {
         editor.key(alt_l, &stop);
         assert_eq!(editor.documents.len(), 2);
         assert_eq!(editor.buffer_mut().line(0), "bあbあb");
+        assert_eq!(
+            editor.last_macro.as_ref().map(|m| m.script.as_str()),
+            Some("editor.insert(\"あb\");\n")
+        );
+        // 2 回分の実行は、それぞれ Undo 1 回で戻る
+        let undo = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        editor.key(undo, &stop);
+        assert_eq!(editor.buffer_mut().line(0), "bあb");
+    }
+
+    #[test]
+    fn macro_records_keys_as_script_and_saves_to_shared_file() {
+        let stop = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("vz_tui_macro_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join("macros2.ini");
+        let mut editor = Editor::new(Vec::new());
+        editor.use_macro_file(Some(file.clone()), || false);
+        editor.paste("abc\ndef");
+        editor.buffer_mut().set_cursor(0, 0);
+        let press = |editor: &mut Editor, code, mods| {
+            editor.key(KeyEvent::new(code, mods), &stop);
+        };
+        use KeyCode::*;
+        use KeyModifiers as Mods;
+        press(&mut editor, Char('m'), Mods::ALT);
+        press(&mut editor, Home, Mods::NONE);
+        press(&mut editor, Char('-'), Mods::NONE);
+        press(&mut editor, Down, Mods::NONE);
+        press(&mut editor, End, Mods::SHIFT);
+        press(&mut editor, Char('m'), Mods::ALT);
+        // 名前を入れて保存する
+        assert!(matches!(
+            editor.prompt.as_ref().map(|p| &p.action),
+            Some(Action::SaveMacro)
+        ));
+        editor.paste("行頭");
+        press(&mut editor, Enter, Mods::NONE);
+        let list = MacroList::load_from(&file);
+        assert_eq!(list.current.as_deref(), Some("行頭"));
+        assert_eq!(
+            list.macros[0].script,
+            "editor.move_home();\neditor.insert(\"-\");\neditor.move_down();\neditor.key(\"Shift+End\");\n"
+        );
+        // 新しい起動でも、保存したマクロを実行できる
+        let mut other = Editor::new(Vec::new());
+        other.use_macro_file(Some(file.clone()), || false);
+        other.paste("xy\nzw");
+        other.buffer_mut().set_cursor(0, 1);
+        press(&mut other, Char('l'), Mods::ALT);
+        assert_eq!(other.buffer_mut().line(0), "-xy");
+        assert_eq!(other.buffer_mut().selected_text().as_deref(), Some("w"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn macro_script_commands_and_escape_stop() {
+        let stop = AtomicBool::new(false);
+        let mut editor = Editor::new(Vec::new());
+        editor.paste("foo\nbar");
+        editor.last_macro = Some(CurrentMacro {
+            name: String::new(),
+            script: "editor.goto_line(2); editor.select_begin(); editor.move_end(); \
+                     editor.message(editor.selected_text() + editor.line_count());"
+                .into(),
+        });
+        editor.play_macro(&stop);
+        assert_eq!(editor.message, "bar2");
+        // 無限ループは ESC（停止の確認）で止まる
+        editor.last_macro = Some(CurrentMacro {
+            name: "loop".into(),
+            script: "editor.insert(\"!\"); loop {}".into(),
+        });
+        // 何度か確かめた後に ESC が押されたことにする（insert の後）
+        static CHECKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        editor.escape_pressed = || CHECKS.fetch_add(1, Ordering::Relaxed) >= 5;
+        editor.play_macro(&stop);
+        assert!(
+            editor.message.contains("ESC で停止しました"),
+            "{}",
+            editor.message
+        );
+        assert_eq!(editor.buffer_mut().line(1), "!");
+        editor.key(
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL),
+            &stop,
+        );
+        assert_eq!(editor.buffer_mut().line(1), "bar");
+        assert_eq!(
+            tui_key("Ctrl+Shift+Home"),
+            Some(KeyEvent::new(
+                KeyCode::Home,
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            ))
+        );
+        assert_eq!(
+            tui_key("Shift+a"),
+            Some(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT))
+        );
+        assert_eq!(
+            tui_key("Ctrl+ArrowLeft"),
+            Some(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL))
+        );
+        assert_eq!(tui_key("Ctrl+Nothing"), None);
     }
 
     #[test]

@@ -55,6 +55,7 @@ crossterm = { version = "0.29", default-features = false, features = ["events", 
 signal-hook = "0.3"
 unicode-width.workspace = true
 vz-core.workspace = true
+vz-macro.workspace = true
 
 # build.rs で Windows の exe にアイコン（assets/vzeditor.ico）と、ビルド日時（About の Build At）を埋め込む
 [build-dependencies]

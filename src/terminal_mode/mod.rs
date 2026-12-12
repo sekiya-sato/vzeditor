@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind,
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind,
     KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
@@ -79,6 +79,17 @@ impl Drop for Terminal {
     }
 }
 
+/// マクロの再生中: 届いている入力に ESC があれば true（ほかの入力は捨てる）。
+fn escape_pressed() -> bool {
+    let mut escape = false;
+    while event::poll(Duration::ZERO).unwrap_or(false) {
+        if let Ok(Event::Key(key)) = event::read() {
+            escape |= key.code == KeyCode::Esc && key.kind != KeyEventKind::Release;
+        }
+    }
+    escape
+}
+
 pub(super) fn run(paths: Vec<PathBuf>) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(io::Error::other("標準入力と標準出力に対話端末が必要です"));
@@ -90,6 +101,7 @@ pub(super) fn run(paths: Vec<PathBuf>) -> io::Result<()> {
     }
     let _terminal = Terminal::enter()?;
     let mut editor = Editor::new(paths);
+    editor.use_macro_file(vz_macro::store::macros_path(), escape_pressed);
     let mut redraw = true;
     while !stop.load(Ordering::Relaxed) {
         redraw |= editor.buffer_mut().poll();

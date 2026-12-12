@@ -43,13 +43,15 @@ pub(super) const HELP: &[&str] = &[
     "Ctrl+J / Alt+J / Ctrl+G 行ジャンプ（先頭行は 1）",
     "入力欄は Backspace で文字を消す、Enter で確定、Esc で中止",
     "",
-    "キーマクロ",
+    "マクロ（Rhai スクリプト。GUI と共通の一覧）",
     "Ctrl+Shift+M / Alt+M 記録開始・終了（記録中は REC）",
-    "Ctrl+Shift+L / Alt+L 再生",
-    "編集・移動・選択・検索・置換・行ジャンプを記録",
+    "記録の終了時に名前を入れると保存（空なら保存しない）",
+    "Ctrl+Shift+L / Alt+L 実行（GUI で読み込んだマクロも実行）",
+    "記録は editor.move_home(); のようなスクリプトになる",
+    "実行中は Esc で停止。実行した変更は Ctrl+Z 1 回で戻る",
     "端末からの貼り付けは入力文字列を記録",
-    "Ctrl+V は再生時の端末モード内クリップボードを使用",
-    "最後に記録したマクロを起動中に繰り返し再生できる",
+    "Ctrl+V は実行時の端末モード内クリップボードを使用",
+    "一覧・編集は GUI の Ctrl+L から",
 ];
 
 pub(super) fn draw(editor: &mut Editor) -> io::Result<usize> {
