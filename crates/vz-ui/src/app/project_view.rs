@@ -167,11 +167,19 @@ mod tests {
             |ctx| app.render_filer_modal(ctx),
         );
         assert!(
-            matches!(app.filer_modal, Some(FilerModal::ConfirmProjectReplace { ref path, .. }) if path == &file)
+            matches!(app.filer_modal, Some(FilerModal::ConfirmProjectReplace { target: ProjectTarget::File(ref path), .. }) if path == &file)
         );
         assert_eq!(app.cur_buf().text_lines()[0], "未保存");
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// プロジェクトタブの右に開くもの。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ProjectTarget {
+    File(PathBuf),
+    /// 新規（無題。Ctrl+N・F2）
+    Untitled,
 }
 
 /// ツリーの操作（描画の後でまとめて実行する）。
@@ -582,24 +590,48 @@ impl VzEditorApp {
         let Some(idx) = self.project_slot_idx() else {
             return;
         };
+        self.replace_project_or_confirm(idx, ProjectTarget::File(path));
+    }
+
+    /// Ctrl+N・F2（プロジェクトタブ）: 新しいタブを作らず、右のエディターを新規（無題）にする。未保存なら確認する。
+    pub(super) fn project_new_untitled(&mut self) {
+        let Some(idx) = self.project_slot_idx() else {
+            return;
+        };
+        self.replace_project_or_confirm(idx, ProjectTarget::Untitled);
+    }
+
+    /// 右のバッファが未保存なら差し替えの確認を出し、そうでなければ差し替える。
+    fn replace_project_or_confirm(&mut self, idx: usize, target: ProjectTarget) {
         self.active_buf = idx;
         if self.buffers[idx].buffer.dirty {
             let name = self.buffers[idx].buffer.display_name();
-            self.filer_modal = Some(FilerModal::ConfirmProjectReplace { path, name });
+            self.filer_modal = Some(FilerModal::ConfirmProjectReplace { target, name });
             return;
         }
-        self.load_into_project(path);
+        self.load_project_target(target);
     }
 
     /// 「保存して開く」: 保存し、保存できたら開く。無題なら保存先を尋ねる。
-    pub(super) fn save_and_open_in_project(&mut self, path: PathBuf) {
+    pub(super) fn save_and_open_in_project(&mut self, target: ProjectTarget) {
         let Some(idx) = self.project_slot_idx() else {
             return;
         };
         self.active_buf = idx;
-        self.project_open_after_save = Some(path);
+        self.project_open_after_save = Some(target);
         self.trigger_save();
         self.continue_project_open();
+    }
+
+    /// 右のエディターをファイル・新規（無題）に差し替える。
+    pub(super) fn load_project_target(&mut self, target: ProjectTarget) {
+        match target {
+            ProjectTarget::File(path) => self.load_into_project(path),
+            ProjectTarget::Untitled => {
+                self.replace_project_buffer(TextBuffer::new());
+                self.status_message = "新規（無題）: プロジェクトタブで編集します".to_string();
+            }
+        }
     }
 
     /// 保存の完了を待ってから開く。保存できなかった・取り消したときは開かずにやめる。
@@ -617,39 +649,47 @@ impl VzEditorApp {
         if self.buffers[idx].huge.is_saving() {
             return;
         }
-        let Some(path) = self.project_open_after_save.take() else {
+        let Some(target) = self.project_open_after_save.take() else {
             return;
         };
         if !self.buffers[idx].buffer.dirty {
             self.active_buf = idx;
-            self.load_into_project(path);
+            self.load_project_target(target);
         }
     }
 
     /// プロジェクトタブのバッファを `path` の内容に差し替える（ツリーとタブの識別は残す）。
     pub(super) fn load_into_project(&mut self, path: PathBuf) {
-        let Some(idx) = self.project_slot_idx() else {
+        if self.project_slot_idx().is_none() {
             return;
-        };
+        }
         match TextBuffer::from_file(&path) {
             Ok(buf) => {
                 self.record_file_history(&path, buf.encoding);
-                let old = &mut self.buffers[idx];
-                let mut slot = BufferSlot::new(buf);
-                slot.tab_id = old.tab_id;
-                slot.project = old.project.take();
-                *old = slot;
-                self.active_buf = idx;
-                self.mode = AppMode::Editor;
-                self.ime_preedit.clear();
-                self.need_scroll_to_cursor = true;
-                self.mark_md_scroll_dirty();
+                self.replace_project_buffer(buf);
                 self.status_message = format!("開きました: {}", path.display());
             }
             Err(e) => {
                 self.status_message = format!("読み込みエラー: {e}");
             }
         }
+    }
+
+    /// プロジェクトタブのバッファを `buf` に差し替える（ツリーとタブの識別は残す）。
+    fn replace_project_buffer(&mut self, buf: TextBuffer) {
+        let Some(idx) = self.project_slot_idx() else {
+            return;
+        };
+        let old = &mut self.buffers[idx];
+        let mut slot = BufferSlot::new(buf);
+        slot.tab_id = old.tab_id;
+        slot.project = old.project.take();
+        *old = slot;
+        self.active_buf = idx;
+        self.mode = AppMode::Editor;
+        self.ime_preedit.clear();
+        self.need_scroll_to_cursor = true;
+        self.mark_md_scroll_dirty();
     }
 
     /// 新規作成の後: ツリーを読み直し、作った項目を見せて選ぶ。

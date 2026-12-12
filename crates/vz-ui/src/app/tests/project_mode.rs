@@ -49,7 +49,7 @@ fn test_project_open_file_replaces_single_buffer() {
 
     // 保存して開く: 保存してから b に差し替える
     app.filer_modal = None;
-    app.save_and_open_in_project(b.clone());
+    app.save_and_open_in_project(project_view::ProjectTarget::File(b.clone()));
     assert_eq!(fs::read_to_string(&a).unwrap(), "xaaa");
     assert_eq!(app.cur_buf().file_path.as_deref(), Some(b.as_path()));
     assert_eq!(app.buffers.len(), 2);
@@ -299,5 +299,61 @@ fn test_session_restores_project_tab() {
     assert!(app3.buffers[idx].buffer.file_path.is_none());
     assert!(!app3.buffers[idx].buffer.dirty);
     assert!(!app3.project_line_numbers);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_ctrl_n_in_project_tab_makes_untitled_without_new_tab() {
+    let dir = fresh_test_dir("vz_project_ctrl_n");
+    let a = dir.join("a.txt");
+    fs::write(&a, "aaa").unwrap();
+    let mut app = make_test_app();
+    app.open_project(dir.clone());
+    let project_tab = app.cur_slot().tab_id;
+    app.project_open_file(a.clone());
+
+    // 保存済みなら、タブを増やさずに右のエディターを無題にする
+    press(&mut app, Key::N, mods(true, false));
+    assert_eq!(app.buffers.len(), 2);
+    assert_eq!(app.cur_slot().tab_id, project_tab);
+    assert!(app.cur_slot().project.is_some());
+    assert!(app.cur_buf().file_path.is_none());
+
+    // 未保存なら確認を出し、「保存せずに開く」で無題に差し替える（F2 も同じ）
+    app.project_open_file(a.clone());
+    app.cur_buf_mut().insert_text("x");
+    press(&mut app, Key::F2, mods(false, false));
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmProjectReplace {
+            target: project_view::ProjectTarget::Untitled,
+            ..
+        })
+    ));
+    assert_eq!(app.cur_buf().file_path.as_deref(), Some(a.as_path()));
+    // 確認を出したフレームの Ctrl+N を「保存せずに開く (N)」と取り違えない
+    let ctx = egui::Context::default();
+    let ctrl = mods(true, false);
+    let _ = ctx.run(
+        egui::RawInput {
+            events: vec![key_with(Key::N, ctrl)],
+            modifiers: ctrl,
+            ..Default::default()
+        },
+        |ctx| app.render_filer_modal(ctx),
+    );
+    assert!(app.filer_modal.is_some());
+    assert!(app.cur_buf().dirty);
+    app.filer_modal = None;
+    app.load_project_target(project_view::ProjectTarget::Untitled);
+    assert!(app.cur_buf().file_path.is_none());
+    assert!(!app.cur_buf().dirty);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "aaa");
+    assert_eq!(app.buffers.len(), 2);
+
+    // 通常のタブの Ctrl+N は今までどおり新しいタブ
+    app.switch_buffer_to(0);
+    press(&mut app, Key::N, mods(true, false));
+    assert_eq!(app.buffers.len(), 3);
     fs::remove_dir_all(&dir).unwrap();
 }

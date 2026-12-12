@@ -382,9 +382,9 @@ enum FilerModal {
         buf_idx: usize,
         name: String,
     },
-    /// プロジェクトタブの未保存のファイルを、ツリーで選んだ path に差し替える前の確認
+    /// プロジェクトタブの未保存のファイルを、ツリーで選んだファイル・新規（Ctrl+N）に差し替える前の確認
     ConfirmProjectReplace {
-        path: PathBuf,
+        target: project_view::ProjectTarget,
         name: String,
     },
     FindProjectFile(project_view::ProjectFileSearch),
@@ -638,7 +638,7 @@ pub struct VzEditorApp {
     /// プロジェクトタブから Alt+E で戻るタブ（tab_id）
     project_return_tab: Option<usize>,
     /// プロジェクトタブで「保存して開く」の保存完了を待っているファイル
-    project_open_after_save: Option<PathBuf>,
+    project_open_after_save: Option<project_view::ProjectTarget>,
 }
 
 /// 起動時に戻す状態。

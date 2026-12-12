@@ -19,7 +19,7 @@ impl VzEditorApp {
         modal_window(ctx, title, TEXT_CYAN).show(ctx, |ui| {
                 let rows: &[(&str, &str)] = match self.mode {
                     AppMode::Editor => &[
-                        ("Ctrl+N・F2 / Ctrl+O", "新規作成 / 開く"),
+                        ("Ctrl+N・F2 / Ctrl+O", "新規作成 (プロジェクトタブは右のエディターを無題に) / 開く"),
                         ("Ctrl+S / Ctrl+Shift+S", "上書き保存 / 名前を付けて保存"),
                         ("Ctrl+W / Shift+F4", "ファイルを閉じる"),
                         ("Ins", "挿入 / 上書きの切替 (上書き時はカーソルが下半分)"),
@@ -716,16 +716,21 @@ impl VzEditorApp {
                 keep_modal = self.render_favorite_projects(ctx, selected, open_failed);
             }
 
-            FilerModal::ConfirmProjectReplace { path, name } => {
+            FilerModal::ConfirmProjectReplace { target, name } => {
                 let mut do_save_open = false;
                 let mut do_open = false;
                 let mut do_cancel = false;
                 modal_window(ctx, "ファイルを切り替える確認", TEXT_AMBER).show(ctx, |ui| {
+                let opening = match target {
+                    project_view::ProjectTarget::File(path) => {
+                        format!("「{}」", file_name_or_path(path))
+                    }
+                    project_view::ProjectTarget::Untitled => "新規（無題）".to_string(),
+                };
                     ui.set_min_width(380.0);
                     ui.label(
                         egui::RichText::new(format!(
-                            "「{name}」には未保存の変更があります。保存してから「{}」を開きますか？",
-                            file_name_or_path(path)
+                            "「{name}」には未保存の変更があります。保存してから{opening}を開きますか？"
                         ))
                         .font(FontId::monospace(13.5))
                         .color(TEXT_AMBER),
@@ -733,12 +738,16 @@ impl VzEditorApp {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if ui.add(primary_button("保存して開く (Enter / Y)")).clicked()
-                            || ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Y))
+                            || ui.input(|i| {
+                                // 開いたフレームの Ctrl+N（新規）を「N」と取り違えないよう、修飾キーなしだけ
+                                i.modifiers.is_none()
+                                    && (i.key_pressed(Key::Enter) || i.key_pressed(Key::Y))
+                            })
                         {
                             do_save_open = true;
                         }
                         if ui.button("保存せずに開く (N)").clicked()
-                            || ui.input(|i| i.key_pressed(Key::N))
+                            || ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::N))
                         {
                             do_open = true;
                         }
@@ -751,10 +760,10 @@ impl VzEditorApp {
                 });
                 if do_save_open {
                     keep_modal = false;
-                    self.save_and_open_in_project(std::mem::take(path));
+                    self.save_and_open_in_project(target.clone());
                 } else if do_open {
                     keep_modal = false;
-                    self.load_into_project(std::mem::take(path));
+                    self.load_project_target(target.clone());
                 } else if do_cancel {
                     keep_modal = false;
                     self.status_message = "ファイルの切り替えをキャンセルしました".to_string();
