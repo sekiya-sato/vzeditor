@@ -634,6 +634,19 @@ pub const COMMANDS: &[CommandSpec] = &[
         "for f in editor.open_files() { print(f); }"
     ),
     cmd!(
+        "file.switch",
+        "switch_file",
+        [Arg {
+            name: "name",
+            ty: ValueType::Str,
+            default: ArgDefault::Required
+        }],
+        Bool,
+        None,
+        "開いているファイルに切り替える（ファイル名・フルパスの一致、無ければ部分一致。大文字小文字は区別しない）。無ければ false",
+        "if editor.switch_file(\"memo.txt\") { editor.move_bottom(); }"
+    ),
+    cmd!(
         "query.is_modified",
         "is_modified",
         [],

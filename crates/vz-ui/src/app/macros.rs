@@ -280,6 +280,17 @@ impl VzEditorApp {
             _ if self.mode != AppMode::Editor => {
                 Err(format!("{} はエディター画面で使います", spec.method))
             }
+            "file.switch" => {
+                let found = vz_macro::buffer::find_buffer(
+                    self.buffers.iter().map(|slot| &slot.buffer),
+                    api::str_arg(args, 0),
+                );
+                if let Some(idx) = found {
+                    self.select_mode = false;
+                    self.switch_buffer_to(idx);
+                }
+                Ok(Value::Bool(found.is_some()))
+            }
             "select.begin" => {
                 self.cur_buf_mut().begin_selection_if_none();
                 self.select_mode = true;
@@ -1151,6 +1162,10 @@ const RHAI_BASICS: &[(&str, &str)] = &[
     (
         "条件",
         "if editor.file_ext() == \"md\" { } else if editor.cursor_line() > 10 { }",
+    ),
+    (
+        "切り替え",
+        "if editor.switch_file(\"memo.txt\") { editor.move_bottom(); }",
     ),
     (
         "繰り返し",

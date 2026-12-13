@@ -426,6 +426,8 @@ impl MacroHost for TrialHost {
             }
             "ui.message" => Ok(Value::Unit),
             "query.open_files" => Ok(crate::buffer::open_files(std::iter::once(&self.buf))),
+            // 試しの文書は 1 つだけなので、切り替え先は無い
+            "file.switch" => Ok(Value::Bool(false)),
             "select.begin" => {
                 self.buf.begin_selection_if_none();
                 self.select = true;

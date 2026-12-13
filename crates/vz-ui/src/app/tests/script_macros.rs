@@ -343,3 +343,37 @@ fn test_check_button_warns_without_touching_document() {
     assert!(warnings[1].message.contains("無限ループ"));
     assert_eq!(app.cur_buf().text_lines()[..2], ["a", "b"]);
 }
+
+#[test]
+fn test_macro_switches_buffer_by_file_name() {
+    let mut app = make_sakura_app("x\n");
+    let mut named = |path: &str, text: &str| {
+        let mut buf = TextBuffer::from_lines(vec![text.to_owned()]);
+        buf.file_path = Some(PathBuf::from(path));
+        app.buffers.push(BufferSlot::new(buf));
+    };
+    named("work/dir-commic.txt", "dir");
+    named("work/memo.txt", "memo");
+    app.switch_buffer_to(1);
+    let script = r#"
+        if editor.file_name() == "dir-commic.txt" {
+            if editor.switch_file("memo.txt") && editor.file_name() == "memo.txt" {
+                editor.move_end();
+                editor.insert(" ok");
+            }
+            if !editor.switch_file("none.txt") { editor.insert("!"); }
+            editor.switch_file("commic");
+        }
+    "#;
+    save_script(&mut app, "switch", script);
+    app.load_and_run_macro(0, 1);
+    wait_macro(&mut app);
+    assert_eq!(app.buffers[2].buffer.text_lines()[0], "memo ok!");
+    assert_eq!(app.active_buf, 1);
+    // 名前が違えば何もしない
+    app.switch_buffer_to(0);
+    app.load_and_run_macro(0, 1);
+    wait_macro(&mut app);
+    assert_eq!(app.active_buf, 0);
+    assert_eq!(app.buffers[2].buffer.text_lines()[0], "memo ok!");
+}

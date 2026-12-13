@@ -710,6 +710,17 @@ impl MacroHost for TuiHost<'_> {
                 spec.method
             ));
         }
+        if id == "file.switch" {
+            let found = vz_macro::buffer::find_buffer(
+                editor.documents.iter().map(|doc| &doc.buffer),
+                api::str_arg(args, 0),
+            );
+            if let Some(index) = found {
+                editor.current = index;
+                self.select = false;
+            }
+            return Ok(Value::Bool(found.is_some()));
+        }
         let buffer = editor.buffer_mut();
         match id {
             "select.begin" => {
@@ -1123,6 +1134,28 @@ mod tests {
             Some(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL))
         );
         assert_eq!(tui_key("Ctrl+Nothing"), None);
+    }
+
+    #[test]
+    fn macro_switches_document_by_file_name() {
+        let stop = AtomicBool::new(false);
+        let mut editor = Editor::new(Vec::new());
+        editor.key(
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+            &stop,
+        );
+        editor.documents[0].buffer.file_path = Some(PathBuf::from("dir-commic.txt"));
+        editor.documents[1].buffer.file_path = Some(PathBuf::from("memo.txt"));
+        editor.current = 0;
+        editor.last_macro = Some(CurrentMacro {
+            name: String::new(),
+            script: "if editor.file_name() == \"dir-commic.txt\" && editor.switch_file(\"memo\") \
+                     { editor.message(editor.file_name() + editor.switch_file(\"x.txt\")); }"
+                .into(),
+        });
+        editor.play_macro(&stop);
+        assert_eq!(editor.message, "memo.txtfalse");
+        assert_eq!(editor.current, 1);
     }
 
     #[test]

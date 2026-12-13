@@ -40,6 +40,37 @@ pub fn open_files<'a>(buffers: impl Iterator<Item = &'a TextBuffer>) -> Value {
     )
 }
 
+/// `file.switch` で切り替える文書の番号。フルパス・ファイル名の一致（大文字小文字を区別しない）、
+/// ファイル名の部分一致、フルパスの部分一致の順に、タブの順で最初のものを選ぶ。
+pub fn find_buffer<'a>(
+    buffers: impl Iterator<Item = &'a TextBuffer>,
+    pattern: &str,
+) -> Option<usize> {
+    let pattern = pattern.to_lowercase();
+    if pattern.is_empty() {
+        return None;
+    }
+    let names: Vec<(String, String)> = buffers
+        .map(|b| {
+            let path = b.file_path.as_deref();
+            (
+                file_info(path, "query.file_path").to_lowercase(),
+                file_info(path, "query.file_name").to_lowercase(),
+            )
+        })
+        .collect();
+    (0..3).find_map(|step| {
+        names.iter().position(|(path, name)| {
+            !name.is_empty()
+                && match step {
+                    0 => *path == pattern || *name == pattern,
+                    1 => name.contains(&pattern),
+                    _ => path.contains(&pattern),
+                }
+        })
+    })
+}
+
 /// ファイルのパス・名前・フォルダ（`query.file_*`・`query.dir_name`）。無題は空。
 /// Windows の `\\?\` は外して見せる。
 fn file_info(path: Option<&Path>, id: &str) -> String {
@@ -252,6 +283,29 @@ mod tests {
         assert_eq!(file_info(Some(path), "query.dir_name"), "work");
         let unc = Path::new(r"\\?\UNC\server\share\b.md");
         assert_eq!(file_info(Some(unc), "query.file_dir"), r"\\server\share\");
+    }
+
+    #[test]
+    fn test_find_buffer_prefers_exact_then_partial() {
+        let named = |path: &str| {
+            let mut buf = TextBuffer::new();
+            buf.file_path = Some(PathBuf::from(path));
+            buf
+        };
+        let bufs = [
+            TextBuffer::new(),
+            named("work/old-memo.txt"),
+            named("work/memo.txt"),
+            named("docs/dir-commic.txt"),
+        ];
+        let find = |p: &str| find_buffer(bufs.iter(), p);
+        assert_eq!(find("memo.txt"), Some(2));
+        assert_eq!(find("MEMO.TXT"), Some(2));
+        assert_eq!(find("memo"), Some(1));
+        assert_eq!(find("commic"), Some(3));
+        assert_eq!(find("docs"), Some(3));
+        assert_eq!(find("none.txt"), None);
+        assert_eq!(find(""), None);
     }
 
     #[test]

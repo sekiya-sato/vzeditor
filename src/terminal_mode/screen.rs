@@ -50,6 +50,8 @@ pub(super) const HELP: &[&str] = &[
     "記録は editor.move_home(); のようなスクリプトになる",
     "実行中は Esc で停止。実行した変更は Ctrl+Z 1 回で戻る",
     "端末からの貼り付けは入力文字列を記録",
+    "if editor.file_name() == \"a.txt\" { } で条件分岐",
+    "editor.switch_file(\"memo\") で文書を切り替え（成否を返す）",
     "Ctrl+V は実行時の端末モード内クリップボードを使用",
     "一覧・編集は GUI の Ctrl+L から",
 ];
