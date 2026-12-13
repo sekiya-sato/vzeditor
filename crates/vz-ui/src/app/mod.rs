@@ -421,7 +421,7 @@ enum FilerModal {
         /// 表示した時刻（直後の打鍵で答えてしまわないようにする）
         shown: std::time::Instant,
     },
-    /// 印刷の確認（プリンター・向き・文字サイズ・ページ番号を変えられる）。pages は今の設定でのページ数（None = 大きすぎる）
+    /// 印刷の確認（プリンター・向き・文字サイズ・ページ番号・ヘッダーを変えられる）。pages は今の設定でのページ数（None = 大きすぎる）
     ConfirmPrint {
         /// 使えるプリンター（1 つ以上）と、選んでいる番号
         printers: Vec<String>,
@@ -604,7 +604,7 @@ pub struct VzEditorApp {
     /// 長い行をウィンドウ幅で折り返して表示する（Alt+W）
     word_wrap: bool,
     syntax_highlight: bool,
-    /// 印刷の設定（向き・文字サイズ・ページ番号。確認ダイアログで変え、settings.ini に保存する）
+    /// 印刷の設定（向き・文字サイズ・ページ番号・ヘッダー。確認ダイアログで変え、settings.ini に保存する）
     print_setup: PageSetup,
     /// このプロセスで最後に印刷したプリンター（次の印刷ダイアログで最初に選ぶ）
     print_printer: Option<String>,
@@ -770,6 +770,7 @@ impl VzEditorApp {
                 },
                 font_pt: settings.print_font_size,
                 page_numbers: settings.print_page_numbers,
+                header: settings.print_header,
             }
             .clamped(),
             print_printer: None,

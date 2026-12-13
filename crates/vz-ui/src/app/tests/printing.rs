@@ -62,6 +62,17 @@ fn test_print_layout_uses_current_buffer_and_setup() {
 }
 
 #[test]
+fn test_print_layout_without_header() {
+    let mut app = make_sakura_app("1\n2\n3\n");
+    assert!(app.print_setup.header);
+    app.print_setup.header = false;
+    let doc = app.layout_for_print().unwrap();
+    // ファイル名と日時を省き、ページ番号だけ残る
+    assert_eq!(doc.header_items(0), vec![doc.header_items(0)[0].clone()]);
+    assert_eq!(doc.header_items(0)[0].1, "1 / 1");
+}
+
+#[test]
 fn test_print_layout_in_markdown_view_uses_view_image() {
     use vz_print::{PrintItem, PrintPage};
     let mut app = make_test_app();

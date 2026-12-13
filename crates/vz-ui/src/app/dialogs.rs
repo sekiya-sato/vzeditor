@@ -137,7 +137,7 @@ impl VzEditorApp {
                     ("検索・置換ダイアログの Enter / Shift+Enter", "次 / 前を検索（F3 / Shift+F3 も可）"),
                     ("Grep・行ジャンプの Enter", "Grep を開始 / 指定行へ移動"),
                     ("印刷設定の ←・→ / ↑・↓", "用紙の向きを切替 / 文字サイズを変更"),
-                    ("印刷設定の Space / A / PageUp・PageDown", "ページ番号の表示を切替 / 全ページ・指定範囲の切替 / プリンターの切替"),
+                    ("印刷設定の Space / H / A / PageUp・PageDown", "ページ番号の表示を切替 / ヘッダー（ファイル名・日時）の切替 / 全ページ・指定範囲の切替 / プリンターの切替"),
                     ("印刷設定の Enter・Y / Esc・N", "印刷 / キャンセル"),
                 ];
                 let editor_rows = if self.mode == AppMode::Editor {

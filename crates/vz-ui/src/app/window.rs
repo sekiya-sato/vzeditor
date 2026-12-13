@@ -55,6 +55,7 @@ impl VzEditorApp {
             print_landscape: self.print_setup.orientation == Orientation::Landscape,
             print_font_size: self.print_setup.font_pt,
             print_page_numbers: self.print_setup.page_numbers,
+            print_header: self.print_setup.header,
             window: self.window_geometry,
             agents_view_url: self.agents_view_url.clone(),
             agents_panel_height: self.agents_panel_height,

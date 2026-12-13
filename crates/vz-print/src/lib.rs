@@ -54,12 +54,14 @@ impl Orientation {
     }
 }
 
-/// 印刷の設定（向き・本文の文字サイズ・ページ番号の有無）。
+/// 印刷の設定（向き・本文の文字サイズ・ページ番号とヘッダーの有無）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageSetup {
     pub orientation: Orientation,
     pub font_pt: u8,
     pub page_numbers: bool,
+    /// ヘッダーにファイル名と印刷日時を出す
+    pub header: bool,
 }
 
 impl Default for PageSetup {
@@ -68,6 +70,7 @@ impl Default for PageSetup {
             orientation: Orientation::Portrait,
             font_pt: DEFAULT_FONT_PT,
             page_numbers: true,
+            header: true,
         }
     }
 }
@@ -112,9 +115,18 @@ impl PageSetup {
         self.margin_pt() + HEADER_FONT_PT
     }
 
+    /// ヘッダー欄の高さ（ポイント）。ヘッダーもページ番号も出さなければ 0 にして本文を上に詰める。
+    pub fn header_block_pt(&self) -> f32 {
+        if self.header || self.page_numbers {
+            HEADER_BLOCK_MM * PT_PER_MM
+        } else {
+            0.0
+        }
+    }
+
     /// 本文の上端（用紙の上端から、ポイント）。
     pub fn body_top_pt(&self) -> f32 {
-        self.margin_pt() + HEADER_BLOCK_MM * PT_PER_MM
+        self.margin_pt() + self.header_block_pt()
     }
 
     /// 本文 row 行目の基準線（用紙の上端から、ポイント）。
@@ -140,7 +152,7 @@ impl PageSetup {
     /// 1 ページの行数。
     pub fn body_rows(&self) -> usize {
         let (_, h) = self.paper_pt();
-        let usable = h - 2.0 * self.margin_pt() - HEADER_BLOCK_MM * PT_PER_MM;
+        let usable = h - 2.0 * self.margin_pt() - self.header_block_pt();
         ((usable / self.line_pitch_pt()).floor() as usize).max(1)
     }
 }
@@ -328,17 +340,18 @@ impl PrintDoc {
     }
 
     /// ヘッダーに置く文字列と左端の x（ポイント）。左にファイル名、中央に印刷日時、右にページ番号。
-    /// 文字は [`HEADER_FONT_PT`] の升目で置く。
+    /// ヘッダーを出さない設定ならファイル名と印刷日時を省く。文字は [`HEADER_FONT_PT`] の升目で置く。
     pub fn header_items(&self, page_idx: usize) -> Vec<(f32, String)> {
         let (w, _) = self.setup.paper_pt();
         let m = self.setup.margin_pt();
         let cell = HEADER_FONT_PT * 0.5;
-        let date_x = (w - str_cells(&self.printed_at) as f32 * cell) / 2.0;
-        let title_max = (((date_x - m) / cell).floor() as usize).saturating_sub(2);
-        let mut items = vec![
-            (m, fit_cells_tail(&self.title, title_max)),
-            (date_x, self.printed_at.clone()),
-        ];
+        let mut items = Vec::with_capacity(3);
+        if self.setup.header {
+            let date_x = (w - str_cells(&self.printed_at) as f32 * cell) / 2.0;
+            let title_max = (((date_x - m) / cell).floor() as usize).saturating_sub(2);
+            items.push((m, fit_cells_tail(&self.title, title_max)));
+            items.push((date_x, self.printed_at.clone()));
+        }
         if let Some(label) = self.page_label(page_idx) {
             items.push((w - m - str_cells(&label) as f32 * cell, label));
         }
@@ -454,6 +467,7 @@ mod tests {
             orientation,
             font_pt,
             page_numbers: true,
+            header: true,
         }
     }
 
@@ -551,6 +565,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(doc.header_items(0).len(), 2);
+    }
+
+    #[test]
+    fn test_header_can_be_hidden() {
+        let s = PageSetup::default();
+        let v = lines(&["a"]);
+        let no_header = PageSetup { header: false, ..s };
+        let doc = layout(&v, no_header, "t", "d").unwrap();
+        // ページ番号だけ残り、欄の高さは変わらない
+        let items = doc.header_items(0);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].1, "1 / 1");
+        assert_eq!(no_header.body_rows(), s.body_rows());
+        // ページ番号も無ければヘッダーは空で、本文を上に詰める
+        let none = PageSetup {
+            header: false,
+            page_numbers: false,
+            ..s
+        };
+        let doc = layout(&v, none, "t", "d").unwrap();
+        assert!(doc.header_items(0).is_empty());
+        assert!(none.body_top_pt() < s.body_top_pt());
+        assert!(none.body_rows() > s.body_rows());
     }
 
     #[test]

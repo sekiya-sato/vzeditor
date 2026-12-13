@@ -1,7 +1,7 @@
 //! 印刷（Ctrl+P）: 確認ダイアログ、割付（`vz_print`）、裏のスレッドでの印刷（`vz_platform::print`）。
 
 use super::*;
-use vz_print::{PrintDoc, TooLarge, MAX_FONT_PT, MIN_FONT_PT};
+use vz_print::{MAX_FONT_PT, MIN_FONT_PT, PrintDoc, TooLarge};
 
 /// 印刷できないときの文言（巨大ファイル・ページ数の目安を超えたとき）
 const TOO_LARGE_MESSAGE: &str = "ファイルが大きすぎます";
@@ -134,6 +134,13 @@ impl VzEditorApp {
                 ));
                 ui.label(mono("(Space)").color(TEXT_DIM_CYAN));
             });
+            ui.horizontal(|ui| {
+                ui.add(themed_checkbox(
+                    &mut setup.header,
+                    mono("ヘッダー（ファイル名・日時）を印字する"),
+                ));
+                ui.label(mono("(H)").color(TEXT_DIM_CYAN));
+            });
             let total = pages.unwrap_or(1).max(1);
             ui.horizontal(|ui| {
                 ui.label(mono("ページ　　"));
@@ -207,6 +214,9 @@ impl VzEditorApp {
                 }
                 if i.key_pressed(Key::Space) {
                     setup.page_numbers = !setup.page_numbers;
+                }
+                if i.key_pressed(Key::H) {
+                    setup.header = !setup.header;
                 }
                 if i.key_pressed(Key::A) {
                     *range = match range {
