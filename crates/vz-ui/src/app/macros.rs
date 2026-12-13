@@ -274,6 +274,9 @@ impl VzEditorApp {
                 self.status_message = api::str_arg(args, 0).to_owned();
                 Ok(Value::Unit)
             }
+            "query.open_files" => Ok(vz_macro::buffer::open_files(
+                self.buffers.iter().map(|slot| &slot.buffer),
+            )),
             _ if self.mode != AppMode::Editor => {
                 Err(format!("{} はエディター画面で使います", spec.method))
             }
@@ -1145,7 +1148,10 @@ fn render_findings(ui: &mut egui::Ui, findings: &[Finding], stale: bool) {
 const RHAI_BASICS: &[(&str, &str)] = &[
     ("変数", "let n = 3;  n += 1;"),
     ("文字列", "let s = \"abc\" + n;  s.len()  s.contains(\"b\")"),
-    ("条件", "if editor.has_selection() { } else { }"),
+    (
+        "条件",
+        "if editor.file_ext() == \"md\" { } else if editor.cursor_line() > 10 { }",
+    ),
     (
         "繰り返し",
         "for i in 0..10 { }   while cond { }   loop { break; }",

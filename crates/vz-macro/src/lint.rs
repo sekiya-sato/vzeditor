@@ -425,6 +425,7 @@ impl MacroHost for TrialHost {
                 Ok(Value::Unit)
             }
             "ui.message" => Ok(Value::Unit),
+            "query.open_files" => Ok(crate::buffer::open_files(std::iter::once(&self.buf))),
             "select.begin" => {
                 self.buf.begin_selection_if_none();
                 self.select = true;
@@ -467,6 +468,9 @@ mod tests {
     fn test_clean_script_only_reports_trial() {
         let script = "editor.move_home();\neditor.insert(\"// \"); // 行頭へ\neditor.move_down();";
         let findings = check_script(script, lines("a\nb"), (0, 0));
+        assert_eq!(levels(&findings), [(Level::Info, None)]);
+        let script = "for f in editor.open_files() { if f == editor.file_path() { print(editor.file_name()); } }";
+        let findings = check_script(script, lines("a"), (0, 0));
         assert_eq!(levels(&findings), [(Level::Info, None)]);
         assert!(
             findings[0].message.contains("コマンド 3 回"),

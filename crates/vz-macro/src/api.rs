@@ -10,6 +10,8 @@ pub enum Value {
     Bool(bool),
     Int(i64),
     Str(String),
+    /// 文字列の配列（戻り値だけ）
+    List(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +20,7 @@ pub enum ValueType {
     Bool,
     Int,
     Str,
+    List,
 }
 
 impl ValueType {
@@ -27,6 +30,7 @@ impl ValueType {
             ValueType::Bool => "真偽",
             ValueType::Int => "整数",
             ValueType::Str => "文字列",
+            ValueType::List => "文字列の配列",
         }
     }
 
@@ -37,6 +41,7 @@ impl ValueType {
                 | (ValueType::Bool, Value::Bool(_))
                 | (ValueType::Int, Value::Int(_))
                 | (ValueType::Str, Value::Str(_))
+                | (ValueType::List, Value::List(_))
         )
     }
 }
@@ -528,6 +533,132 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         "選択中なら true",
         "if editor.has_selection() { editor.cut(); }"
+    ),
+    cmd!(
+        "query.selection_start_line",
+        "selection_start_line",
+        [],
+        Int,
+        None,
+        "選択の先頭の行（1 から。選択が無ければカーソルの行）",
+        "let a = editor.selection_start_line();"
+    ),
+    cmd!(
+        "query.selection_end_line",
+        "selection_end_line",
+        [],
+        Int,
+        None,
+        "選択の末尾の行（1 から。選択が無ければカーソルの行）",
+        "let b = editor.selection_end_line();"
+    ),
+    cmd!(
+        "query.line_length",
+        "line_length",
+        [],
+        Int,
+        None,
+        "今の行の文字数",
+        "if editor.cursor_col() > editor.line_length() { }"
+    ),
+    cmd!(
+        "query.word",
+        "word",
+        [],
+        Str,
+        None,
+        "カーソル位置の単語（選択は変えない）",
+        "let w = editor.word();"
+    ),
+    cmd!(
+        "query.file_path",
+        "file_path",
+        [],
+        Str,
+        None,
+        "編集中のファイルのフルパス（無題は空）",
+        "if editor.file_path() == \"\" { editor.message(\"無題です\"); }"
+    ),
+    cmd!(
+        "query.file_name",
+        "file_name",
+        [],
+        Str,
+        None,
+        "ファイル名（例: main.rs。無題は空）",
+        "let name = editor.file_name();"
+    ),
+    cmd!(
+        "query.file_stem",
+        "file_stem",
+        [],
+        Str,
+        None,
+        "拡張子を除いたファイル名（例: main）",
+        "let stem = editor.file_stem();"
+    ),
+    cmd!(
+        "query.file_ext",
+        "file_ext",
+        [],
+        Str,
+        None,
+        "拡張子（点なし。例: rs。無ければ空）",
+        "if editor.file_ext() == \"md\" { }"
+    ),
+    cmd!(
+        "query.file_dir",
+        "file_dir",
+        [],
+        Str,
+        None,
+        "ファイルのあるフォルダのフルパス（無題は空）",
+        "let dir = editor.file_dir();"
+    ),
+    cmd!(
+        "query.dir_name",
+        "dir_name",
+        [],
+        Str,
+        None,
+        "ファイルのあるフォルダの名前（例: src）",
+        "if editor.dir_name() == \"docs\" { }"
+    ),
+    cmd!(
+        "query.open_files",
+        "open_files",
+        [],
+        List,
+        None,
+        "VZ で開いているファイルのフルパスの配列（タブの順。無題は空）",
+        "for f in editor.open_files() { print(f); }"
+    ),
+    cmd!(
+        "query.is_modified",
+        "is_modified",
+        [],
+        Bool,
+        None,
+        "未保存の変更があれば true",
+        "if editor.is_modified() { editor.message(\"未保存\"); }"
+    ),
+    cmd!(
+        "query.encoding",
+        "encoding",
+        [],
+        Str,
+        None,
+        "文字コード（\"UTF-8\"・\"UTF-8 BOM\"・\"Shift_JIS\"）",
+        "if editor.encoding() == \"Shift_JIS\" { }"
+    ),
+    cmd!(
+        "query.line_ending",
+        "line_ending",
+        [],
+        Str,
+        None,
+        "改行コード（\"CRLF\"・\"LF\"・\"CR\"）",
+        "let nl = editor.line_ending();"
     ),
     cmd!(
         "ui.message",

@@ -697,6 +697,11 @@ impl MacroHost for TuiHost<'_> {
                 editor.message = api::str_arg(args, 0).to_owned();
                 return Ok(Value::Unit);
             }
+            "query.open_files" => {
+                return Ok(vz_macro::buffer::open_files(
+                    editor.documents.iter().map(|doc| &doc.buffer),
+                ));
+            }
             _ => {}
         }
         if editor.prompt.is_some() {

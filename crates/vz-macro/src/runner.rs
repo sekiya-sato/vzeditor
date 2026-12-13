@@ -231,6 +231,8 @@ mod tests {
             match id {
                 "query.line_count" => Ok(Value::Int(self.lines)),
                 "query.line" => Ok(Value::Str("abc".into())),
+                "query.file_ext" => Ok(Value::Str("rs".into())),
+                "query.open_files" => Ok(Value::List(vec!["a.rs".into(), "b.md".into()])),
                 "edit.delete_line" => Err("消せません".into()),
                 _ => Ok(Value::Unit),
             }
@@ -279,6 +281,19 @@ mod tests {
             ]
         );
         assert_eq!(host.messages, ["3"]);
+    }
+
+    #[test]
+    fn test_queries_work_in_conditions() {
+        let mut host = Recorder::default();
+        let script = r#"
+            if editor.file_ext() == "rs" { print("rust"); } else { print("other"); }
+            let files = editor.open_files();
+            print(files.len());
+            for f in files { if f.ends_with(".md") { print(f); } }
+        "#;
+        run(script, &mut host).unwrap();
+        assert_eq!(host.messages, ["rust", "2", "b.md"]);
     }
 
     #[test]

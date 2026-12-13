@@ -41,6 +41,7 @@ fn type_id(ty: ValueType) -> TypeId {
         ValueType::Bool => TypeId::of::<bool>(),
         ValueType::Int => TypeId::of::<i64>(),
         ValueType::Str => TypeId::of::<ImmutableString>(),
+        ValueType::List => TypeId::of::<rhai::Array>(),
     }
 }
 
@@ -66,6 +67,11 @@ fn to_dynamic(value: Value) -> Dynamic {
         Value::Bool(v) => v.into(),
         Value::Int(v) => v.into(),
         Value::Str(v) => v.into(),
+        Value::List(v) => v
+            .into_iter()
+            .map(Dynamic::from)
+            .collect::<rhai::Array>()
+            .into(),
     }
 }
 

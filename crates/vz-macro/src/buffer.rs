@@ -2,6 +2,7 @@
 //! 行移動・選択・検索・置換・問い合わせ。キーと同じ働きのコマンドは各画面が処理する。
 
 use crate::api::{bool_arg, int_arg, str_arg, Value};
+use std::path::{Path, PathBuf};
 use vz_core::buffer::TextBuffer;
 use vz_core::search::{SearchOptions, SearchPattern};
 
@@ -28,6 +29,39 @@ fn not_huge(buf: &TextBuffer) -> Result<(), String> {
         return Err("巨大ファイルでは検索・置換のコマンドを使えません".to_owned());
     }
     Ok(())
+}
+
+/// `query.open_files` の値（開いている文書のフルパス。無題は空）。
+pub fn open_files<'a>(buffers: impl Iterator<Item = &'a TextBuffer>) -> Value {
+    Value::List(
+        buffers
+            .map(|b| file_info(b.file_path.as_deref(), "query.file_path"))
+            .collect(),
+    )
+}
+
+/// ファイルのパス・名前・フォルダ（`query.file_*`・`query.dir_name`）。無題は空。
+/// Windows の `\\?\` は外して見せる。
+fn file_info(path: Option<&Path>, id: &str) -> String {
+    let Some(path) = path else {
+        return String::new();
+    };
+    let text = path.to_string_lossy();
+    let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else {
+        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    };
+    let part = match id {
+        "query.file_path" => Some(plain.as_os_str()),
+        "query.file_name" => plain.file_name(),
+        "query.file_stem" => plain.file_stem(),
+        "query.file_ext" => plain.extension(),
+        "query.file_dir" => plain.parent().map(Path::as_os_str),
+        _ => plain.parent().and_then(Path::file_name),
+    };
+    part.map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// `id` のコマンドを文書に当てる。文書を直接扱うコマンドでなければ None。
@@ -85,6 +119,40 @@ pub fn buffer_command(
         "query.cursor_col" => Ok(count(buf.cursor_pos().1 + 1)),
         "query.selected_text" => Ok(Value::Str(buf.selected_text().unwrap_or_default())),
         "query.has_selection" => Ok(Value::Bool(buf.has_selection())),
+        "query.selection_start_line" | "query.selection_end_line" => {
+            let cursor = buf.cursor_pos();
+            let (start, end) = buf.selection_range().unwrap_or((cursor, cursor));
+            let pos = if id == "query.selection_start_line" {
+                start
+            } else {
+                end
+            };
+            Ok(count(pos.0 + 1))
+        }
+        "query.line_length" => Ok(count(buf.line_char_len(buf.cursor_pos().0))),
+        "query.word" => {
+            let (start, end) = buf.word_range_at(buf.cursor_pos());
+            let word = buf
+                .current_line_str()
+                .chars()
+                .skip(start)
+                .take(end - start)
+                .collect();
+            Ok(Value::Str(word))
+        }
+        "query.is_modified" => Ok(Value::Bool(buf.dirty)),
+        "query.encoding" => Ok(Value::Str(buf.encoding.label().to_owned())),
+        "query.line_ending" => Ok(Value::Str(
+            match buf.line_ending {
+                "\r\n" => "CRLF",
+                "\r" => "CR",
+                _ => "LF",
+            }
+            .to_owned(),
+        )),
+        _ if id.starts_with("query.file_") || id == "query.dir_name" => {
+            Ok(Value::Str(file_info(buf.file_path.as_deref(), id)))
+        }
         _ => return None,
     };
     Some(result)
@@ -141,5 +209,59 @@ mod tests {
             Value::Bool(false)
         );
         assert!(buffer_command(&mut buf, "cursor.home", &[]).is_none());
+    }
+
+    #[test]
+    fn test_file_and_cursor_queries() {
+        let mut buf = TextBuffer::from_lines(vec!["let foo_bar = 1;".into(), "x".into()]);
+        let run = |buf: &mut TextBuffer, id: &str| buffer_command(buf, id, &[]).unwrap().unwrap();
+        for id in ["query.file_path", "query.file_name", "query.dir_name"] {
+            assert_eq!(run(&mut buf, id), s(""), "{id}");
+        }
+        let dir = std::env::temp_dir().join("src");
+        buf.file_path = Some(dir.join("main.rs"));
+        let shown = |p: &Path| p.to_string_lossy().into_owned();
+        assert_eq!(
+            run(&mut buf, "query.file_path"),
+            s(&shown(&dir.join("main.rs")))
+        );
+        assert_eq!(run(&mut buf, "query.file_dir"), s(&shown(&dir)));
+        assert_eq!(run(&mut buf, "query.file_name"), s("main.rs"));
+        assert_eq!(run(&mut buf, "query.file_stem"), s("main"));
+        assert_eq!(run(&mut buf, "query.file_ext"), s("rs"));
+        assert_eq!(run(&mut buf, "query.dir_name"), s("src"));
+        assert_eq!(run(&mut buf, "query.is_modified"), Value::Bool(false));
+        assert_eq!(run(&mut buf, "query.encoding"), s("UTF-8"));
+        assert_eq!(run(&mut buf, "query.line_ending"), s("LF"));
+
+        buf.set_cursor(0, 6);
+        assert_eq!(run(&mut buf, "query.word"), s("foo_bar"));
+        assert!(!buf.has_selection());
+        assert_eq!(run(&mut buf, "query.line_length"), Value::Int(16));
+        assert_eq!(run(&mut buf, "query.selection_start_line"), Value::Int(1));
+        buf.select_range((0, 2), (1, 1));
+        assert_eq!(run(&mut buf, "query.selection_start_line"), Value::Int(1));
+        assert_eq!(run(&mut buf, "query.selection_end_line"), Value::Int(2));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_file_info_strips_verbatim_prefix() {
+        let path = Path::new(r"\\?\C:\work\a.txt");
+        assert_eq!(file_info(Some(path), "query.file_path"), r"C:\work\a.txt");
+        assert_eq!(file_info(Some(path), "query.dir_name"), "work");
+        let unc = Path::new(r"\\?\UNC\server\share\b.md");
+        assert_eq!(file_info(Some(unc), "query.file_dir"), r"\\server\share\");
+    }
+
+    #[test]
+    fn test_open_files_lists_paths() {
+        let mut a = TextBuffer::new();
+        a.file_path = Some(PathBuf::from("a.txt"));
+        let b = TextBuffer::new();
+        assert_eq!(
+            open_files([&a, &b].into_iter()),
+            Value::List(vec!["a.txt".into(), String::new()])
+        );
     }
 }
