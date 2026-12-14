@@ -25,14 +25,19 @@ fn main() -> eframe::Result<()> {
             eprintln!("{} を開けません: {err}", diagnostics::LOG_FILE);
         }
     }
+    // Linux: --tm 指定か、表示先（X11 / Wayland）が無い対話端末からの起動は端末モード
     #[cfg(target_os = "linux")]
-    if let Some(paths) = terminal_mode::paths(&args) {
-        if let Err(err) = terminal_mode::run(paths) {
-            eprintln!("端末モード: {err}");
-            std::process::exit(1);
-        }
+    if let Some(paths) = terminal_mode::paths(&args).or_else(|| {
+        let paths = terminal_mode::auto_paths(&args)?;
+        eprintln!("GUI の表示先が無いため端末モードで起動します");
+        Some(paths)
+    }) {
+        run_terminal(paths);
         return Ok(());
     }
+    // GUI の起動に失敗したときに端末モードで開くファイル
+    #[cfg(target_os = "linux")]
+    let gui_fallback = terminal_mode::fallback_paths(&args);
     let release_state = match release::run(&args) {
         Ok(release::Startup::Normal) => None,
         Ok(release::Startup::Handled) => return Ok(()),
@@ -87,7 +92,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "VZ Editor",
         native_options,
         Box::new(move |cc| {
@@ -98,7 +103,25 @@ fn main() -> eframe::Result<()> {
                 restore,
             )))
         }),
-    )
+    );
+    #[cfg(target_os = "linux")]
+    if let (Err(err), Some(paths)) = (&result, gui_fallback) {
+        if terminal_mode::has_tty() {
+            eprintln!("GUI を開けないため端末モードで起動します: {err}");
+            run_terminal(paths);
+            return Ok(());
+        }
+    }
+    result
+}
+
+/// 端末モードで編集し、失敗したら終了コード 1 で終わる。
+#[cfg(target_os = "linux")]
+fn run_terminal(paths: Vec<PathBuf>) {
+    if let Err(err) = terminal_mode::run(paths) {
+        eprintln!("端末モード: {err}");
+        std::process::exit(1);
+    }
 }
 
 /// Windows: IME が処理したキーを操作キーとして受け取らないよう、メッセージを先に振り分ける。

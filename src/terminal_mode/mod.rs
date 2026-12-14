@@ -5,8 +5,8 @@ mod screen;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossterm::cursor::{Hide, Show};
@@ -22,6 +22,12 @@ use signal_hook::{consts::signal, flag};
 use editor::Editor;
 
 pub(super) fn paths(args: &[OsString]) -> Option<Vec<PathBuf>> {
+    let (enabled, paths) = split_args(args);
+    enabled.then_some(paths)
+}
+
+/// 引数を `--tm` / `--terminal` の有無とファイル名に分ける（`--` より後はすべてファイル名）。
+fn split_args(args: &[OsString]) -> (bool, Vec<PathBuf>) {
     let mut enabled = false;
     let mut options = true;
     let mut paths = Vec::new();
@@ -34,7 +40,40 @@ pub(super) fn paths(args: &[OsString]) -> Option<Vec<PathBuf>> {
             paths.push(PathBuf::from(arg));
         }
     }
-    enabled.then_some(paths)
+    (enabled, paths)
+}
+
+/// GUI を開けないときに端末モードで開くファイル。リリースの復元とタブの切り離しは GUI 専用なので None。
+pub(super) fn fallback_paths(args: &[OsString]) -> Option<Vec<PathBuf>> {
+    let gui_only = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .is_some_and(|arg| arg.starts_with("--release-") || arg == "--tab-transfer");
+    (!gui_only).then(|| split_args(args).1)
+}
+
+/// X11 / Wayland の表示先がどちらも無い（空も無いとみなす）。
+fn no_display(display: Option<OsString>, wayland: Option<OsString>) -> bool {
+    [display, wayland]
+        .into_iter()
+        .all(|v| v.is_none_or(|v| v.is_empty()))
+}
+
+/// 標準入力と標準出力が対話端末か。
+pub(super) fn has_tty() -> bool {
+    io::stdin().is_terminal() && io::stdout().is_terminal()
+}
+
+/// 表示先が無く対話端末から起動したら、GUI を試さずに端末モードで開くファイル。
+pub(super) fn auto_paths(args: &[OsString]) -> Option<Vec<PathBuf>> {
+    let headless = no_display(
+        std::env::var_os("DISPLAY"),
+        std::env::var_os("WAYLAND_DISPLAY"),
+    );
+    if !headless || !has_tty() {
+        return None;
+    }
+    fallback_paths(args)
 }
 
 #[derive(Default)]
@@ -91,7 +130,7 @@ fn escape_pressed() -> bool {
 }
 
 pub(super) fn run(paths: Vec<PathBuf>) -> io::Result<()> {
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    if !has_tty() {
         return Err(io::Error::other("標準入力と標準出力に対話端末が必要です"));
     }
 
@@ -139,6 +178,27 @@ pub(super) fn run(paths: Vec<PathBuf>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_paths_skip_gui_only_startups() {
+        let args = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        assert_eq!(
+            fallback_paths(&args(&["a", "--", "--tm"])),
+            Some(["a", "--tm"].map(PathBuf::from).to_vec())
+        );
+        assert_eq!(fallback_paths(&args(&[])), Some(Vec::new()));
+        assert_eq!(fallback_paths(&args(&["--tab-transfer", "1"])), None);
+        assert_eq!(fallback_paths(&args(&["--release-restore", "id"])), None);
+    }
+
+    #[test]
+    fn no_display_needs_both_unset_or_empty() {
+        let v = |s: &str| Some(OsString::from(s));
+        assert!(no_display(None, None));
+        assert!(no_display(v(""), None));
+        assert!(!no_display(v(":0"), None));
+        assert!(!no_display(None, v("wayland-0")));
+    }
 
     #[test]
     fn terminal_option_can_follow_paths_and_stops_at_separator() {
