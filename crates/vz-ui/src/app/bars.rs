@@ -579,6 +579,40 @@ impl VzEditorApp {
         if let Some(action) = Self::paint_fkey_bar(ctx, &keys, layer, FKEY_NUM_FILER_BG) {
             self.execute_filer_action(ctx, action);
         }
+        // F キー欄の後に置くと、その上の行になる
+        self.render_filer_name_bar(ctx);
+    }
+
+    /// 2画面ファイラーの F キー欄の上に、アクティブな窓のカーソル位置のファイル名を 1 行で出す。
+    fn render_filer_name_bar(&self, ctx: &egui::Context) {
+        let name = self.filer_selected_name();
+        let font = FontId::monospace((13.0 * self.font_size / DEFAULT_FONT_SIZE).clamp(9.0, 28.0));
+        egui::TopBottomPanel::bottom("filer_name_bar")
+            .exact_height((font.size * 1.6).round().max(20.0))
+            .frame(
+                egui::Frame::NONE
+                    .fill(bg(FKEY_BAR_BG))
+                    .inner_margin(egui::Margin::symmetric(8, 0))
+                    .stroke(Stroke::new(1.0_f32, BORDER_BLUE)),
+            )
+            .show(ctx, |ui| {
+                ui.multiply_opacity(window_style::text_alpha());
+                ui.horizontal_centered(|ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(name).font(font).color(TEXT_WHITE))
+                            .truncate()
+                            .selectable(false),
+                    );
+                });
+            });
+    }
+
+    /// アクティブな窓のカーソル位置の名前（無ければ空）。
+    pub(super) fn filer_selected_name(&self) -> &str {
+        self.filer
+            .active_pane()
+            .selected_entry()
+            .map_or("", |entry| entry.name.as_str())
     }
 
     /// F キーの案内バー（F1〜F5・F6〜F10・F11〜F12 の 3 ブロック）を描き、押されたボタンの動作を返す。

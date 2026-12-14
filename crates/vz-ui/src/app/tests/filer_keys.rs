@@ -41,3 +41,27 @@ fn test_filer_f11_change_dir() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_filer_name_bar_shows_selected_name() {
+    let dir = fresh_test_dir("vz_filer_name_bar");
+    let long = format!("{}.txt", "長いファイル名".repeat(20));
+    fs::write(dir.join(&long), "x").unwrap();
+    let mut app = make_test_app();
+    app.mode = AppMode::Filer;
+    app.filer_enter_dir(dir.clone()).unwrap();
+
+    // 先頭は親フォルダ、次がファイル
+    assert_eq!(app.filer_selected_name(), "..");
+    app.filer.active_pane_mut().move_down();
+    assert_eq!(app.filer_selected_name(), long);
+
+    // F キー欄と一緒に描いても落ちない
+    let ctx = egui::Context::default();
+    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        app.render_fkey_bar(ctx);
+        app.render_filer_canvas(ctx);
+    });
+
+    let _ = fs::remove_dir_all(&dir);
+}
