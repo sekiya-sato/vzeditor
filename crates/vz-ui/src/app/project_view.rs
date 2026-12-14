@@ -9,6 +9,13 @@ use vz_platform::dialog::spawn_folder_dialog;
 
 const FILE_MATCH_LIMIT: usize = 100;
 
+/// Shift+クリックでも OS で起動せず、右のエディターで開くファイル（.md・.txt。大文字小文字は区別しない）。
+fn opens_in_editor(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt"))
+}
+
 #[derive(Debug)]
 struct ProjectFile {
     relative: PathBuf,
@@ -126,6 +133,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opens_in_editor_only_md_and_txt() {
+        for name in ["a.md", "b.TXT", "c.Md"] {
+            assert!(opens_in_editor(Path::new(name)), "{name}");
+        }
+        for name in ["a.pdf", "b.exe", "c.rs", "noext", "d.markdown"] {
+            assert!(!opens_in_editor(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
     fn project_search_opens_filtered_file_through_unsaved_confirmation() {
         let root = std::env::temp_dir().join(format!("vz_file_search_{}", std::process::id()));
         let nested = root.join("Nested");
@@ -186,6 +203,8 @@ pub(super) enum ProjectTarget {
 enum TreeAction {
     Toggle(PathBuf),
     Open(PathBuf),
+    /// Shift+クリック: OS の関連付けで起動する（.md・.txt 以外のファイル）
+    Launch(PathBuf),
     NewFile,
     NewDir,
     Refresh,
@@ -847,8 +866,11 @@ impl VzEditorApp {
                                 color,
                             );
                             if resp.clicked() {
+                                let shift = ui.input(|i| i.modifiers.shift);
                                 action = Some(if entry.is_dir {
                                     TreeAction::Toggle(entry.path.clone())
+                                } else if shift && !opens_in_editor(&entry.path) {
+                                    TreeAction::Launch(entry.path.clone())
                                 } else {
                                     TreeAction::Open(entry.path.clone())
                                 });
@@ -867,6 +889,22 @@ impl VzEditorApp {
         }
     }
 
+    /// ツリーのファイルを OS の関連付けで実行し、成功したら「最近起動したファイル」に記録する。
+    pub(super) fn project_launch_file(
+        &mut self,
+        path: &Path,
+        launch: fn(&Path) -> Result<(), String>,
+    ) {
+        let name = file_name_or_path(path);
+        match launch(path) {
+            Ok(()) => {
+                self.status_message = format!("実行しました: {name}");
+                self.record_history(&[Visit::LaunchFile(path)]);
+            }
+            Err(e) => self.status_message = format!("実行できません: {name}（{e}）"),
+        }
+    }
+
     fn apply_tree_action(&mut self, action: TreeAction) {
         let Some(tree) = self.cur_slot_mut().project.as_mut() else {
             return;
@@ -881,6 +919,10 @@ impl VzEditorApp {
             TreeAction::Open(path) => {
                 tree.select(path.clone());
                 self.project_open_file(path);
+            }
+            TreeAction::Launch(path) => {
+                tree.select(path.clone());
+                self.project_launch_file(&path, vz_platform::shell::open_with_os);
             }
             TreeAction::NewFile => {
                 let dir = tree.current_dir();

@@ -357,3 +357,28 @@ fn test_ctrl_n_in_project_tab_makes_untitled_without_new_tab() {
     assert_eq!(app.buffers.len(), 3);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// プロジェクトのツリーから OS で起動したファイルを「最近起動したファイル」に記録する（失敗は記録しない）。
+#[test]
+fn test_project_launch_file_records_history() {
+    let dir = fresh_test_dir("vz_project_launch");
+    let file = dir.join("doc.pdf");
+    fs::write(&file, "x").unwrap();
+    let mut app = make_test_app();
+    app.history_file = Some(dir.join("history.ini"));
+    app.open_project(dir.clone());
+
+    app.project_launch_file(&file, |_| Err("起動に失敗".into()));
+    assert!(app.status_message.contains("実行できません: doc.pdf"));
+    assert!(app.history.launched_files.is_empty());
+
+    app.project_launch_file(&file, |path| {
+        assert_eq!(path.file_name(), Some(std::ffi::OsStr::new("doc.pdf")));
+        Ok(())
+    });
+    assert_eq!(app.status_message, "実行しました: doc.pdf");
+    assert_eq!(app.history.launched_files.len(), 1);
+    // 右のエディターでは開かない
+    assert_ne!(app.cur_buf().file_path.as_deref(), Some(file.as_path()));
+    fs::remove_dir_all(&dir).unwrap();
+}
