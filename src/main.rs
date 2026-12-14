@@ -16,6 +16,10 @@ use vz_ui::{StartupRestore, VzEditorApp};
 fn main() -> eframe::Result<()> {
     vz_ui::set_build_at(env!("VZ_BUILD_AT"));
     let mut args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if diagnostics::has_version_flag(&args) {
+        diagnostics::print_version();
+        return Ok(());
+    }
     if diagnostics::take_log_flag(&mut args) {
         if let Err(err) = diagnostics::start() {
             eprintln!("{} を開けません: {err}", diagnostics::LOG_FILE);

@@ -21,6 +21,23 @@ pub fn take_log_flag(args: &mut Vec<OsString>) -> bool {
     enabled
 }
 
+/// `--` より前に `--version` があるか。
+pub fn has_version_flag(args: &[OsString]) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| arg == "--version")
+}
+
+/// `vz --version` の表示（ウィンドウは開かない）。
+pub fn print_version() {
+    vz_platform::diagnostics::attach_parent_console();
+    println!(
+        "VZ Editor {} (build {})",
+        env!("CARGO_PKG_VERSION"),
+        env!("VZ_BUILD_AT")
+    );
+}
+
 pub fn start() -> io::Result<()> {
     let file = OpenOptions::new()
         .create(true)
@@ -57,5 +74,14 @@ mod tests {
         assert!(take_log_flag(&mut args));
         assert_eq!(args, ["--tm", "a.txt", "--", "--log"]);
         assert!(!take_log_flag(&mut args));
+    }
+
+    #[test]
+    fn version_flag_only_before_separator() {
+        let args = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(has_version_flag(&args(&["--version"])));
+        assert!(has_version_flag(&args(&["a.txt", "--version"])));
+        assert!(!has_version_flag(&args(&["--", "--version"])));
+        assert!(!has_version_flag(&args(&["a.txt"])));
     }
 }
