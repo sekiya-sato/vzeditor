@@ -45,7 +45,8 @@ fn test_filer_f11_change_dir() {
 #[test]
 fn test_filer_name_bar_shows_selected_name() {
     let dir = fresh_test_dir("vz_filer_name_bar");
-    let long = format!("{}.txt", "長いファイル名".repeat(20));
+    // Linux のファイル名の上限は 255 バイト（UTF-8 で 1 文字 3 バイト）
+    let long = format!("{}.txt", "長いファイル名".repeat(10));
     fs::write(dir.join(&long), "x").unwrap();
     let mut app = make_test_app();
     app.mode = AppMode::Filer;
