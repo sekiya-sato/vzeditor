@@ -647,28 +647,36 @@ impl VzEditorApp {
 
     /// プロジェクトタブのバッファを `path` の内容に差し替える（ツリーとタブの識別は残す）。
     pub(super) fn load_into_project(&mut self, path: PathBuf) {
-        let Some(idx) = self.project_slot_idx() else {
+        if self.project_slot_idx().is_none() {
             return;
-        };
+        }
         match TextBuffer::from_file(&path) {
             Ok(buf) => {
                 self.record_file_history(&path, buf.encoding);
-                let old = &mut self.buffers[idx];
-                let mut slot = BufferSlot::new(buf);
-                slot.tab_id = old.tab_id;
-                slot.project = old.project.take();
-                *old = slot;
-                self.active_buf = idx;
-                self.mode = AppMode::Editor;
-                self.ime_preedit.clear();
-                self.need_scroll_to_cursor = true;
-                self.mark_md_scroll_dirty();
+                self.replace_project_buffer(buf);
                 self.status_message = format!("開きました: {}", path.display());
             }
             Err(e) => {
                 self.status_message = format!("読み込みエラー: {e}");
             }
         }
+    }
+
+    /// プロジェクトタブのバッファを `buf` に差し替える（ツリーとタブの識別は残す）。
+    pub(super) fn replace_project_buffer(&mut self, buf: TextBuffer) {
+        let Some(idx) = self.project_slot_idx() else {
+            return;
+        };
+        let old = &mut self.buffers[idx];
+        let mut slot = BufferSlot::new(buf);
+        slot.tab_id = old.tab_id;
+        slot.project = old.project.take();
+        *old = slot;
+        self.active_buf = idx;
+        self.mode = AppMode::Editor;
+        self.ime_preedit.clear();
+        self.need_scroll_to_cursor = true;
+        self.mark_md_scroll_dirty();
     }
 
     /// 新規作成の後: ツリーを読み直し、作った項目を見せて選ぶ。

@@ -666,7 +666,7 @@ impl VzEditorApp {
             let name = self.buffers[idx].buffer.display_name();
             self.filer_modal = Some(FilerModal::ConfirmCloseBuffer { buf_idx: idx, name });
         } else {
-            self.force_close_buffer(idx);
+            self.close_file_in_buffer(idx);
         }
     }
 
@@ -699,8 +699,25 @@ impl VzEditorApp {
         }
         self.close_after_save = None;
         if !self.buffers[idx].buffer.dirty {
-            self.force_close_buffer(idx);
+            self.close_file_in_buffer(idx);
         }
+    }
+
+    /// Ctrl+W・Shift+F4・メニュー「ファイルを閉じる」の確認後に閉じる。プロジェクトタブでは、
+    /// ファイル（または未保存の無題）だけを閉じてタブを残し、右を無題にする。保存済みの無題ならタブごと閉じる。
+    pub(super) fn close_file_in_buffer(&mut self, idx: usize) {
+        let Some(slot) = self.buffers.get(idx) else {
+            return;
+        };
+        if slot.project.is_none() || (slot.buffer.file_path.is_none() && !slot.buffer.dirty) {
+            self.force_close_buffer(idx);
+            return;
+        }
+        let closed_name = slot.buffer.display_name();
+        self.active_buf = idx;
+        self.replace_project_buffer(TextBuffer::new());
+        self.status_message =
+            format!("ファイルを閉じました ({closed_name}) -> プロジェクト [無題]");
     }
 
     pub(super) fn force_close_buffer(&mut self, idx: usize) {

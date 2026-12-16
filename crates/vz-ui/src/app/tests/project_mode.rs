@@ -326,3 +326,44 @@ fn test_project_launch_file_records_history() {
     assert_ne!(app.cur_buf().file_path.as_deref(), Some(file.as_path()));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// プロジェクトタブの Ctrl+W はファイルだけを閉じてタブを残し、無題のときはタブごと閉じる。
+#[test]
+fn test_ctrl_w_in_project_tab_closes_file_only() {
+    let dir = fresh_test_dir("vz_project_ctrl_w");
+    let a = dir.join("a.txt");
+    fs::write(&a, "aaa").unwrap();
+    let mut app = make_test_app();
+    app.open_project(dir.clone());
+    let project_tab = app.cur_slot().tab_id;
+    app.project_open_file(a.clone());
+
+    // 保存済み: ファイルだけ閉じて、プロジェクトタブを無題で残す
+    press(&mut app, Key::W, mods(true, false));
+    assert_eq!(app.buffers.len(), 2);
+    assert_eq!(app.cur_slot().tab_id, project_tab);
+    assert!(app.cur_slot().project.is_some());
+    assert!(app.cur_buf().file_path.is_none());
+
+    // 未保存: 確認の「そのまま閉じる」でもタブは残す
+    app.project_open_file(a.clone());
+    app.cur_buf_mut().insert_text("x");
+    app.close_current_buffer();
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmCloseBuffer { .. })
+    ));
+    app.filer_modal = None;
+    app.close_file_in_buffer(app.active_buf);
+    assert!(app.cur_slot().project.is_some());
+    assert!(app.cur_buf().file_path.is_none());
+    assert!(!app.cur_buf().dirty);
+    assert_eq!(fs::read_to_string(&a).unwrap(), "aaa");
+
+    // 無題（保存済み）のときはタブごと閉じる
+    press(&mut app, Key::W, mods(true, false));
+    assert_eq!(app.buffers.len(), 1);
+    assert!(app.project_slot_idx().is_none());
+    fs::remove_dir_all(&dir).unwrap();
+}
+

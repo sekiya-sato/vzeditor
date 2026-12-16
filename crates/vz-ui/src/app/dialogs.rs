@@ -21,7 +21,7 @@ impl VzEditorApp {
                     AppMode::Editor => &[
                         ("Ctrl+N・F2 / Ctrl+O", "新規作成 / 開く"),
                         ("Ctrl+S / Ctrl+Shift+S", "上書き保存 / 名前を付けて保存"),
-                        ("Ctrl+W / Shift+F4", "ファイルを閉じる"),
+                        ("Ctrl+W / Shift+F4", "ファイルを閉じる (プロジェクトタブはファイルだけ閉じ、無題なら閉じる)"),
                         ("Ins", "挿入 / 上書きの切替 (上書き時はカーソルが下半分)"),
                         ("Enter", "改行 (自動インデント時は行頭の空白を引き継ぐ。編集メニューで切替)"),
                         ("Backspace / Delete", "カーソルの左 / 右の文字を削除（選択中は選択範囲を削除）"),
@@ -700,7 +700,7 @@ impl VzEditorApp {
                     self.save_and_close_buffer(target_idx);
                 } else if do_close {
                     keep_modal = false;
-                    self.force_close_buffer(target_idx);
+                    self.close_file_in_buffer(target_idx);
                 } else if do_cancel {
                     keep_modal = false;
                     self.status_message = "ファイルを閉じるのをキャンセルしました".to_string();
