@@ -197,6 +197,8 @@ enum TreeAction {
     Open(PathBuf),
     /// Shift+クリック: OS の関連付けで起動する（.md・.txt 以外のファイル）
     Launch(PathBuf),
+    /// Ctrl+クリック: フルパスをクリップボードへコピーする（ファイル・フォルダ）
+    CopyPath(PathBuf),
     NewFile,
     NewDir,
     Refresh,
@@ -834,8 +836,11 @@ impl VzEditorApp {
                                 color,
                             );
                             if resp.clicked() {
-                                let shift = ui.input(|i| i.modifiers.shift);
-                                action = Some(if entry.is_dir {
+                                let (shift, ctrl) =
+                                    ui.input(|i| (i.modifiers.shift, i.modifiers.command));
+                                action = Some(if ctrl {
+                                    TreeAction::CopyPath(entry.path.clone())
+                                } else if entry.is_dir {
                                     TreeAction::Toggle(entry.path.clone())
                                 } else if shift && !opens_in_editor(&entry.path) {
                                     TreeAction::Launch(entry.path.clone())
@@ -873,6 +878,15 @@ impl VzEditorApp {
         }
     }
 
+    /// ツリーの項目のフルパス（Windows は `\\?\` を外す）をクリップボードへコピーする。
+    pub(super) fn project_copy_path(&mut self, path: &Path) {
+        #[cfg(windows)]
+        let path = vz_platform::shell::plain_path(path);
+        let text = path.to_string_lossy().into_owned();
+        self.status_message = format!("パスをコピーしました: {text}");
+        self.copy_to_clipboard(text);
+    }
+
     fn apply_tree_action(&mut self, action: TreeAction) {
         let Some(tree) = self.cur_slot_mut().project.as_mut() else {
             return;
@@ -891,6 +905,10 @@ impl VzEditorApp {
             TreeAction::Launch(path) => {
                 tree.select(path.clone());
                 self.project_launch_file(&path, vz_platform::shell::open_with_os);
+            }
+            TreeAction::CopyPath(path) => {
+                tree.select(path.clone());
+                self.project_copy_path(&path);
             }
             TreeAction::NewFile => {
                 let dir = tree.current_dir();

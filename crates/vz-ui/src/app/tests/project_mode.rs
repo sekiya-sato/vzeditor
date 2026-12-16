@@ -367,3 +367,23 @@ fn test_ctrl_w_in_project_tab_closes_file_only() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// ツリーの Ctrl+クリックでフルパスをコピーする（開かない）。
+#[test]
+fn test_project_copy_full_path() {
+    let dir = fresh_test_dir("vz_project_copy_path");
+    let a = dir.join("a.txt");
+    fs::write(&a, "aaa").unwrap();
+    let mut app = make_test_app();
+    app.open_project(dir.clone());
+    app.project_copy_path(&a);
+    let copied = app.clipboard_out.clone().unwrap();
+    assert!(!copied.starts_with(r"\\?\"), "{copied}");
+    assert!(copied.ends_with("a.txt"), "{copied}");
+    assert_eq!(
+        fs::canonicalize(&copied).unwrap(),
+        fs::canonicalize(&a).unwrap()
+    );
+    assert!(app.cur_buf().file_path.is_none());
+    assert!(app.status_message.contains("パスをコピー"));
+    fs::remove_dir_all(&dir).unwrap();
+}
