@@ -434,11 +434,6 @@ impl VzEditorApp {
     }
 
     pub(super) fn new_empty_buffer(&mut self) {
-        // プロジェクトタブでは新しいタブを作らず、右のエディターを新規にする
-        if self.is_project_tab_active() {
-            self.project_new_untitled();
-            return;
-        }
         self.buffers.push(BufferSlot::new(TextBuffer::new()));
         self.active_buf = self.buffers.len() - 1;
         self.mode = AppMode::Editor;
