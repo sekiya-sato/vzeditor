@@ -246,10 +246,15 @@ impl Request {
             result
         });
         if let Err(e) = &result {
-            let _ = fs::write(
-                self.batch.dir().join(format!(".failed-{}", self.pid)),
-                e.to_string(),
-            );
+            // 要求元が書きかけの失敗理由を読まないよう、一時ファイルから公開する。
+            let failed = self.batch.dir().join(format!(".failed-{}", self.pid));
+            let pending = failed.with_extension("tmp");
+            if fs::write(&pending, e.to_string())
+                .and_then(|()| fs::rename(&pending, failed))
+                .is_err()
+            {
+                let _ = fs::remove_file(pending);
+            }
         }
         result
     }
@@ -471,11 +476,10 @@ mod tests {
                 .unwrap_err();
             assert!(err.to_string().contains("write failure"));
         });
-        assert!(batch
-            .capture(&[39])
-            .unwrap_err()
-            .to_string()
-            .contains("write failure"));
+        assert_eq!(
+            batch.capture(&[39]).unwrap_err().to_string(),
+            "PID 39: write failure"
+        );
         worker.join().unwrap();
         assert!(batch.recorded_pids().unwrap().is_empty());
         assert!(!batch.dir().join(".writing-39").exists());
