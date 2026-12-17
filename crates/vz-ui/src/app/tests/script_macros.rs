@@ -377,3 +377,65 @@ fn test_macro_switches_buffer_by_file_name() {
     assert_eq!(app.active_buf, 0);
     assert_eq!(app.buffers[2].buffer.text_lines()[0], "memo ok!");
 }
+
+#[test]
+fn test_macro_clipboard_search_and_dialog_gate_transfer() {
+    for (query, answer, escape, expected) in [
+        ("Search Title\n未使用", true, false, true),
+        ("search title", false, false, false),
+        ("search title", true, true, false),
+        ("missing", true, false, false),
+        ("", true, false, false),
+    ] {
+        let mut app = make_sakura_app("先頭\nSearch Title.zip\n");
+        app.cur_buf_mut().file_path = Some(PathBuf::from("dir-commic.txt"));
+        let mut memo = TextBuffer::from_lines(vec!["前".into(), "".into(), "後".into()]);
+        memo.file_path = Some(PathBuf::from("memo-20220913.txt"));
+        app.buffers.push(BufferSlot::new(memo));
+        app.clipboard_out = Some(query.into());
+        save_script(
+            &mut app,
+            "検索して転記",
+            r#"
+                if !editor.find_clipboard() {
+                    editor.alert("見つかりませんでした");
+                    return;
+                }
+                if !editor.confirm("転記しますか？") { return; }
+                editor.key("F11");
+                editor.switch_file("memo-20220913.txt");
+                editor.goto_line(2);
+                editor.paste();
+                editor.insert("\n");
+            "#,
+        );
+        app.load_and_run_macro(0, 1);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !app.macro_dialog_open() && std::time::Instant::now() < deadline {
+            app.poll_macro(std::time::Duration::from_millis(10));
+        }
+        assert!(app.macro_dialog_open(), "query={query:?}");
+        assert!(app.poll_macro(std::time::Duration::ZERO));
+        assert_eq!(app.clipboard_out.as_deref(), Some(query));
+        assert_eq!(app.buffers[1].buffer.text_lines(), ["前", "", "後"]);
+        if escape {
+            let ctx = egui::Context::default();
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: vec![key_with(Key::Escape, egui::Modifiers::NONE)],
+                    ..Default::default()
+                },
+                |ctx| app.render_macro_dialog(ctx),
+            );
+            assert!(!app.macro_dialog_open());
+        } else {
+            app.answer_macro_dialog(answer);
+        }
+        wait_macro(&mut app);
+        if expected {
+            assert_eq!(app.cur_buf().text_lines(), ["前", "Search Title", "", "後"]);
+            app.menu_undo();
+        }
+        assert_eq!(app.buffers[1].buffer.text_lines(), ["前", "", "後"]);
+    }
+}

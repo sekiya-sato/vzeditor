@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, TryRecvError};
 use vz_core::huge::search::{self as huge_search, Matcher};
 use vz_core::search::SearchPattern;
+use vz_macro::api::{DeferredReply, Value};
 
 #[derive(Default)]
 pub(super) struct HugeBufferState {
@@ -221,6 +222,7 @@ struct HugeFindJob {
     receiver: Receiver<Option<(u64, u64)>>,
     /// 見つかったが、索引がまだその位置に届いていない
     found: Option<(u64, u64)>,
+    macro_reply: Option<DeferredReply>,
 }
 
 impl Drop for HugeFindJob {
@@ -256,31 +258,36 @@ impl VzEditorApp {
         wrap: bool,
         then_up: bool,
     ) {
+        if let Err(error) = self.try_start_huge_find(pattern, up, wrap, then_up, None) {
+            self.status_message = error;
+        }
+    }
+
+    pub(super) fn try_start_huge_find(
+        &mut self,
+        pattern: &SearchPattern,
+        up: bool,
+        wrap: bool,
+        then_up: bool,
+        macro_reply: Option<DeferredReply>,
+    ) -> Result<(), String> {
         let buf = self.cur_buf();
-        let Some(h) = buf.huge() else {
-            return;
-        };
-        let matcher = match Matcher::new(pattern, h.encoding) {
-            Ok(m) => m,
-            Err(e) => {
-                self.status_message = e;
-                return;
-            }
-        };
+        let h = buf.huge().ok_or("巨大ファイルではありません")?;
+        let matcher = Matcher::new(pattern, h.encoding)?;
         let cursor = buf.cursor_pos();
         let (start, end) = buf.selection_range().unwrap_or((cursor, cursor));
         let (Some(start), Some(end)) = (
             h.pos_to_offset(start.0, start.1),
             h.pos_to_offset(end.0, end.1),
         ) else {
-            return;
+            return Err("検索位置の索引を作成中です".into());
         };
         let origin = if up { start } else { end };
         let snapshot = h.doc_snapshot();
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let stop = Arc::clone(&cancel);
-        let spawned = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("vz-huge-search".into())
             .spawn(move || {
                 let hit =
@@ -292,18 +299,29 @@ impl VzEditorApp {
                             .flatten()
                     });
                 let _ = sender.send(hit);
-            });
-        match spawned {
-            Ok(_) => {
-                self.cur_slot_mut().huge.find = Some(HugeFindJob {
-                    up,
-                    cancel,
-                    receiver,
-                    found: None,
-                });
-                self.status_message = "検索中…".into();
+            })
+            .map_err(|e| format!("検索を開始できません: {e}"))?;
+        self.cur_slot_mut().huge.find = Some(HugeFindJob {
+            up,
+            cancel,
+            receiver,
+            found: None,
+            macro_reply,
+        });
+        self.status_message = "検索中…".into();
+        Ok(())
+    }
+
+    pub(super) fn cancel_macro_finds(&mut self) {
+        for slot in &mut self.buffers {
+            if slot
+                .huge
+                .find
+                .as_ref()
+                .is_some_and(|job| job.macro_reply.is_some())
+            {
+                slot.huge.find = None;
             }
-            Err(e) => self.status_message = format!("検索を開始できません: {e}"),
         }
     }
 
@@ -412,11 +430,31 @@ impl VzEditorApp {
             }
         }
         // 検索
+        if self.is_running_macro() {
+            for (i, slot) in self.buffers.iter_mut().enumerate() {
+                if i != idx
+                    && slot
+                        .huge
+                        .find
+                        .as_ref()
+                        .is_some_and(|job| job.macro_reply.is_some())
+                {
+                    slot.huge.find = None;
+                }
+            }
+        }
         if let Some(job) = &mut self.buffers[idx].huge.find {
             if job.found.is_none() {
                 match job.receiver.try_recv() {
                     Ok(Some(hit)) => job.found = Some(hit),
-                    Ok(None) | Err(TryRecvError::Disconnected) => {
+                    Ok(None) => {
+                        if let Some(reply) = job.macro_reply.take() {
+                            let _ = reply.send(Ok(Value::Bool(false)));
+                        }
+                        self.buffers[idx].huge.find = None;
+                        self.status_message = "一致する文字列が見つかりません".into();
+                    }
+                    Err(TryRecvError::Disconnected) => {
                         self.buffers[idx].huge.find = None;
                         self.status_message = "一致する文字列が見つかりません".into();
                     }
@@ -430,9 +468,13 @@ impl VzEditorApp {
                 .huge()
                 .and_then(|h| Some((h.offset_to_pos(a)?, h.offset_to_pos(b)?)));
             if let Some((start, end)) = positions {
-                let up = self.buffers[idx].huge.find.take().is_some_and(|j| j.up);
-                // 上検索はカーソルを一致の先頭に置く。
-                self.apply_search_hit(start, end, up);
+                if let Some(mut job) = self.buffers[idx].huge.find.take() {
+                    // 上検索はカーソルを一致の先頭に置く。
+                    self.apply_search_hit(start, end, job.up);
+                    if let Some(reply) = job.macro_reply.take() {
+                        let _ = reply.send(Ok(Value::Bool(true)));
+                    }
+                }
             } else {
                 self.status_message = "検索結果: 索引作成中（届いたら移動します）".into();
             }
@@ -526,17 +568,20 @@ mod tests {
         app.buffers = vec![BufferSlot::new(buffer)];
 
         let (sender, receiver) = mpsc::channel();
+        let (reply, macro_result) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         app.cur_slot_mut().huge.find = Some(HugeFindJob {
             up: true,
             cancel: Arc::clone(&cancel),
             receiver,
             found: None,
+            macro_reply: Some(reply),
         });
         sender.send(Some((4, 7))).unwrap();
         app.select_mode = true;
         app.need_scroll_to_cursor = false;
         app.poll_huge_tasks();
+        assert!(matches!(macro_result.try_recv(), Ok(Ok(Value::Bool(true)))));
         assert_eq!(app.cur_buf().selection_range(), Some(((1, 0), (1, 3))));
         assert_eq!(app.cur_buf().cursor_pos(), (1, 0));
         assert_eq!(app.status_message, "検索結果　2行 1桁");
@@ -550,6 +595,7 @@ mod tests {
             cancel: Arc::clone(&cancel),
             receiver,
             found: None,
+            macro_reply: None,
         });
         sender.send(Some((0, 3))).unwrap();
         assert!(app.cancel_huge_task());

@@ -1,12 +1,12 @@
 //! マクロの実行。スクリプトは別スレッドで動かし、コマンドを呼ぶたびに本体のスレッドへ要求を送って
 //! 結果を待つ。本体は `MacroRun::poll` で時間を区切って要求を処理するので、実行中も画面を描け、ESC を受け取れる。
 
-use crate::api::{MacroHost, Value};
+use crate::api::{MacroHost, PendingReply, Value};
 use crate::engine;
 use std::cell::Cell;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -113,6 +113,7 @@ pub struct MacroRun {
     replies: Sender<Result<Value, String>>,
     stop: Arc<AtomicBool>,
     started: Instant,
+    pending: Option<PendingReply>,
 }
 
 impl MacroRun {
@@ -142,6 +143,7 @@ impl MacroRun {
             replies,
             stop,
             started: Instant::now(),
+            pending: None,
         }
     }
 
@@ -165,6 +167,19 @@ impl MacroRun {
         host: &mut dyn MacroHost,
         budget: Duration,
     ) -> Option<Result<(), MacroError>> {
+        if let Some(pending) = &self.pending {
+            let result = if self.is_stopping() {
+                Err(STOPPED.to_owned())
+            } else {
+                match pending.try_recv() {
+                    Ok(result) => result,
+                    Err(TryRecvError::Empty) => return None,
+                    Err(TryRecvError::Disconnected) => Err("処理が中断されました".to_owned()),
+                }
+            };
+            self.pending = None;
+            let _ = self.replies.send(result);
+        }
         let deadline = Instant::now() + budget;
         loop {
             let wait = deadline.saturating_duration_since(Instant::now());
@@ -173,7 +188,14 @@ impl MacroRun {
                     let result = if self.is_stopping() {
                         Err(STOPPED.to_owned())
                     } else {
-                        host.execute(id, &args)
+                        match host.defer(id, &args) {
+                            Ok(Some(pending)) => {
+                                self.pending = Some(pending);
+                                return None;
+                            }
+                            Ok(None) => host.execute(id, &args),
+                            Err(error) => Err(error),
+                        }
                     };
                     let _ = self.replies.send(result);
                 }

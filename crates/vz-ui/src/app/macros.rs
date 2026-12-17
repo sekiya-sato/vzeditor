@@ -8,8 +8,9 @@
 //! ブラウザはページのキーを WebView が直接受け取るため記録できない。
 
 use super::*;
+use std::sync::mpsc;
 use std::time::Duration;
-use vz_macro::api::{self, Value};
+use vz_macro::api::{self, DeferredReply, PendingReply, Value};
 use vz_macro::lint::{self, Finding, Level};
 use vz_macro::record::{self, Step};
 use vz_macro::store::{self, MacroEdit, MacroList, MacroRecord};
@@ -150,6 +151,12 @@ pub(super) struct RunningMacro {
     count: usize,
 }
 
+struct MacroDialog {
+    text: String,
+    confirm: bool,
+    reply: DeferredReply,
+}
+
 #[derive(Default)]
 pub(super) struct KeyMacro {
     /// 記録中の操作
@@ -160,6 +167,7 @@ pub(super) struct KeyMacro {
     pub pending_save: Option<String>,
     pub current: Option<CurrentMacro>,
     pub running: Option<RunningMacro>,
+    dialog: Option<MacroDialog>,
     /// マクロのコマンドを処理している間（その操作は記録しない）
     pub playing: bool,
     /// 保存先（None ならファイルに保存しない。テスト用）
@@ -494,10 +502,18 @@ impl VzEditorApp {
         let Some(running) = &self.key_macro.running else {
             return;
         };
+        if self.macro_dialog_open() {
+            return;
+        }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             running.run.stop();
+            self.cancel_macro_finds();
         }
         if self.poll_macro(MACRO_FRAME_BUDGET) {
+            if self.macro_dialog_open() {
+                ctx.request_repaint();
+                return;
+            }
             if let Some(running) = &self.key_macro.running {
                 if running.run.elapsed() >= MACRO_BUSY_AFTER && !running.run.is_stopping() {
                     self.status_message = format!(
@@ -507,6 +523,58 @@ impl VzEditorApp {
                 }
             }
             ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn macro_dialog_open(&self) -> bool {
+        self.key_macro.dialog.is_some()
+    }
+
+    pub(super) fn render_macro_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &self.key_macro.dialog else {
+            return;
+        };
+        let cancel = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        let reply = egui::Modal::new(egui::Id::new("macro_dialog"))
+            .frame(dialog_frame(&ctx.style(), TEXT_CYAN))
+            .show(ctx, |ui| {
+                dialog_style(ui.style_mut());
+                ui.set_width((ctx.screen_rect().width() - 48.0).clamp(160.0, 420.0));
+                ui.heading(if dialog.confirm { "確認" } else { "通知" });
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.screen_rect().height() - 130.0).max(80.0))
+                    .show(ui, |ui| ui.label(&dialog.text));
+                if dialog.confirm {
+                    ui.horizontal(|ui| {
+                        if ui.button("継続").clicked() {
+                            Some(true)
+                        } else if ui.button("中止").clicked() || cancel {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    })
+                    .inner
+                } else {
+                    (ui.button("OK").clicked() || cancel).then_some(true)
+                }
+            })
+            .inner;
+        if let Some(continued) = reply {
+            self.answer_macro_dialog(continued && !cancel);
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn answer_macro_dialog(&mut self, continued: bool) {
+        if let Some(dialog) = self.key_macro.dialog.take() {
+            let reply = if dialog.confirm {
+                Value::Bool(continued)
+            } else {
+                Value::Unit
+            };
+            let _ = dialog.reply.send(Ok(reply));
         }
     }
 
@@ -536,6 +604,7 @@ impl VzEditorApp {
         mut running: RunningMacro,
         result: Result<(), MacroError>,
     ) -> bool {
+        self.key_macro.dialog = None;
         let blocked = self.mode != running.mode || self.macro_blocked();
         let result = match result {
             Ok(()) if blocked && running.remaining > 1 => Err(MACRO_ABORTED.to_owned()),
@@ -1114,6 +1183,43 @@ impl MacroHost for RunningHost<'_> {
 
     fn message(&mut self, text: &str) {
         self.app.status_message = text.to_owned();
+    }
+
+    fn defer(&mut self, id: &str, args: &[Value]) -> Result<Option<PendingReply>, String> {
+        if !matches!(id, "search.find_clipboard" | "ui.alert" | "ui.confirm") {
+            return Ok(None);
+        }
+        if self.app.mode != self.mode || self.app.macro_blocked() {
+            return Err(MACRO_ABORTED.to_owned());
+        }
+        if self.mode != AppMode::Editor {
+            return Err("このコマンドは GUI のエディター画面で使います".into());
+        }
+        let (sender, receiver) = mpsc::channel();
+        if id == "search.find_clipboard" {
+            let text = self
+                .app
+                .clipboard_out
+                .clone()
+                .unwrap_or_else(|| self.app.clipboard_text());
+            let query = text.lines().next().unwrap_or_default();
+            let found = if query.is_empty() {
+                Some(false)
+            } else {
+                self.app
+                    .search_with_default_options(query, Some(sender.clone()))?
+            };
+            if let Some(found) = found {
+                let _ = sender.send(Ok(Value::Bool(found)));
+            }
+        } else {
+            self.app.key_macro.dialog = Some(MacroDialog {
+                text: api::str_arg(args, 0).to_owned(),
+                confirm: id == "ui.confirm",
+                reply: sender,
+            });
+        }
+        Ok(Some(receiver))
     }
 }
 

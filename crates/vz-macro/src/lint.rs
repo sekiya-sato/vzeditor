@@ -424,7 +424,9 @@ impl MacroHost for TrialHost {
                 self.buf.insert_text(str_arg(args, 0));
                 Ok(Value::Unit)
             }
-            "ui.message" => Ok(Value::Unit),
+            "ui.message" | "ui.alert" => Ok(Value::Unit),
+            // 試し実行は実際のクリップボードやダイアログを使わない。
+            "search.find_clipboard" | "ui.confirm" => Ok(Value::Bool(false)),
             "query.open_files" => Ok(crate::buffer::open_files(std::iter::once(&self.buf))),
             // 試しの文書は 1 つだけなので、切り替え先は無い
             "file.switch" => Ok(Value::Bool(false)),

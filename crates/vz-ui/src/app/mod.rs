@@ -1186,6 +1186,7 @@ impl eframe::App for VzEditorApp {
         self.render_filer_modal(ctx);
         self.render_inline_path_prompt(ctx);
         self.render_search_dialog(ctx);
+        self.render_macro_dialog(ctx);
         self.render_drop_overlay(ctx);
         // WebView は egui の上に重なるので、描画の後で位置と表示を合わせる
         self.sync_browser(ctx, frame);

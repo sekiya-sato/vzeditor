@@ -138,9 +138,16 @@ impl CommandSpec {
 pub trait MacroHost {
     /// コマンドを実行する。`args` は `complete_args` 済み（数・型がそろっている）。
     fn execute(&mut self, id: &str, args: &[Value]) -> Result<Value, String>;
+    /// 後のフレームで結果を返すコマンド。未対応なら通常の execute に渡す。
+    fn defer(&mut self, _id: &str, _args: &[Value]) -> Result<Option<PendingReply>, String> {
+        Ok(None)
+    }
     /// `print` と `editor.message` の文字列（ステータスバーに出す）。
     fn message(&mut self, text: &str);
 }
+
+pub type DeferredReply = std::sync::mpsc::Sender<Result<Value, String>>;
+pub type PendingReply = std::sync::mpsc::Receiver<Result<Value, String>>;
 
 const N: Arg = Arg {
     name: "n",
@@ -433,6 +440,15 @@ pub const COMMANDS: &[CommandSpec] = &[
         "editor.paste();"
     ),
     cmd!(
+        "search.find_clipboard",
+        "find_clipboard",
+        [],
+        Bool,
+        None,
+        "クリップボードの1行目を下、次に上へ検索（GUIエディター）",
+        "if editor.find_clipboard() { editor.move_end(); }"
+    ),
+    cmd!(
         "search.find",
         "find",
         [PATTERN, REGEX],
@@ -672,6 +688,24 @@ pub const COMMANDS: &[CommandSpec] = &[
         None,
         "改行コード（\"CRLF\"・\"LF\"・\"CR\"）",
         "let nl = editor.line_ending();"
+    ),
+    cmd!(
+        "ui.alert",
+        "alert",
+        [TEXT],
+        Unit,
+        None,
+        "通知を表示し、閉じるまで待つ（GUIエディター）",
+        "editor.alert(\"見つかりませんでした\");"
+    ),
+    cmd!(
+        "ui.confirm",
+        "confirm",
+        [TEXT],
+        Bool,
+        None,
+        "確認を表示し、継続なら true、中止なら false（GUIエディター）",
+        "if !editor.confirm(\"継続しますか？\") { return; }"
     ),
     cmd!(
         "ui.message",

@@ -683,6 +683,9 @@ impl MacroHost for TuiHost<'_> {
         }
         let editor = &mut *self.editor;
         match id {
+            "search.find_clipboard" | "ui.alert" | "ui.confirm" => {
+                return Err("このコマンドは GUI のエディター画面で使います".into());
+            }
             "input.key" => {
                 let key = api::str_arg(args, 0);
                 let event = tui_key(key).ok_or_else(|| format!("キー {key} を読めません"))?;

@@ -831,31 +831,16 @@ impl VzEditorApp {
             self.status_message = "クリップボードが空です".into();
             return;
         }
-        self.search.query = query.to_string();
-        self.search.options = SearchOptions::default();
-        self.search.wrap = false;
-        self.search.message.clear();
-        let pattern = match self.search.pattern() {
-            Ok(pattern) => pattern,
-            Err(message) => {
-                self.status_message = message;
+        match self.search_with_default_options(query, None) {
+            Ok(Some(false)) => {}
+            Ok(_) => {
+                self.search.close();
                 return;
             }
-        };
-        self.remember_query();
-        let show_miss = std::mem::replace(&mut self.search.show_miss, false);
-        let found = if self.cur_buf().is_huge() && !pattern.is_multiline() {
-            // 巨大ファイルは裏のスレッドで下→上の順に探す
-            self.search.set_highlight(&pattern);
-            self.start_huge_find(&pattern, false, false, true);
-            true
-        } else {
-            self.find_match(&pattern, false) || self.find_match(&pattern, true)
-        };
-        self.search.show_miss = show_miss;
-        if found {
-            self.search.close();
-            return;
+            Err(error) => {
+                self.status_message = error;
+                return;
+            }
         }
         if self.search.dialog != Some(SearchDialog::Find) {
             self.search.close();
@@ -865,6 +850,29 @@ impl VzEditorApp {
         }
         self.search.message = "一致する文字列が見つかりません".into();
         self.status_message = self.search.message.clone();
+    }
+
+    /// 通常ファイルはその場で結果を返し、巨大ファイルは検索結果が届くまで待つ。
+    pub(super) fn search_with_default_options(
+        &mut self,
+        query: &str,
+        macro_reply: Option<vz_macro::api::DeferredReply>,
+    ) -> Result<Option<bool>, String> {
+        self.search.query = query.to_string();
+        self.search.options = SearchOptions::default();
+        self.search.wrap = false;
+        self.search.message.clear();
+        let pattern = self.search.pattern()?;
+        self.remember_query();
+        if self.cur_buf().is_huge() {
+            self.search.set_highlight(&pattern);
+            self.try_start_huge_find(&pattern, false, false, true, macro_reply)?;
+            return Ok(None);
+        }
+        let show_miss = std::mem::replace(&mut self.search.show_miss, false);
+        let found = self.find_match(&pattern, false) || self.find_match(&pattern, true);
+        self.search.show_miss = show_miss;
+        Ok(Some(found))
     }
 
     pub(super) fn toggle_search_highlight(&mut self) {
