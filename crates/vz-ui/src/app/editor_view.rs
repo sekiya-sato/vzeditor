@@ -707,16 +707,31 @@ impl VzEditorApp {
 
         let colorize = self.syntax_highlight && !huge;
         if colorize && first_row < end_row {
+            use vz_core::highlight::HighlightUpdate;
+
             let visible = row_to_line(first_row).0..row_to_line(end_row - 1).0 + 1;
+            let activity = ctx.input(|input| !input.raw.events.is_empty());
             let slot = self.cur_slot_mut();
             // ワーカーが結果を返したら再描画する（待つ間は定期的に描かない）
             slot.syntax.set_waker_once(|| {
                 let ctx = ctx.clone();
                 Arc::new(move || ctx.request_repaint())
             });
-            if slot.syntax.advance(&slot.buffer, visible) {
-                // 起こし損ねたときの保険
-                ctx.request_repaint_after(Duration::from_millis(250));
+            // 分割時は両ペインから別の表示範囲が渡るため、従来どおり表示行だけを扱う。
+            let update = if slot.split.is_none() {
+                slot.syntax.advance_frame(&slot.buffer, visible, activity)
+            } else if slot.syntax.advance(&slot.buffer, visible) {
+                HighlightUpdate::Working
+            } else {
+                HighlightUpdate::Idle
+            };
+            match update {
+                HighlightUpdate::Working => {
+                    // 起こし損ねたときの保険
+                    ctx.request_repaint_after(Duration::from_millis(250));
+                }
+                HighlightUpdate::PrefetchAfter(delay) => ctx.request_repaint_after(delay),
+                HighlightUpdate::Idle => {}
             }
         }
         let editor_painter = ui.painter_at(editor_rect);

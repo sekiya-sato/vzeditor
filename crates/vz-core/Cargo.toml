@@ -15,9 +15,17 @@ memchr = "2"
 memmap2 = "0.9"
 rayon = "1"
 regex = "1"
-syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "regex-fancy", "yaml-load"] }
+syntect = { version = "5.3", default-features = false, features = ["default-syntaxes", "yaml-load"] }
 unicode-width.workspace = true
 walkdir = "2"
+
+[target.'cfg(windows)'.dependencies]
+# MSVC でビルドできる Windows では行解析の速い Oniguruma を使う。
+syntect = { version = "5.3", default-features = false, features = ["regex-onig"] }
+
+[target.'cfg(not(windows))'.dependencies]
+# Windows からの Linux・macOS 向け型チェックに C のクロスコンパイラーを加えない。
+syntect = { version = "5.3", default-features = false, features = ["regex-fancy"] }
 
 [[bench]]
 name = "grep"

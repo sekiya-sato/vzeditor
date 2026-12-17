@@ -7,9 +7,11 @@ mod agents_panel;
 mod editing_keys;
 mod filer_keys;
 mod files_history;
-mod script_macros;
+#[path = "../../../benches/support/highlight_interaction.rs"]
+mod highlight_interaction;
 mod printing;
 mod project_mode;
+mod script_macros;
 mod send_app;
 mod session_restore;
 mod terminal_browser;

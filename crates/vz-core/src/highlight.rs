@@ -5,7 +5,11 @@ use std::{
     collections::BTreeMap,
     ops::Range,
     path::Path,
-    sync::{mpsc, Arc, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, OnceLock,
+    },
+    time::{Duration, Instant},
 };
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxDefinition, SyntaxSet};
 
@@ -13,6 +17,10 @@ const CHECKPOINT_INTERVAL: usize = 128;
 const MAX_CACHED_ROWS: usize = 1024;
 const BACKGROUND_BATCH_LINES: usize = 4096;
 const BACKGROUND_BATCH_BYTES: usize = 256 * 1024;
+const PREFETCH_IDLE: Duration = Duration::from_millis(180);
+const PREFETCH_ROWS: usize = 2048;
+const PREFETCH_BATCH_LINES: usize = CHECKPOINT_INTERVAL;
+const PREFETCH_BATCH_BYTES: usize = 16 * 1024;
 
 /// ワーカーが結果を返したときに呼ぶ関数（UI に再描画を頼む）。
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -149,8 +157,13 @@ enum Work {
 }
 
 enum Progress {
-    Located(usize),
+    Located {
+        row: usize,
+        checkpoint: usize,
+    },
     Parsed {
+        next: Option<usize>,
+        checkpoint: usize,
         rows: Vec<(usize, Vec<HighlightSpan>)>,
         failed_at: Option<usize>,
     },
@@ -161,24 +174,44 @@ struct Worker {
     progress: mpsc::Receiver<Progress>,
     waiting: bool,
     changed: Option<usize>,
+    next: Option<usize>,
+    checkpoint: usize,
+    interrupted: Arc<AtomicBool>,
 }
 
 impl Worker {
     fn new(extension: &'static str, wake: Option<Waker>) -> Self {
         let (requests, receive) = mpsc::channel();
         let (send, progress) = mpsc::channel();
-        std::thread::spawn(move || parse_document(extension, receive, send, wake));
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&interrupted);
+        std::thread::spawn(move || parse_document(extension, receive, send, wake, stop));
         Self {
             requests,
             progress,
             waiting: false,
             changed: None,
+            next: None,
+            checkpoint: 0,
+            interrupted,
         }
     }
 
     fn request(&mut self, work: Work) -> bool {
+        self.interrupted.store(false, Ordering::Relaxed);
         self.waiting = self.requests.send(work).is_ok();
         self.waiting
+    }
+
+    fn frontier(&self) -> usize {
+        let known = self.next.unwrap_or(0).max(self.checkpoint);
+        self.changed.map_or(known, |changed| known.min(changed))
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.interrupted.store(true, Ordering::Relaxed);
     }
 }
 
@@ -188,6 +221,7 @@ fn parse_document(
     requests: mpsc::Receiver<Work>,
     progress: mpsc::Sender<Progress>,
     wake: Option<Waker>,
+    interrupted: Arc<AtomicBool>,
 ) {
     // 結果を返したとき・終了したときに UI を起こす（終了は切断として検知させる）
     let wake = || {
@@ -222,7 +256,10 @@ fn parse_document(
                     .take()
                     .filter(|(next, _)| (row..=first).contains(next))
                     .unwrap_or_else(|| (row, checkpoints[checkpoint].clone()));
-                let out = Progress::Located(located.0);
+                let out = Progress::Located {
+                    row: located.0,
+                    checkpoint: (checkpoints.len() - 1) * CHECKPOINT_INTERVAL,
+                };
                 cursor = Some(located);
                 out
             }
@@ -236,6 +273,9 @@ fn parse_document(
                 let mut rows = Vec::new();
                 let mut failed_at = None;
                 for line in &lines {
+                    if interrupted.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let colorize = row >= first_visible;
                     let Some(spans) = parser.line(line, grammar, colorize) else {
                         failed_at = Some(row);
@@ -252,7 +292,12 @@ fn parse_document(
                 if failed_at.is_none() {
                     cursor = Some((row, parser));
                 }
-                Progress::Parsed { rows, failed_at }
+                Progress::Parsed {
+                    next: cursor.as_ref().map(|(row, _)| *row),
+                    checkpoint: (checkpoints.len() - 1) * CHECKPOINT_INTERVAL,
+                    rows,
+                    failed_at,
+                }
             }
         };
         if progress.send(out).is_err() {
@@ -264,6 +309,18 @@ fn parse_document(
     wake();
 }
 
+pub enum HighlightUpdate {
+    Idle,
+    Working,
+    PrefetchAfter(Duration),
+}
+
+struct Viewport {
+    rows: Range<usize>,
+    revision: u64,
+    idle_at: Instant,
+}
+
 /// 構文状態は一定間隔、着色結果は表示対象になった行だけを保存する。
 #[derive(Default)]
 pub struct HighlightCache {
@@ -273,6 +330,7 @@ pub struct HighlightCache {
     blocked_at: Option<usize>,
     worker: Option<Worker>,
     wake: Option<Waker>,
+    viewport: Option<Viewport>,
 }
 
 impl HighlightCache {
@@ -290,6 +348,70 @@ impl HighlightCache {
 
     /// バッファの小さな範囲をワーカーに渡す。未完了なら次の描画で進捗を取り込む。
     pub fn advance(&mut self, buffer: &TextBuffer, visible: Range<usize>) -> bool {
+        self.advance_inner(buffer, visible, None)
+    }
+
+    /// 表示範囲を優先し、操作が落ち着いてから少し先の構文状態を準備する。
+    pub fn advance_frame(
+        &mut self,
+        buffer: &TextBuffer,
+        visible: Range<usize>,
+        activity: bool,
+    ) -> HighlightUpdate {
+        self.advance_frame_at(buffer, visible, activity, Instant::now())
+    }
+
+    fn advance_frame_at(
+        &mut self,
+        buffer: &TextBuffer,
+        visible: Range<usize>,
+        activity: bool,
+        now: Instant,
+    ) -> HighlightUpdate {
+        let previous = self.viewport.take();
+        let unchanged = previous
+            .as_ref()
+            .filter(|view| view.rows == visible && view.revision == buffer.revision);
+        if let Some(worker) = self.worker.as_ref().filter(|_| unchanged.is_none()) {
+            worker.interrupted.store(true, Ordering::Relaxed);
+        }
+        let idle_at = unchanged
+            .filter(|_| !activity)
+            .map_or(now + PREFETCH_IDLE, |view| view.idle_at);
+        let target = visible
+            .end
+            .saturating_add(PREFETCH_ROWS)
+            .min(buffer.text_lines().len());
+        let prefetch = (now >= idle_at).then_some(target);
+        let working = self.advance_inner(buffer, visible.clone(), prefetch);
+        self.viewport = Some(Viewport {
+            rows: visible,
+            revision: buffer.revision,
+            idle_at,
+        });
+
+        if working {
+            HighlightUpdate::Working
+        } else if now < idle_at
+            && self.worker.as_ref().is_some_and(|worker| {
+                worker.frontier()
+                    < self
+                        .blocked_at
+                        .map_or(target, |blocked| target.min(blocked))
+            })
+        {
+            HighlightUpdate::PrefetchAfter(idle_at - now)
+        } else {
+            HighlightUpdate::Idle
+        }
+    }
+
+    fn advance_inner(
+        &mut self,
+        buffer: &TextBuffer,
+        visible: Range<usize>,
+        prefetch_end: Option<usize>,
+    ) -> bool {
         let extension = (!buffer.is_huge())
             .then(|| buffer.file_path.as_deref().and_then(syntax_extension))
             .flatten();
@@ -322,7 +444,6 @@ impl HighlightCache {
             }
         }
 
-        let mut located = None;
         if worker.waiting {
             let progress = match worker.progress.try_recv() {
                 Ok(progress) => progress,
@@ -331,8 +452,18 @@ impl HighlightCache {
             };
             worker.waiting = false;
             match progress {
-                Progress::Located(row) => located = Some(row),
-                Progress::Parsed { rows, failed_at } => {
+                Progress::Located { row, checkpoint } => {
+                    worker.next = Some(row);
+                    worker.checkpoint = checkpoint;
+                }
+                Progress::Parsed {
+                    next,
+                    checkpoint,
+                    rows,
+                    failed_at,
+                } => {
+                    worker.next = next;
+                    worker.checkpoint = checkpoint;
                     let valid = |row| worker.changed.is_none_or(|first| row < first);
                     self.rows
                         .extend(rows.into_iter().filter(|(row, _)| valid(*row)));
@@ -341,28 +472,55 @@ impl HighlightCache {
             }
         }
 
-        let end = self.blocked_at.map_or(end, |blocked| end.min(blocked));
-        let Some(first) = (visible.start..end).find(|row| !self.rows.contains_key(row)) else {
-            return false;
+        let limit = |end: usize| self.blocked_at.map_or(end, |blocked| end.min(blocked));
+        let end = limit(end);
+        let missing = (visible.start..end).find(|row| !self.rows.contains_key(row));
+        let (first, end, first_visible, max_lines, max_bytes) = if let Some(first) = missing {
+            (
+                first,
+                end,
+                first,
+                BACKGROUND_BATCH_LINES,
+                BACKGROUND_BATCH_BYTES,
+            )
+        } else {
+            let Some(end) = prefetch_end.map(limit) else {
+                return false;
+            };
+            let frontier = worker.frontier();
+            if frontier >= end {
+                return false;
+            }
+            (
+                frontier,
+                end,
+                end,
+                PREFETCH_BATCH_LINES,
+                PREFETCH_BATCH_BYTES,
+            )
         };
         if self.rows.len() > MAX_CACHED_ROWS.max(visible.len().saturating_mul(2)) {
             self.rows.retain(|row, _| visible.contains(row));
         }
-        if let Some(start) = located.filter(|&start| worker.changed.is_none() && start <= first) {
+        let checkpoint = (first / CHECKPOINT_INTERVAL * CHECKPOINT_INTERVAL).min(worker.checkpoint);
+        if let Some(start) = worker
+            .next
+            .filter(|start| worker.changed.is_none() && (checkpoint..=first).contains(start))
+        {
             let mut bytes = 0;
             let lines = lines[start..end]
                 .iter()
-                .take(BACKGROUND_BATCH_LINES)
+                .take(max_lines)
                 .enumerate()
                 .take_while(|(i, line)| {
                     bytes += line.len();
-                    *i == 0 || bytes <= BACKGROUND_BATCH_BYTES
+                    *i == 0 || bytes <= max_bytes
                 })
                 .map(|(_, line)| line.clone())
                 .collect();
             worker.request(Work::Parse {
                 lines,
-                first_visible: first,
+                first_visible,
             })
         } else {
             let changed = worker.changed.take();
@@ -480,6 +638,107 @@ mod tests {
         assert_eq!(cache.spans(899)[0].kind, HighlightKind::Comment);
         finish(&mut cache, &buffer, 128..129);
         assert_eq!(cache.spans(128)[0].kind, HighlightKind::Comment);
+    }
+
+    #[test]
+    fn prefetch_waits_for_idle_and_an_edit_invalidates_pending_checkpoints() {
+        let mut lines = vec!["let value = 42;".to_owned(); PREFETCH_ROWS + 300];
+        lines[0] = "/*".into();
+        let mut buffer = TextBuffer::from_lines(lines);
+        buffer.file_path = Some("demo.rs".into());
+        let (send, wake) = mpsc::channel();
+        let mut cache = HighlightCache::default();
+        cache.set_waker_once(|| {
+            Arc::new(move || {
+                let _ = send.send(());
+            })
+        });
+        let initial = Instant::now();
+        while matches!(
+            cache.advance_frame_at(&buffer, 0..2, false, initial),
+            HighlightUpdate::Working
+        ) {
+            wake.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let busy_at = initial + PREFETCH_IDLE;
+        assert!(
+            matches!(cache.advance_frame_at(&buffer, 0..2, true, busy_at), HighlightUpdate::PrefetchAfter(delay) if delay == PREFETCH_IDLE)
+        );
+        assert_eq!(cache.worker.as_ref().unwrap().checkpoint, 0);
+
+        let idle_at = busy_at + PREFETCH_IDLE;
+        while matches!(
+            cache.advance_frame_at(&buffer, 0..2, false, idle_at),
+            HighlightUpdate::Working
+        ) {
+            wake.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert!(cache.worker.as_ref().unwrap().checkpoint >= PREFETCH_ROWS);
+        assert!(cache.spans(PREFETCH_ROWS - 1).is_empty());
+        let distant = PREFETCH_ROWS - 1..PREFETCH_ROWS;
+        assert!(matches!(
+            cache.advance_frame_at(&buffer, distant.clone(), false, idle_at),
+            HighlightUpdate::Working
+        ));
+        // 古い版の検索範囲が処理中に、先頭のコメントを閉じる。
+        buffer.set_cursor(0, 2);
+        buffer.insert_text(" */");
+        while matches!(
+            cache.advance_frame_at(&buffer, distant.clone(), true, idle_at),
+            HighlightUpdate::Working
+        ) {
+            wake.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        assert_eq!(cache.spans(distant.start)[0].kind, HighlightKind::Keyword);
+        assert!(buffer.undo());
+        finish(&mut cache, &buffer, distant.clone());
+        assert_eq!(cache.spans(distant.start)[0].kind, HighlightKind::Comment);
+        assert!(buffer.redo());
+        finish(&mut cache, &buffer, distant.clone());
+        assert_eq!(cache.spans(distant.start)[0].kind, HighlightKind::Keyword);
+    }
+
+    #[test]
+    fn reference_highlight_spans() {
+        // 切り替え前の fancy-regex で確認した色と UTF-8 のバイト範囲。
+        let expected = [
+            "Comment@0..6 | Comment@0..9 | Keyword@0..3 String@8..16 | Keyword@0..3 Number@8..10",
+            "Comment@0..6 | Comment@0..9 | Keyword@0..6 Keyword@7..13 String@18..24 | Keyword@0..3 Number@8..10",
+            "Keyword@0..5 | String@0..7 | String@0..14 | String@0..3",
+            " | String@2..7 Keyword@9..13 | String@2..7 Number@9..13 | ",
+            "Type@0..5 String@8..14 | String@0..3 | String@0..3 | Type@0..1 Number@4..8",
+        ];
+        for ((file, text), expected) in [
+            ("demo.rs", "/* 猫\n続き */\nlet s = r#\"犬\"#;\nlet n = 42;"),
+            (
+                "demo.cs",
+                "/* 猫\n続き */\npublic string s = @\"犬\";\nint n = 42;",
+            ),
+            ("demo.md", "# 猫\n```rust\nlet s = \"犬\";\n```"),
+            ("demo.json", "{\n  \"猫\": true,\n  \"犬\": -2.5\n}"),
+            ("demo.toml", "value = \"\"\"猫\n犬\n\"\"\"\nn = -1.5"),
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            let mut buffer = TextBuffer::from_text(text);
+            buffer.file_path = Some(file.into());
+            let mut cache = HighlightCache::default();
+            finish(&mut cache, &buffer, 0..buffer.line_count());
+            let spans: Vec<_> = (0..buffer.line_count())
+                .map(|row| {
+                    cache
+                        .spans(row)
+                        .iter()
+                        .map(|span| {
+                            format!("{:?}@{}..{}", span.kind, span.bytes.start, span.bytes.end)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .collect();
+            assert_eq!(spans.join(" | "), expected, "{file}");
+        }
     }
 
     #[test]
