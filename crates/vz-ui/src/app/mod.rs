@@ -14,6 +14,7 @@ mod huge;
 mod input;
 mod keys;
 mod macros;
+mod markdown_view;
 mod menu;
 mod print;
 mod project_view;
@@ -469,7 +470,7 @@ struct BufferSlot {
     scroll_x: f32,
     /// 縦スクロール位置（ピクセル。巨大ファイルの行数でも精度が足りるよう f64）
     scroll_y: f64,
-    markdown: editor_view::MarkdownViewState,
+    markdown: markdown_view::MarkdownViewState,
     /// 折り返し表示の行割り（折り返しモードのときだけ作る）
     wrap: Option<WrapLayout>,
     /// 行マークを付けたときの文書リビジョンと論理行。
@@ -496,7 +497,7 @@ impl BufferSlot {
             buffer,
             scroll_x: 0.0,
             scroll_y: 0.0,
-            markdown: editor_view::MarkdownViewState::default(),
+            markdown: markdown_view::MarkdownViewState::default(),
             ignored_stamp: None,
             conflict_of: None,
             huge: huge::HugeBufferState::default(),

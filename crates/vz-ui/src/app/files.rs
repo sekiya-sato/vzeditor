@@ -1,4 +1,4 @@
-//! Markdown ビューとファイラーの切替、バッファの追加・切替、開く・保存・閉じる・終了。
+//! エディターとファイラーの切替、バッファの追加・切替、開く・保存・閉じる・終了。
 
 use super::*;
 
@@ -157,41 +157,6 @@ impl VzEditorApp {
         }
     }
 
-    pub(super) fn toggle_markdown_view(&mut self) {
-        if self.cur_buf().is_huge() {
-            self.status_message = "巨大ファイルでは Markdown ビューを使えません".into();
-            return;
-        }
-        self.ime_preedit.clear();
-        let view = &mut self.cur_slot_mut().markdown;
-        view.visible = !view.visible;
-        if view.visible {
-            view.scroll_dirty = true;
-            self.status_message = "Markdown ビューモード [VIEW] (Alt+P で編集へ戻る)".to_string();
-        } else {
-            self.need_scroll_to_cursor = true;
-            self.status_message = "テキスト編集モード [EDIT] (Alt+P でプレビューへ)".to_string();
-        }
-    }
-
-    pub(super) fn scroll_markdown_by(&mut self, delta_y: f32) {
-        let view = &mut self.cur_slot_mut().markdown;
-        view.scroll_y = (view.scroll_y + delta_y).clamp(0.0, view.max_scroll_y);
-        view.scroll_dirty = true;
-    }
-
-    pub(super) fn scroll_markdown_to_top(&mut self) {
-        let view = &mut self.cur_slot_mut().markdown;
-        view.scroll_y = 0.0;
-        view.scroll_dirty = true;
-    }
-
-    pub(super) fn scroll_markdown_to_bottom(&mut self) {
-        let view = &mut self.cur_slot_mut().markdown;
-        view.scroll_y = view.max_scroll_y;
-        view.scroll_dirty = true;
-    }
-
     // --- Mode Switching ---
 
     pub(super) fn enter_filer(&mut self) {
@@ -216,23 +181,6 @@ impl VzEditorApp {
             self.cur_buf().display_name(),
             self.view_tag()
         );
-    }
-
-    /// 表示中のバッファが Markdown ビューなら、スクロール位置の再計算を要求する。
-    pub(super) fn mark_md_scroll_dirty(&mut self) {
-        let slot = self.cur_slot_mut();
-        if slot.markdown.visible {
-            slot.markdown.scroll_dirty = true;
-        }
-    }
-
-    /// 表示中のバッファが Markdown ビューなら " [VIEW]"。
-    pub(super) fn view_tag(&self) -> &'static str {
-        if self.cur_slot().markdown.visible {
-            " [VIEW]"
-        } else {
-            ""
-        }
     }
 
     // --- Multi-Buffer Management ---
