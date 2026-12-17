@@ -223,7 +223,7 @@ impl IndexJob {
                     }
                 }
                 map.advise_sequential(true);
-                let _sequential = Sequential(&map);
+                let sequential = Sequential(&map);
                 let mut builder = Builder::new(data.len() as u64, chunk);
                 let mut first_nl = 0;
                 // 最初の束は 1 チャンクだけにして、先頭をすぐ表示できるようにする
@@ -239,6 +239,9 @@ impl IndexJob {
                     }
                     count = rayon::current_num_threads().max(1) * 4;
                 }
+                // 待機側が完了直後にファイルを閉じて上書きできるよう、先に参照を手放す。
+                drop(sequential);
+                drop(map);
                 let _ = tx.send(Msg::Done);
             })?;
         Ok(Self { rx, cancel })
