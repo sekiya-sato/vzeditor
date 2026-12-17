@@ -104,6 +104,13 @@ impl VzEditorApp {
                     self.quit_after_save = false;
                 }
             }
+            // 保存後の閉じる・終了・開く処理は、次のフレームで完了を確認する。
+            if self.quit_after_save
+                || self.close_after_save.is_some()
+                || self.project_open_after_save.is_some()
+            {
+                ctx.request_repaint();
+            }
         }
         if let Some(m) = messages.pop() {
             self.status_message = m;
@@ -153,6 +160,7 @@ impl VzEditorApp {
         let (sender, receiver) = mpsc::channel();
         let (p, c, target) = (Arc::clone(&progress), Arc::clone(&cancel), path.clone());
         let work = renamed_work.clone();
+        let ctx = self.egui_ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("vz-huge-save".into())
             .spawn(move || {
@@ -160,7 +168,10 @@ impl VzEditorApp {
                     Some(work) => vz_core::huge::save_by_rename(&work, &target),
                     None => snapshot.save(&target, encoding, &p, &c),
                 };
-                let _ = sender.send(result);
+                drop(snapshot);
+                if sender.send(result).is_ok() {
+                    ctx.request_repaint();
+                }
             });
         if let Err(e) = spawned {
             if let Some(h) = self.buffers[idx].buffer.huge_mut() {
@@ -287,6 +298,7 @@ impl VzEditorApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let stop = Arc::clone(&cancel);
+        let ctx = self.egui_ctx.clone();
         std::thread::Builder::new()
             .name("vz-huge-search".into())
             .spawn(move || {
@@ -298,7 +310,10 @@ impl VzEditorApp {
                             })
                             .flatten()
                     });
-                let _ = sender.send(hit);
+                drop(snapshot);
+                if sender.send(hit).is_ok() {
+                    ctx.request_repaint();
+                }
             })
             .map_err(|e| format!("検索を開始できません: {e}"))?;
         self.cur_slot_mut().huge.find = Some(HugeFindJob {
@@ -365,6 +380,7 @@ impl VzEditorApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let (p, c, out) = (Arc::clone(&progress), Arc::clone(&cancel), work.clone());
+        let ctx = self.egui_ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("vz-huge-replace".into())
             .spawn(move || {
@@ -381,7 +397,10 @@ impl VzEditorApp {
                 if result.is_err() {
                     let _ = std::fs::remove_file(&out);
                 }
-                let _ = sender.send(result);
+                drop(snapshot);
+                if sender.send(result).is_ok() {
+                    ctx.request_repaint();
+                }
             });
         if let Err(e) = spawned {
             if let Some(h) = self.buffers[idx].buffer.huge_mut() {
@@ -554,6 +573,38 @@ impl VzEditorApp {
 mod tests {
     use super::super::tests::make_test_app;
     use super::*;
+
+    #[test]
+    fn huge_find_wakes_the_editor_when_the_result_is_ready() {
+        let dir = std::env::temp_dir().join(format!("vz_huge_find_wake_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("find.txt");
+        fs::write(&path, "first\nneedle\n").unwrap();
+        let mut buffer = TextBuffer::open_huge(&path).unwrap();
+        buffer.huge_mut().unwrap().wait_index();
+        let mut app = make_test_app();
+        app.buffers = vec![BufferSlot::new(buffer)];
+
+        let ctx = app.egui_ctx.clone();
+        let _ = ctx.run(egui::RawInput::default(), |_| {});
+        let (wake, repaint) = mpsc::channel();
+        ctx.set_request_repaint_callback(move |request| {
+            if request.delay.is_zero() {
+                let _ = wake.send(());
+            }
+        });
+        let pattern = SearchPattern::new("needle", &Default::default()).unwrap();
+        app.try_start_huge_find(&pattern, false, false, false, None)
+            .unwrap();
+        let woke = repaint.recv_timeout(std::time::Duration::from_secs(5));
+        app.poll_huge_tasks();
+        let selection = app.cur_buf().selection_range();
+
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(woke.is_ok(), "検索完了時の即時再描画要求がない");
+        assert_eq!(selection, Some(((1, 0), (1, 6))));
+    }
 
     #[test]
     fn huge_search_applies_upward_hit_and_discards_cancelled_hit() {

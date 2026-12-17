@@ -732,7 +732,7 @@ impl VzEditorApp {
         let syntax = colorize.then(|| &self.cur_slot().syntax);
         let highlight = self.search.highlight();
         let multiline_highlights = self.search.multiline_highlights(self.cur_slot());
-        // 折り返しで同じ論理行が続くとき、行の文字数と検索ヒット（行内の文字位置）を使い回す。
+        // 折り返しで同じ論理行が続くとき、行の文字数と検索ヒット（行内のバイト位置）を使い回す。
         // 巨大ファイルは表示行ごとに読む窓が違うので使わない
         let mut line_cache: Option<RowLineCache> = None;
         let selection_range = self.cur_buf().selection_range();
@@ -791,10 +791,10 @@ impl VzEditorApp {
 
             let text_origin_x = editor_rect.min.x + left_pad - scroll_x;
             let text_y = y + (self.line_height - self.font_size) * 0.42;
-            // 行頭から byte までの幅。表示行を一度だけレイアウトし、字形の位置から求める
+            // 表示行を一度だけレイアウトし、字形の位置から幅を求める。
             let line_galley = std::cell::OnceCell::new();
-            let x_of = |byte: usize| -> f32 {
-                if byte == 0 {
+            let x_of_glyphs = |glyphs: usize| -> f32 {
+                if glyphs == 0 {
                     return 0.0;
                 }
                 let galley = line_galley.get_or_init(|| {
@@ -804,12 +804,9 @@ impl VzEditorApp {
                         TEXT_WHITE,
                     )
                 });
-                let glyphs = line[..byte]
-                    .chars()
-                    .map(|c| if c == '\t' { 4 } else { 1 })
-                    .sum();
                 prefix_width(galley, glyphs)
             };
+            let x_of = |byte: usize| x_of_glyphs(display_glyph_count(&line[..byte]));
             let preedit =
                 (is_current && seg == cursor_seg && !self.ime_preedit.is_empty()).then(|| {
                     let byte = char_to_byte_idx(line, cur_col_now.saturating_sub(base + seg_start));
@@ -862,19 +859,28 @@ impl VzEditorApp {
                     .as_ref()
                     .is_some_and(|(cached_line, ..)| *cached_line == line_idx)
                 {
-                    let all = highlight_ranges(pattern, &full_line, 0, usize::MAX);
+                    let all = pattern
+                        .matches(&full_line)
+                        .filter(|hit| !hit.is_empty())
+                        .map(|hit| (hit.start(), hit.end()))
+                        .collect();
                     line_cache = Some((line_idx, line_len, all));
                 }
                 let all = line_cache.as_ref().map_or(&[][..], |(.., all)| all);
-                clip_hits_to_segment(all, seg_start, seg_end)
-                    .map(|(from, to)| (char_to_byte_idx(line, from), char_to_byte_idx(line, to)))
-                    .collect()
+                clip_hits_to_segment(all, segment_byte, segment_byte + line.len()).collect()
             });
             if !huge && highlight.is_none_or(|p| p.is_multiline()) {
                 line_cache = Some((line_idx, line_len, Vec::new()));
             }
+            // ヒットは左から順に並ぶ。直前の境界から数え、行頭からの走査を繰り返さない。
+            let (mut last_byte, mut glyphs) = (0, 0);
+            let mut hit_x = |byte| {
+                glyphs += display_glyph_count(&line[last_byte..byte]);
+                last_byte = byte;
+                x_of_glyphs(glyphs)
+            };
             for &(from, to) in &hits {
-                paint_background(x_of(from), x_of(to), SEARCH_HIT_BG);
+                paint_background(hit_x(from), hit_x(to), SEARCH_HIT_BG);
             }
 
             // 範囲選択の背景（この表示行の範囲に切り詰める）
@@ -1162,22 +1168,26 @@ impl VzEditorApp {
 /// 折り返しで続く表示行が使い回す、論理行の (行番号, 文字数, 行全体の検索ヒット)。
 type RowLineCache = (usize, usize, Vec<(usize, usize)>);
 
-/// 行全体の検索ヒット（文字位置、開始順）を、表示行の範囲 seg_start..seg_end に切り詰めて
-/// 表示行内の位置にする。`highlight_ranges(…, seg_start, seg_end)` と同じ結果になる。
+/// 重ならない検索ヒット（バイト位置、開始順）を表示行内のバイト範囲に切り詰める。
 fn clip_hits_to_segment(
     hits: &[(usize, usize)],
     seg_start: usize,
     seg_end: usize,
 ) -> impl Iterator<Item = (usize, usize)> + '_ {
-    hits.iter()
+    let first = hits.partition_point(|&(_, end)| end <= seg_start);
+    hits[first..]
+        .iter()
         .take_while(move |&&(start, _)| start < seg_end)
-        .filter(move |&&(_, end)| end > seg_start)
         .map(move |&(start, end)| {
             (
                 start.max(seg_start) - seg_start,
                 end.min(seg_end) - seg_start,
             )
         })
+}
+
+fn display_glyph_count(text: &str) -> usize {
+    text.chars().map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
 /// これより長い行は、折り返しなしで見えている部分だけを描く（バイト数）。
@@ -1404,13 +1414,27 @@ mod tests {
             SearchPattern::new(r"c.?d", &regex).unwrap(),
             SearchPattern::new("$", &regex).unwrap(),
         ] {
-            let all = super::super::search::highlight_ranges(&pattern, line, 0, usize::MAX);
+            let all: Vec<_> = pattern
+                .matches(line)
+                .filter(|hit| !hit.is_empty())
+                .map(|hit| (hit.start(), hit.end()))
+                .collect();
             for seg_start in 0..=len {
                 for seg_end in seg_start..=len {
-                    let expected =
-                        super::super::search::highlight_ranges(&pattern, line, seg_start, seg_end);
+                    let start_byte = char_to_byte_idx(line, seg_start);
+                    let end_byte = char_to_byte_idx(line, seg_end);
+                    let segment = &line[start_byte..end_byte];
+                    let expected: Vec<_> = highlight_ranges(&pattern, line, seg_start, seg_end)
+                        .into_iter()
+                        .map(|(from, to)| {
+                            (
+                                char_to_byte_idx(segment, from),
+                                char_to_byte_idx(segment, to),
+                            )
+                        })
+                        .collect();
                     let clipped: Vec<_> =
-                        super::clip_hits_to_segment(&all, seg_start, seg_end).collect();
+                        clip_hits_to_segment(&all, start_byte, end_byte).collect();
                     assert_eq!(clipped, expected, "{seg_start}..{seg_end}");
                 }
             }
