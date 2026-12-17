@@ -380,12 +380,13 @@ fn test_macro_switches_buffer_by_file_name() {
 
 #[test]
 fn test_macro_clipboard_search_and_dialog_gate_transfer() {
-    for (query, answer, escape, expected) in [
-        ("Search Title\n未使用", true, false, true),
-        ("search title", false, false, false),
-        ("search title", true, true, false),
-        ("missing", true, false, false),
-        ("", true, false, false),
+    for (query, key, modifiers, expected) in [
+        ("Search Title\n未使用", Key::Y, egui::Modifiers::SHIFT, true),
+        ("search title", Key::Enter, egui::Modifiers::NONE, true),
+        ("search title", Key::N, egui::Modifiers::NONE, false),
+        ("search title", Key::Escape, egui::Modifiers::NONE, false),
+        ("missing", Key::Enter, egui::Modifiers::NONE, false),
+        ("", Key::Escape, egui::Modifiers::NONE, false),
     ] {
         let mut app = make_sakura_app("先頭\nSearch Title.zip\n");
         app.cur_buf_mut().file_path = Some(PathBuf::from("dir-commic.txt"));
@@ -418,19 +419,19 @@ fn test_macro_clipboard_search_and_dialog_gate_transfer() {
         assert!(app.poll_macro(std::time::Duration::ZERO));
         assert_eq!(app.clipboard_out.as_deref(), Some(query));
         assert_eq!(app.buffers[1].buffer.text_lines(), ["前", "", "後"]);
-        if escape {
-            let ctx = egui::Context::default();
-            let _ = ctx.run(
-                egui::RawInput {
-                    events: vec![key_with(Key::Escape, egui::Modifiers::NONE)],
-                    ..Default::default()
-                },
-                |ctx| app.render_macro_dialog(ctx),
-            );
-            assert!(!app.macro_dialog_open());
-        } else {
-            app.answer_macro_dialog(answer);
-        }
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.render_macro_dialog(ctx)
+        });
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_with(key, modifiers)],
+                modifiers,
+                ..Default::default()
+            },
+            |ctx| app.render_macro_dialog(ctx),
+        );
+        assert!(!app.macro_dialog_open(), "query={query:?}, key={key:?}");
         wait_macro(&mut app);
         if expected {
             assert_eq!(app.cur_buf().text_lines(), ["前", "Search Title", "", "後"]);
@@ -438,4 +439,33 @@ fn test_macro_clipboard_search_and_dialog_gate_transfer() {
         }
         assert_eq!(app.buffers[1].buffer.text_lines(), ["前", "", "後"]);
     }
+}
+
+#[test]
+fn test_macro_dialog_ignores_opening_and_repeated_enter() {
+    let mut app = make_sakura_app("本文");
+    save_script(
+        &mut app,
+        "確認",
+        r#"if editor.confirm("続けますか？") { editor.insert("ok"); }"#,
+    );
+    app.load_and_run_macro(0, 1);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while !app.macro_dialog_open() && std::time::Instant::now() < deadline {
+        app.poll_macro(std::time::Duration::from_millis(10));
+    }
+    assert!(app.macro_dialog_open());
+    let ctx = egui::Context::default();
+    for key in [Key::Enter, Key::Enter, Key::N] {
+        let _ = ctx.run(
+            egui::RawInput {
+                events: vec![key_with(key, egui::Modifiers::NONE)],
+                ..Default::default()
+            },
+            |ctx| app.render_macro_dialog(ctx),
+        );
+        assert_eq!(app.macro_dialog_open(), key != Key::N);
+    }
+    wait_macro(&mut app);
+    assert_eq!(app.cur_buf().text_lines(), ["本文"]);
 }

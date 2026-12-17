@@ -155,6 +155,7 @@ struct MacroDialog {
     text: String,
     confirm: bool,
     reply: DeferredReply,
+    just_opened: bool,
 }
 
 #[derive(Default)]
@@ -531,10 +532,51 @@ impl VzEditorApp {
     }
 
     pub(super) fn render_macro_dialog(&mut self, ctx: &egui::Context) {
-        let Some(dialog) = &self.key_macro.dialog else {
+        let Some(dialog) = &mut self.key_macro.dialog else {
             return;
         };
-        let cancel = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+        // マクロ一覧で実行に使った Enter を、新しいダイアログで受け取らない。
+        let ready = !std::mem::take(&mut dialog.just_opened);
+        let (accept, cancel) = ctx.input_mut(|input| {
+            let mut accept = false;
+            let mut cancel = false;
+            input.events.retain(|event| {
+                let Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                if modifiers.alt || modifiers.ctrl || modifiers.command || modifiers.mac_cmd {
+                    return true;
+                }
+                match key {
+                    Key::Enter if !modifiers.shift => {
+                        accept |= ready && !repeat;
+                        // フォーカス中のボタンは Enter で操作できる。
+                        ready && !repeat
+                    }
+                    Key::Y if dialog.confirm => {
+                        accept |= ready && !repeat;
+                        false
+                    }
+                    Key::N if dialog.confirm => {
+                        cancel |= ready && !repeat;
+                        false
+                    }
+                    Key::Escape if !modifiers.shift => {
+                        cancel |= ready && !repeat;
+                        false
+                    }
+                    _ => true,
+                }
+            });
+            (accept, cancel)
+        });
         let reply = egui::Modal::new(egui::Id::new("macro_dialog"))
             .frame(dialog_frame(&ctx.style(), TEXT_CYAN))
             .show(ctx, |ui| {
@@ -547,27 +589,29 @@ impl VzEditorApp {
                     .show(ui, |ui| ui.label(&dialog.text));
                 if dialog.confirm {
                     ui.horizontal(|ui| {
-                        if ui.button("継続").clicked() {
-                            Some(true)
-                        } else if ui.button("中止").clicked() || cancel {
+                        let continued = ui.button("継続 (Enter / Y)").clicked();
+                        let cancelled = ui.button("中止 (N / Esc)").clicked();
+                        if cancel || cancelled {
                             Some(false)
+                        } else if accept || continued {
+                            Some(true)
                         } else {
                             None
                         }
                     })
                     .inner
                 } else {
-                    (ui.button("OK").clicked() || cancel).then_some(true)
+                    (ui.button("OK (Enter / Esc)").clicked() || accept || cancel).then_some(true)
                 }
             })
             .inner;
         if let Some(continued) = reply {
-            self.answer_macro_dialog(continued && !cancel);
+            self.answer_macro_dialog(continued);
             ctx.request_repaint();
         }
     }
 
-    pub(super) fn answer_macro_dialog(&mut self, continued: bool) {
+    fn answer_macro_dialog(&mut self, continued: bool) {
         if let Some(dialog) = self.key_macro.dialog.take() {
             let reply = if dialog.confirm {
                 Value::Bool(continued)
@@ -1217,6 +1261,7 @@ impl MacroHost for RunningHost<'_> {
                 text: api::str_arg(args, 0).to_owned(),
                 confirm: id == "ui.confirm",
                 reply: sender,
+                just_opened: true,
             });
         }
         Ok(Some(receiver))

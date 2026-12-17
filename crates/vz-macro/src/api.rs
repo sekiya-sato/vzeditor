@@ -695,7 +695,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         [TEXT],
         Unit,
         None,
-        "通知を表示し、閉じるまで待つ（GUIエディター）",
+        "通知を表示し、OK・Enter・Esc を待つ（GUIエディター）",
         "editor.alert(\"見つかりませんでした\");"
     ),
     cmd!(
@@ -704,7 +704,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         [TEXT],
         Bool,
         None,
-        "確認を表示し、継続なら true、中止なら false（GUIエディター）",
+        "確認を表示し、Enter・Y で継続、N・Esc で中止（GUIエディター）",
         "if !editor.confirm(\"継続しますか？\") { return; }"
     ),
     cmd!(
