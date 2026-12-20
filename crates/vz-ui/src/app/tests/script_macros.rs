@@ -192,6 +192,86 @@ fn test_edit_saved_macro_checks_syntax_and_renames_in_place() {
 }
 
 #[test]
+fn test_editing_selected_macro_updates_macro_to_run() {
+    let mut app = make_sakura_app("x\n");
+    save_script(&mut app, "one", "editor.insert(\"1\");");
+    app.load_and_run_macro(0, 1);
+    wait_macro(&mut app);
+    // 保存しない記録が実行するマクロになっても、一覧で選択中（*）は one
+    app.toggle_macro_recording();
+    type_editor(&mut app, "r");
+    app.toggle_macro_recording();
+    app.filer_modal = None;
+    app.discard_recorded_macro();
+    assert_eq!(app.key_macro.list.current.as_deref(), Some("one"));
+    // 選択中の one を編集して保存すると、Shift+Ctrl+L は編集後の one を実行する
+    app.open_macro_editor(0);
+    let Some(FilerModal::EditMacro(mut editor)) = app.filer_modal.take() else {
+        panic!("編集ダイアログが開かない");
+    };
+    editor.text = "editor.insert(\"2\");".to_owned();
+    assert_eq!(app.save_edited_macro(&editor), Ok(()));
+    assert_eq!(app.key_macro.current.as_ref().unwrap().name, "one");
+    app.run_current_macro();
+    wait_macro(&mut app);
+    assert_eq!(app.cur_buf().text_lines()[0], "1r2x");
+}
+
+#[test]
+fn test_macro_list_reloads_changes_from_other_window() {
+    use vz_macro::store::{MacroEdit, MacroList, MacroRecord};
+    let dir = fresh_test_dir("vz_macro_reload");
+    let file = dir.join("macros2.ini");
+    let mut app = make_sakura_app("x\n");
+    app.key_macro = macros::KeyMacro::load(Some(file.clone()));
+    save_script(&mut app, "one", "editor.insert(\"1\");");
+    app.load_and_run_macro(0, 1);
+    wait_macro(&mut app);
+    let record = |name: &str, script: &str| MacroRecord {
+        name: name.to_owned(),
+        script: script.to_owned(),
+        ..MacroRecord::default()
+    };
+    // ほかの VZ で編集。一覧を開くまでは前の内容で実行する
+    let edited = record("one", "editor.insert(\"2\");");
+    MacroList::update(
+        &file,
+        MacroEdit::Replace {
+            old: "one",
+            record: &edited,
+        },
+    )
+    .unwrap();
+    app.run_current_macro();
+    wait_macro(&mut app);
+    assert_eq!(app.cur_buf().text_lines()[0], "11x");
+    // Ctrl+L で読み直し、実行するマクロも編集後になる
+    app.open_macro_list();
+    app.filer_modal = None;
+    app.run_current_macro();
+    wait_macro(&mut app);
+    assert_eq!(app.cur_buf().text_lines()[0], "112x");
+    // 名前の変更にも従い、削除されたら実行しない
+    let renamed = record("uno", "editor.insert(\"3\");");
+    MacroList::update(
+        &file,
+        MacroEdit::Replace {
+            old: "one",
+            record: &renamed,
+        },
+    )
+    .unwrap();
+    app.open_macro_list();
+    app.filer_modal = None;
+    assert_eq!(app.key_macro.current.as_ref().unwrap().name, "uno");
+    MacroList::update(&file, MacroEdit::Remove("uno")).unwrap();
+    app.open_macro_list();
+    app.filer_modal = None;
+    assert!(app.key_macro.current.is_none());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_repeat_runs_and_undo_reverts_all_rounds() {
     let mut app = make_sakura_app("x\n");
     save_script(&mut app, "prefix", "editor.insert(\"1\");");
