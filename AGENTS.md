@@ -3,6 +3,11 @@
 - Rust製エディタ、対象 OS: Windows 11・Linux（Ubuntu 24 など）・macOS。
 - 仕様: [README.md](README.md)・[docs/readme_detail.md](docs/readme_detail.md)（構成・動作環境も）、[docs/基本設計.md](docs/基本設計.md)。
 
+## コード調査
+
+- リポジトリ直下に `.codegraph/` がある場合、コードの所在や動作の調査は `rg` やファイルを直接読む前に、リポジトリの絶対パスを `projectPath` に指定して `codegraph_explore` を使う。
+- MCP が使えない場合は `codegraph explore` を使う。インデックスがない場合や検索できない場合は、`rg` と実ファイルで確認する。インデックスの初期化はユーザーの指示がある場合に限る。
+
 ## コーディング規約
 
 - vz-ui 以外は egui に依存させない。空のクレートを作らず、同じ層はモジュールで分ける。
