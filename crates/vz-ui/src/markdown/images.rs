@@ -160,7 +160,7 @@ pub(crate) fn local_file_path(base: Option<&Path>, url: &str) -> Option<PathBuf>
 }
 
 /// `%XX` を元のバイトに戻す（UTF-8 として解釈し、不正なら置換文字）。
-fn percent_decode(s: &str) -> String {
+pub(super) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

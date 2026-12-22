@@ -27,7 +27,7 @@ mod tab_transfer;
 mod terminal_view;
 #[cfg(test)]
 mod tests;
-mod theme;
+pub(crate) mod theme;
 mod window;
 mod wrap;
 
@@ -262,6 +262,7 @@ enum MenuAction {
     /// 選択行（選択なしは現在行）の空白削除（Alt+L 行頭 / Alt+Shift+R 行末。true で行頭）
     TrimWhitespace(bool),
     ToggleSyntaxHighlight,
+    ToggleMarkdownToc,
     /// 改行時の自動インデントの切替（設定に保存）
     ToggleAutoIndent,
     /// 行番号の表示 / 非表示（Alt+Shift+L。設定に保存）
@@ -605,6 +606,8 @@ pub struct VzEditorApp {
     /// 長い行をウィンドウ幅で折り返して表示する（Alt+W）
     word_wrap: bool,
     syntax_highlight: bool,
+    /// Markdown ビューの目次を表示する
+    markdown_toc: bool,
     /// 印刷の設定（向き・文字サイズ・ページ番号・ヘッダー。確認ダイアログで変え、settings.ini に保存する）
     print_setup: PageSetup,
     /// このプロセスで最後に印刷したプリンター（次の印刷ダイアログで最初に選ぶ）
@@ -763,6 +766,7 @@ impl VzEditorApp {
             conflict_queue: Vec::new(),
             word_wrap: settings.word_wrap,
             syntax_highlight: settings.syntax_highlight,
+            markdown_toc: settings.markdown_toc,
             print_setup: PageSetup {
                 orientation: if settings.print_landscape {
                     Orientation::Landscape

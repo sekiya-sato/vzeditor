@@ -185,6 +185,7 @@ impl VzEditorApp {
                     self.toggle_markdown_view();
                 }
             }
+            MenuAction::ToggleMarkdownToc => self.toggle_markdown_toc(),
             MenuAction::ToggleProjectMode => self.toggle_project_mode(),
             MenuAction::FontZoomIn => self.zoom_in_font(),
             MenuAction::FontZoomOut => self.zoom_out_font(),

@@ -168,7 +168,7 @@ pub(super) const FILER_ROW_MARKED: Color32 = Color32::from_rgb(62, 54, 18);
 pub(super) const FILER_ROW_MARKED_CURSOR: Color32 = Color32::from_rgb(88, 76, 24);
 
 pub(super) const TEXT_WHITE: Color32 = Color32::from_rgb(234, 244, 255);
-pub(super) fn syntax_color(kind: vz_core::highlight::HighlightKind) -> Color32 {
+pub(crate) const fn syntax_color(kind: vz_core::highlight::HighlightKind) -> Color32 {
     use vz_core::highlight::HighlightKind::*;
     match kind {
         Keyword => Color32::from_rgb(136, 202, 255),

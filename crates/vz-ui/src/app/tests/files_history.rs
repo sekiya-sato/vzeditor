@@ -960,3 +960,63 @@ fn test_delete_removes_selected_recent_entries_and_saves_history() {
     }
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ページ内リンクと `別ファイル.md#見出し` は、位置を測ってから見出しへスクロールする
+#[test]
+fn test_markdown_heading_links_scroll_to_heading() {
+    let dir = fresh_test_dir("vz_md_anchor");
+    fs::create_dir_all(&dir).unwrap();
+    let filler = "本文\n\n".repeat(80);
+    let from = dir.join("a.md");
+    fs::write(&from, format!("# 先頭\n\n{filler}## 目的 地\n\n{filler}")).unwrap();
+    let other = dir.join("b.md");
+    fs::write(&other, format!("# B\n\n{filler}## Step 2\n\n{filler}")).unwrap();
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_file(&from).unwrap())];
+    app.cur_slot_mut().markdown.visible = true;
+    app.markdown_toc = true;
+    let ctx = egui::Context::default();
+    let frame = |app: &mut VzEditorApp, url: Option<&str>| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            if let Some(url) = url {
+                app.open_markdown_link(ctx, url);
+            }
+            app.render_markdown_canvas(ctx);
+        });
+    };
+
+    // 目次は上端の見出しを示す。開いた直後は最初の見出し
+    frame(&mut app, None);
+    frame(&mut app, None);
+    assert_eq!(app.cur_slot().markdown.toc_current, Some(0));
+    for (url, buffer, heading) in [
+        ("#%E7%9B%AE%E7%9A%84-%E5%9C%B0", 0, 1),
+        ("#先頭", 0, 0),
+        ("b.md#step-2", 1, 1),
+    ] {
+        frame(&mut app, Some(url));
+        for _ in 0..3 {
+            frame(&mut app, None);
+        }
+        assert_eq!(app.active_buf, buffer, "{url}");
+        let view = &app.cur_slot().markdown;
+        assert_eq!(view.jump, None, "{url}");
+        assert_eq!(view.toc_current, Some(heading), "{url}");
+        assert_eq!(view.scroll_y > 500.0, heading == 1, "{url}");
+    }
+
+    let scroll = app.cur_slot().markdown.scroll_y;
+    frame(&mut app, Some("#none"));
+    assert_eq!(app.cur_slot().markdown.scroll_y, scroll);
+    assert!(app.status_message.contains("見出しが見つかりません"));
+    frame(&mut app, Some("#"));
+    assert_eq!(app.cur_slot().markdown.scroll_y, 0.0);
+    let _ = fs::remove_dir_all(&dir);
+}

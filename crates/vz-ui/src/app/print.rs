@@ -1,7 +1,7 @@
 //! 印刷（Ctrl+P）: 確認ダイアログ、割付（`vz_print`）、裏のスレッドでの印刷（`vz_platform::print`）。
 
 use super::*;
-use vz_print::{MAX_FONT_PT, MIN_FONT_PT, PrintDoc, TooLarge};
+use vz_print::{PrintDoc, TooLarge, MAX_FONT_PT, MIN_FONT_PT};
 
 /// 印刷できないときの文言（巨大ファイル・ページ数の目安を超えたとき）
 const TOO_LARGE_MESSAGE: &str = "ファイルが大きすぎます";
@@ -63,6 +63,7 @@ impl VzEditorApp {
                 &self.egui_ctx,
                 &self.cur_slot().markdown.blocks,
                 &setup,
+                self.syntax_highlight,
             );
             return PrintDoc::from_items(setup, &title, &printed_at, pages);
         }

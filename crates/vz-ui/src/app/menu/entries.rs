@@ -363,6 +363,16 @@ impl VzEditorApp {
                     enabled: in_editor,
                 },
                 MenuEntry::Item {
+                    label: if self.markdown_toc {
+                        "Markdown の目次を隠す"
+                    } else {
+                        "Markdown の目次を表示"
+                    },
+                    shortcut: "",
+                    action: MenuAction::ToggleMarkdownToc,
+                    enabled: in_md_view,
+                },
+                MenuEntry::Item {
                     label: if self.is_project_tab_active() {
                         "プロジェクトモードから戻る"
                     } else {

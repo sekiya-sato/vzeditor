@@ -20,6 +20,16 @@ pub enum MdAlign {
     Right,
 }
 
+/// GitHub の注意書きの種類
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MdAlert {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MdBlock {
     Heading {
@@ -43,6 +53,8 @@ pub enum MdBlock {
     },
     BlockQuote {
         depth: usize,
+        /// GitHub の注意書き（`> [!NOTE]` など）
+        alert: Option<MdAlert>,
         inlines: Vec<MdInline>,
     },
     HorizontalRule,
@@ -157,7 +169,13 @@ pub fn parse_markdown(lines: &[String]) -> Vec<MdBlock> {
 
         // 5. Blockquote (> ...)
         if let Some((depth, first_text)) = parse_blockquote_line(trimmed) {
-            let mut quote_inlines = parse_inlines(first_text);
+            // 1 行目が `[!NOTE]` などなら注意書き。中身が無ければ普通の引用
+            let mut alert = parse_alert(first_text).filter(|_| depth == 1);
+            let mut quote_inlines = if alert.is_some() {
+                Vec::new()
+            } else {
+                parse_inlines(first_text)
+            };
             i += 1;
             while i < total {
                 let next_trimmed = lines[i].trim();
@@ -175,8 +193,12 @@ pub fn parse_markdown(lines: &[String]) -> Vec<MdBlock> {
                 }
                 break;
             }
+            if quote_inlines.is_empty() && alert.take().is_some() {
+                quote_inlines = parse_inlines(first_text);
+            }
             blocks.push(MdBlock::BlockQuote {
                 depth,
+                alert,
                 inlines: quote_inlines,
             });
             continue;
@@ -389,6 +411,21 @@ fn parse_blockquote_line(trimmed: &str) -> Option<(usize, &str)> {
     Some((depth, rest.trim_end()))
 }
 
+/// `[!NOTE]` などの注意書きの種類（大文字・小文字は区別しない）。
+fn parse_alert(text: &str) -> Option<MdAlert> {
+    let name = text.trim().strip_prefix("[!")?.strip_suffix(']')?;
+    [
+        ("note", MdAlert::Note),
+        ("tip", MdAlert::Tip),
+        ("important", MdAlert::Important),
+        ("warning", MdAlert::Warning),
+        ("caution", MdAlert::Caution),
+    ]
+    .into_iter()
+    .find(|(alias, _)| name.eq_ignore_ascii_case(alias))
+    .map(|(_, alert)| alert)
+}
+
 fn parse_bullet_item(raw: &str) -> Option<(usize, Option<bool>, &str)> {
     let spaces = count_leading_spaces(raw);
     let trimmed = raw.trim_start();
@@ -494,6 +531,11 @@ fn comment_len(s: &str) -> Option<usize> {
 
 /// Parse inline Markdown spans (bold, italic, inline code, links, images, strikethrough).
 pub fn parse_inlines(input: &str) -> Vec<MdInline> {
+    parse_inlines_with(input, true)
+}
+
+/// `bare_urls` は裸の URL をリンクにするか（リンクの文字の中ではしない）。
+fn parse_inlines_with(input: &str, bare_urls: bool) -> Vec<MdInline> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let bytes = input.as_bytes();
@@ -548,7 +590,7 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
             if let Some((label, url, next_i)) = parse_bracket_link(input, i) {
                 flush_buf(&mut buf, &mut out);
                 out.push(MdInline::Link {
-                    label: parse_inlines(label),
+                    label: parse_inlines_with(label, false),
                     url: url.to_string(),
                 });
                 i = next_i;
@@ -581,13 +623,32 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
             }
         }
 
+        // 裸の URL
+        if bare_urls && bytes[i] == b'h' {
+            let after_word = input[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+            let len = bare_url_len(&input[i..]).filter(|_| !after_word);
+            if let Some(len) = len {
+                let url = &input[i..i + len];
+                flush_buf(&mut buf, &mut out);
+                out.push(MdInline::Link {
+                    label: vec![MdInline::Text(url.to_string())],
+                    url: url.to_string(),
+                });
+                i += len;
+                continue;
+            }
+        }
+
         // 6. Bold+Italic ***...***
         if input[i..].starts_with("***") {
             if let Some(rel_end) = find_closing_delim(&input[i + 3..], "***") {
                 if rel_end > 0 {
                     flush_buf(&mut buf, &mut out);
                     let inner = &input[i + 3..i + 3 + rel_end];
-                    out.push(MdInline::BoldItalic(parse_inlines(inner)));
+                    out.push(MdInline::BoldItalic(parse_inlines_with(inner, bare_urls)));
                     i = i + 3 + rel_end + 3;
                     continue;
                 }
@@ -600,7 +661,7 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
                 if rel_end > 0 {
                     flush_buf(&mut buf, &mut out);
                     let inner = &input[i + 2..i + 2 + rel_end];
-                    out.push(MdInline::Bold(parse_inlines(inner)));
+                    out.push(MdInline::Bold(parse_inlines_with(inner, bare_urls)));
                     i = i + 2 + rel_end + 2;
                     continue;
                 }
@@ -611,7 +672,7 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
                 if rel_end > 0 {
                     flush_buf(&mut buf, &mut out);
                     let inner = &input[i + 2..i + 2 + rel_end];
-                    out.push(MdInline::Bold(parse_inlines(inner)));
+                    out.push(MdInline::Bold(parse_inlines_with(inner, bare_urls)));
                     i = i + 2 + rel_end + 2;
                     continue;
                 }
@@ -624,7 +685,9 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
                 if rel_end > 0 {
                     flush_buf(&mut buf, &mut out);
                     let inner = &input[i + 2..i + 2 + rel_end];
-                    out.push(MdInline::Strikethrough(parse_inlines(inner)));
+                    out.push(MdInline::Strikethrough(parse_inlines_with(
+                        inner, bare_urls,
+                    )));
                     i = i + 2 + rel_end + 2;
                     continue;
                 }
@@ -638,7 +701,7 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
                     let inner = &input[i + 1..i + 1 + rel_end];
                     if !inner.starts_with(' ') && !inner.ends_with(' ') {
                         flush_buf(&mut buf, &mut out);
-                        out.push(MdInline::Italic(parse_inlines(inner)));
+                        out.push(MdInline::Italic(parse_inlines_with(inner, bare_urls)));
                         i = i + 1 + rel_end + 1;
                         continue;
                     }
@@ -651,7 +714,7 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
                     let inner = &input[i + 1..i + 1 + rel_end];
                     if !inner.starts_with(' ') && !inner.ends_with(' ') {
                         flush_buf(&mut buf, &mut out);
-                        out.push(MdInline::Italic(parse_inlines(inner)));
+                        out.push(MdInline::Italic(parse_inlines_with(inner, bare_urls)));
                         i = i + 1 + rel_end + 1;
                         continue;
                     }
@@ -667,6 +730,35 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
 
     flush_buf(&mut buf, &mut out);
     out
+}
+
+/// s の先頭にある `http://`・`https://` の URL の長さ。日本語の文に続けて書かれることが
+/// 多いので ASCII 以外の文字で終わりとし、文末の記号と対応の無い `)` は含めない。
+fn bare_url_len(s: &str) -> Option<usize> {
+    let host = ["https://", "http://"]
+        .into_iter()
+        .find_map(|scheme| s.starts_with(scheme).then_some(scheme.len()))?;
+    let end = s
+        .find(|c: char| !c.is_ascii_graphic() || matches!(c, '<' | '>' | '"' | '`'))
+        .unwrap_or(s.len());
+    let mut url = &s[..end];
+    while let Some(last) = url.chars().next_back() {
+        let trim = match last {
+            '?' | '!' | '.' | ',' | ':' | ';' | '*' | '_' | '~' | '\'' => true,
+            ')' => url.matches(')').count() > url.matches('(').count(),
+            ']' => url.matches(']').count() > url.matches('[').count(),
+            _ => false,
+        };
+        if !trim {
+            break;
+        }
+        url = &url[..url.len() - 1];
+    }
+    let valid = url
+        .as_bytes()
+        .get(host)
+        .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'[');
+    valid.then_some(url.len())
 }
 
 fn is_word_boundary_before(input: &str, byte_idx: usize) -> bool {
@@ -1146,5 +1238,60 @@ fn main() {
         assert_eq!(kinds("手順\n1. a\n2. b"), ["p", "o", "o"]);
         assert_eq!(kinds("本文\n\n3. a\n4. b"), ["p", "o", "o"]);
         assert_eq!(kinds("1. a\n続き\n2. b"), ["o", "p", "o"]);
+    }
+
+    #[test]
+    fn test_alert_quotes() {
+        let blocks = parse_markdown(&to_lines(
+            "> [!WARNING]\n> 本文 **太字**\n> 続き\n\n> [!note]\n\n> 引用 [!TIP]\n\n> [!OTHER]\n> x",
+        ));
+        let quotes: Vec<_> = blocks
+            .iter()
+            .map(|b| match b {
+                MdBlock::BlockQuote { alert, inlines, .. } => (*alert, inlines.clone()),
+                _ => panic!("{b:?}"),
+            })
+            .collect();
+        assert_eq!(quotes.len(), 4);
+        assert_eq!(quotes[0].0, Some(MdAlert::Warning));
+        assert_eq!(quotes[0].1[0], text("本文 "));
+        // 中身が無い・1 行目が種類だけではない・知らない種類は普通の引用
+        assert_eq!(quotes[1], (None, vec![text("[!note]")]));
+        assert_eq!(quotes[2].0, None);
+        assert_eq!(quotes[3].0, None);
+    }
+
+    #[test]
+    fn test_bare_urls_become_links() {
+        let url = |u: &str| link(vec![text(u)], u);
+        assert_eq!(
+            parse_inlines("詳細はhttps://example.com/a_b_c?x=1&y=*2を参照"),
+            vec![
+                text("詳細は"),
+                url("https://example.com/a_b_c?x=1&y=*2"),
+                text("を参照")
+            ]
+        );
+        assert_eq!(
+            parse_inlines("(see http://e.com/a_(b)). **https://e.com**"),
+            vec![
+                text("(see "),
+                url("http://e.com/a_(b)"),
+                text("). "),
+                MdInline::Bold(vec![url("https://e.com")])
+            ]
+        );
+        // リンクの文字の中・コード・語の途中・ホストが無いものはそのまま
+        assert_eq!(
+            parse_inlines("[https://a.com](https://b.com)"),
+            vec![link(vec![text("https://a.com")], "https://b.com")]
+        );
+        for plain in ["xhttps://a.com", "https://", "https://…", "http です"] {
+            assert_eq!(parse_inlines(plain), vec![text(plain)], "{plain}");
+        }
+        assert_eq!(
+            parse_inlines("`https://a.com`"),
+            vec![MdInline::Code("https://a.com".into())]
+        );
     }
 }

@@ -85,6 +85,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         conflict_queue: Vec::new(),
         word_wrap: false,
         syntax_highlight: true,
+        markdown_toc: false,
         print_setup: PageSetup::default(),
         print_printer: None,
         pending_print: None,

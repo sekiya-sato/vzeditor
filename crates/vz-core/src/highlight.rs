@@ -48,6 +48,54 @@ fn syntax_extension(path: &Path) -> Option<&'static str> {
         .map(|ext| if ext == "markdown" { "md" } else { ext })
 }
 
+/// Markdown のコードブロックの言語名（```` ```rust ```` など）に対応する構文。対応しなければ None。
+pub fn code_syntax(lang: &str) -> Option<&'static str> {
+    let name = lang
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '{'))
+        .next()?;
+    [
+        ("rust", "rs"),
+        ("rs", "rs"),
+        ("csharp", "cs"),
+        ("cs", "cs"),
+        ("c#", "cs"),
+        ("json", "json"),
+        ("jsonc", "json"),
+        ("toml", "toml"),
+        ("markdown", "md"),
+        ("md", "md"),
+    ]
+    .into_iter()
+    .find(|(alias, _)| name.eq_ignore_ascii_case(alias))
+    .map(|(_, syntax)| syntax)
+}
+
+/// 短いコードをその場で解析する。`syntax` は [`code_syntax`] の結果、範囲は `code` の
+/// 先頭からのバイト位置。解析エラーが起きた行以降は色を付けない。
+pub fn highlight_code(syntax: &str, code: &str) -> Vec<HighlightSpan> {
+    let grammar = grammar();
+    let Some(syntax) = grammar.syntaxes.find_syntax_by_extension(syntax) else {
+        return Vec::new();
+    };
+    let mut parser = Parser {
+        state: ParseState::new(syntax),
+        scopes: ScopeStack::new(),
+    };
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in code.split('\n') {
+        let Some(spans) = parser.line(line, grammar, true) else {
+            break;
+        };
+        out.extend(spans.into_iter().map(|span| HighlightSpan {
+            bytes: start + span.bytes.start..start + span.bytes.end,
+            kind: span.kind,
+        }));
+        start += line.len() + 1;
+    }
+    out
+}
+
 struct Grammar {
     syntaxes: SyntaxSet,
     scopes: Vec<(Scope, HighlightKind)>,
@@ -215,6 +263,12 @@ impl Drop for Worker {
     }
 }
 
+/// 構文定義（最初に使うときに読み込む）
+fn grammar() -> &'static Grammar {
+    static GRAMMAR: OnceLock<Grammar> = OnceLock::new();
+    GRAMMAR.get_or_init(Grammar::load)
+}
+
 // Oniguruma のパース状態はスレッド間を移動できない。文書ごとに同じワーカーで使い続ける。
 fn parse_document(
     extension: &str,
@@ -229,8 +283,7 @@ fn parse_document(
             wake();
         }
     };
-    static GRAMMAR: OnceLock<Grammar> = OnceLock::new();
-    let grammar = GRAMMAR.get_or_init(Grammar::load);
+    let grammar = grammar();
     let Some(syntax) = grammar.syntaxes.find_syntax_by_extension(extension) else {
         drop(progress);
         wake();
@@ -541,6 +594,27 @@ mod tests {
     }
 
     /// 待ちの間は、ワーカーが結果を返すたびに waker が呼ばれ、それを待って進めれば完了する
+    #[test]
+    fn code_block_is_highlighted_across_lines() {
+        assert_eq!(code_syntax("Rust,ignore"), Some("rs"));
+        assert_eq!(code_syntax("C#"), Some("cs"));
+        assert_eq!(code_syntax("json title=a"), Some("json"));
+        assert_eq!(code_syntax("mermaid"), None);
+        assert_eq!(code_syntax(""), None);
+
+        let code = "/* 一\n二 */ fn a() {}";
+        let spans = highlight_code("rs", code);
+        let text = |kind| -> Vec<&str> {
+            spans
+                .iter()
+                .filter(|s| s.kind == kind)
+                .map(|s| &code[s.bytes.clone()])
+                .collect()
+        };
+        assert_eq!(text(HighlightKind::Comment), ["/* 一", "二 */"]);
+        assert!(text(HighlightKind::Keyword).contains(&"fn"));
+    }
+
     #[test]
     fn waker_is_called_whenever_the_worker_replies() {
         let text = "fn main() {\n    let s = \"猫\";\n}\n".repeat(300);

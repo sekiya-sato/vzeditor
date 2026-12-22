@@ -1,5 +1,6 @@
+use super::code::append_code;
 use super::images::{image_only, MdImageCache};
-use super::{MdAlign, MdBlock, MdInline};
+use super::{MdAlert, MdAlign, MdBlock, MdInline, MdViewCache};
 use eframe::egui::{
     self, text::LayoutJob, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextFormat, Vec2,
@@ -30,6 +31,12 @@ pub(super) const MD_QUOTE_BG: Color32 = Color32::from_rgb(12, 34, 74);
 pub(super) const MD_QUOTE_BAR: Color32 = Color32::from_rgb(90, 212, 255);
 pub(super) const MD_QUOTE_TEXT: Color32 = Color32::from_rgb(196, 226, 250);
 
+pub(super) const MD_NOTE_COLOR: Color32 = Color32::from_rgb(88, 166, 255);
+pub(super) const MD_TIP_COLOR: Color32 = Color32::from_rgb(63, 200, 110);
+pub(super) const MD_IMPORTANT_COLOR: Color32 = Color32::from_rgb(188, 140, 255);
+pub(super) const MD_WARNING_COLOR: Color32 = Color32::from_rgb(226, 170, 50);
+pub(super) const MD_CAUTION_COLOR: Color32 = Color32::from_rgb(255, 110, 105);
+
 pub(super) const MD_LINK_COLOR: Color32 = Color32::from_rgb(96, 228, 255);
 pub(super) const MD_BULLET_COLOR: Color32 = Color32::from_rgb(96, 224, 255);
 pub(super) const MD_ORDERED_COLOR: Color32 = Color32::from_rgb(255, 220, 96);
@@ -59,6 +66,8 @@ pub struct MdRenderOutput {
 #[derive(Debug, Default)]
 pub struct MdLayoutCache {
     key: Option<(f32, f32, f32)>,
+    /// 文書の上端からブロック列の先頭までの距離
+    top: f32,
     /// ブロックごとの上端と、最後に末尾の位置（ブロック数 + 1 個）
     starts: Vec<f32>,
     /// starts の各位置での項目の間隔（表を描くと以降の縦の間隔が 0 になる）
@@ -75,6 +84,11 @@ impl MdLayoutCache {
     pub fn clear(&mut self) {
         self.forget_positions();
         self.mismatches = 0;
+    }
+
+    /// ブロックの上端までスクロールする位置。まだ測っていなければ None。
+    pub fn block_top(&self, block: usize) -> Option<f32> {
+        self.starts.get(block).map(|start| self.top + start)
     }
 
     fn forget_positions(&mut self) {
@@ -147,6 +161,50 @@ pub(super) fn bullet_marker(task: Option<bool>, indent: usize) -> (&'static str,
             _ => ("▪", MD_BULLET_COLOR),
         },
     }
+}
+
+/// 注意書きの見出しと色。
+fn alert_style(alert: MdAlert) -> (&'static str, Color32) {
+    match alert {
+        MdAlert::Note => ("Note", MD_NOTE_COLOR),
+        MdAlert::Tip => ("Tip", MD_TIP_COLOR),
+        MdAlert::Important => ("Important", MD_IMPORTANT_COLOR),
+        MdAlert::Warning => ("Warning", MD_WARNING_COLOR),
+        MdAlert::Caution => ("Caution", MD_CAUTION_COLOR),
+    }
+}
+
+/// 引用の左の縦棒の色。
+pub(super) fn quote_bar_color(alert: Option<MdAlert>) -> Color32 {
+    alert.map_or(MD_QUOTE_BAR, |alert| alert_style(alert).1)
+}
+
+/// 引用の本文。注意書きは 1 行目に種類の見出しを付け、本文を斜体にしない。
+pub(super) fn build_quote_job(
+    alert: Option<MdAlert>,
+    inlines: &[MdInline],
+    size: f32,
+    max_width: f32,
+) -> (LayoutJob, Vec<(Range<usize>, String)>) {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = max_width.max(40.0);
+    let mut links = Vec::new();
+    let mut char_cursor = 0;
+    if let Some(alert) = alert {
+        let (title, color) = alert_style(alert);
+        let title = [MdInline::Text(title.to_string()), MdInline::LineBreak];
+        let style = InlineStyle {
+            bold: true,
+            ..InlineStyle::plain(size, color)
+        };
+        append_inlines(&mut job, &mut links, &mut char_cursor, &title, style);
+    }
+    let style = InlineStyle {
+        italic: alert.is_none(),
+        ..InlineStyle::plain(size, MD_QUOTE_TEXT)
+    };
+    append_inlines(&mut job, &mut links, &mut char_cursor, inlines, style);
+    (job, links)
 }
 
 /// 番号付きリストの番号の欄の幅。
@@ -389,9 +447,14 @@ pub fn render_markdown_view(
     blocks: &[MdBlock],
     font_size: f32,
     scroll_to: Option<f32>,
-    layout: &mut MdLayoutCache,
-    images: &mut MdImageCache,
+    cache: &mut MdViewCache,
 ) -> MdRenderOutput {
+    let MdViewCache {
+        layout,
+        images,
+        code: code_colors,
+    } = cache;
+    code_colors.poll();
     // 読み終わった画像があれば高さが変わるので測り直す
     if images.poll(ui.ctx()) {
         layout.clear();
@@ -421,6 +484,7 @@ pub fn render_markdown_view(
         let content_max_w = (avail_w - pad_x * 2.0).clamp(240.0, 960.0);
         let side_margin = ((avail_w - content_max_w) * 0.5).max(pad_x);
 
+        let content_top = ui.cursor().min.y;
         ui.add_space(pad_y);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -557,6 +621,16 @@ pub fn render_markdown_view(
 
                         MdBlock::CodeBlock { lang, code } => {
                             let code_font_size = (font_size * 0.90).max(9.0);
+                            // 全部描いて測るフレームでも、見える辺りのブロックだけ解析する
+                            // （色は大きさに影響しない。高さは多めに見積もる）
+                            let top = ui.cursor().min.y;
+                            let rough_h = (code.lines().count() + 4) as f32 * code_font_size * 2.0;
+                            let spans = if visible.intersects(egui::Rangef::new(top, top + rough_h))
+                            {
+                                code_colors.spans(ui.ctx(), idx, lang, code)
+                            } else {
+                                &[]
+                            };
                             egui::Frame::NONE
                                 .fill(MD_CODE_BLOCK_BG)
                                 .stroke(Stroke::new(1.0_f32, MD_CODE_BLOCK_BORDER))
@@ -589,14 +663,9 @@ pub fn render_markdown_view(
                                         .id_salt(("md_code", id_salt, idx))
                                         .show(ui, |ui| {
                                             // 折り返すと高さが幅で変わるので、横スクロールで見せる
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(code)
-                                                        .font(FontId::monospace(code_font_size))
-                                                        .color(MD_TEXT_BODY),
-                                                )
-                                                .extend(),
-                                            );
+                                            let mut job = LayoutJob::default();
+                                            append_code(&mut job, code, spans, code_font_size);
+                                            ui.add(egui::Label::new(job).extend());
                                         });
                                 });
                             ui.add_space(block_gap);
@@ -676,7 +745,11 @@ pub fn render_markdown_view(
                             ui.add_space(font_size * 0.28);
                         }
 
-                        MdBlock::BlockQuote { depth, inlines } => {
+                        MdBlock::BlockQuote {
+                            depth,
+                            alert,
+                            inlines,
+                        } => {
                             let extra_indent = (depth.saturating_sub(1) as f32) * font_size;
                             let bar_w = 3.5_f32;
                             let inner_pad_x = (font_size * 0.75).max(10.0);
@@ -685,14 +758,7 @@ pub fn render_markdown_view(
                                 (content_max_w - extra_indent - bar_w - inner_pad_x * 2.0)
                                     .max(100.0);
 
-                            let (job, links) = build_inline_job(
-                                inlines,
-                                InlineStyle {
-                                    italic: true,
-                                    ..InlineStyle::plain(font_size, MD_QUOTE_TEXT)
-                                },
-                                quote_w,
-                            );
+                            let (job, links) = build_quote_job(*alert, inlines, font_size, quote_w);
                             let galley = ui.fonts(|f| f.layout_job(job));
                             let box_h = galley.size().y + inner_pad_y * 2.0;
                             let total_w = content_max_w;
@@ -736,7 +802,11 @@ pub fn render_markdown_view(
                                     box_rect.min,
                                     Vec2::new(bar_w, box_rect.height()),
                                 );
-                                p.rect_filled(bar_rect, CornerRadius::same(1), MD_QUOTE_BAR);
+                                p.rect_filled(
+                                    bar_rect,
+                                    CornerRadius::same(1),
+                                    quote_bar_color(*alert),
+                                );
                                 p.galley(text_origin, galley, MD_QUOTE_TEXT);
                             }
                             ui.add_space(block_gap);
@@ -792,6 +862,7 @@ pub fn render_markdown_view(
                     starts.push(ui.cursor().min.y - origin);
                     spacing.push(ui.spacing().item_spacing);
                     layout.key = Some(key);
+                    layout.top = origin - content_top;
                     layout.starts = starts;
                     layout.spacing = spacing;
                 }
@@ -942,7 +1013,7 @@ mod tests {
                 "# 見出し {i}\n\n本文 {i} の段落です。[リンク](https://example.com/{i}) と **太字** と `code`。\
                  長い文章で折り返しが起きるように、同じ文をもう一度書きます。長い文章で折り返しが起きるように。\n\n\
                  ## 小見出し\n\n- 項目 A\n  - 入れ子 B\n- [x] 済み\n\n1. 一つ目\n2. 二つ目\n\n\
-                 > 引用 {i}\n\n```rust\nfn main() {{ println!(\"{i}\"); }}\n```\n\n| a | b |\n|---|---|\n| 1 | {i} |\n\n---\n\n"
+                 > 引用 {i}\n\n```text\nfn main() {{ println!(\"{i}\"); }}\n```\n\n| a | b |\n|---|---|\n| 1 | {i} |\n\n---\n\n"
             ));
         }
         let lines: Vec<String> = text.lines().map(str::to_string).collect();
@@ -950,7 +1021,7 @@ mod tests {
         assert!(blocks.len() > 300);
 
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0));
-        let render = |ctx: &egui::Context, layout: &mut MdLayoutCache, scroll: f32, apply: bool| {
+        let render = |ctx: &egui::Context, cache: &mut MdViewCache, scroll: f32, apply: bool| {
             let input = egui::RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
@@ -966,8 +1037,7 @@ mod tests {
                             &blocks,
                             16.0,
                             apply.then_some(scroll),
-                            layout,
-                            &mut MdImageCache::default(),
+                            cache,
                         ));
                     });
             });
@@ -984,17 +1054,17 @@ mod tests {
 
         let cached_ctx = egui::Context::default();
         let full_ctx = egui::Context::default();
-        let mut cached = MdLayoutCache::default();
+        let mut cached = MdViewCache::default();
         let mut max_scroll = 0.0;
         for step in 0..12 {
             let scroll = max_scroll * step as f32 / 11.0;
             for frame in 0..3 {
                 let apply = frame == 0;
                 let (a, out_a) = render(&cached_ctx, &mut cached, scroll, apply);
-                let (b, out_b) = render(&full_ctx, &mut MdLayoutCache::default(), scroll, apply);
+                let (b, out_b) = render(&full_ctx, &mut MdViewCache::default(), scroll, apply);
                 if frame == 2 {
                     assert!(
-                        cached.key.is_some(),
+                        cached.layout.key.is_some(),
                         "step {step}: 測った位置が使われていない"
                     );
                     assert_eq!(out_a.scroll_y, out_b.scroll_y, "step {step}");
@@ -1025,7 +1095,7 @@ mod tests {
         let blocks = parse_markdown(&lines);
 
         let ctx = egui::Context::default();
-        let mut layout = MdLayoutCache::default();
+        let mut cache = MdViewCache::default();
         let mut render = |scroll_to: Option<f32>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 620.0))),
@@ -1036,18 +1106,14 @@ mod tests {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ctx, |ui| {
-                        out = render_markdown_view(
-                            ui,
-                            0,
-                            &blocks,
-                            16.0,
-                            scroll_to,
-                            &mut layout,
-                            &mut MdImageCache::default(),
-                        );
+                        out = render_markdown_view(ui, 0, &blocks, 16.0, scroll_to, &mut cache);
                     });
             });
-            (out.max_scroll_y, layout.key.is_some(), layout.mismatches)
+            (
+                out.max_scroll_y,
+                cache.layout.key.is_some(),
+                cache.layout.mismatches,
+            )
         };
 
         render(Some(0.0));
@@ -1073,7 +1139,7 @@ mod tests {
         let lines: Vec<String> = text.lines().map(str::to_string).collect();
         let blocks = parse_markdown(&lines);
         let ctx = egui::Context::default();
-        let mut layout = MdLayoutCache::default();
+        let mut cache = MdViewCache::default();
         let mut render = |scroll_to: Option<f32>| {
             let input = egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 620.0))),
@@ -1082,19 +1148,11 @@ mod tests {
             let mut max_scroll = 0.0;
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    max_scroll = render_markdown_view(
-                        ui,
-                        0,
-                        &blocks,
-                        15.3,
-                        scroll_to,
-                        &mut layout,
-                        &mut MdImageCache::default(),
-                    )
-                    .max_scroll_y;
+                    max_scroll = render_markdown_view(ui, 0, &blocks, 15.3, scroll_to, &mut cache)
+                        .max_scroll_y;
                 });
             });
-            (max_scroll, layout.mismatches)
+            (max_scroll, cache.layout.mismatches)
         };
         render(Some(0.0));
         let (max_scroll, _) = render(None);
@@ -1121,15 +1179,7 @@ mod tests {
         };
         let full = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                render_markdown_view(
-                    ui,
-                    0,
-                    &blocks,
-                    16.0,
-                    None,
-                    &mut MdLayoutCache::default(),
-                    &mut MdImageCache::default(),
-                );
+                render_markdown_view(ui, 0, &blocks, 16.0, None, &mut MdViewCache::default());
             });
         });
         let x = |label: &str| {

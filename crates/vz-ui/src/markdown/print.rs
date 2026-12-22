@@ -3,14 +3,17 @@
 //! 色は白い紙向けの印刷用配色に置き換える。行番号は印字しない。
 //! 改ページは行（段落の折り返し行・コードの行・表の行）の単位で行う。
 
+use super::code::{append_code, print_spans};
 use super::render::*;
 use super::{MdAlign, MdBlock, MdInline};
+use crate::app::theme::syntax_color;
 use eframe::egui::{
     self,
     text::{Fonts, LayoutJob},
     Color32, FontId, Galley, TextFormat,
 };
 use std::sync::Arc;
+use vz_core::highlight::HighlightKind;
 use vz_print::{PageSetup, PrintItem, Rgb, PAGE_LIMIT};
 
 /// egui の割付を細かくするための倍率（画素への丸めの影響を小さくする）
@@ -37,6 +40,16 @@ const PRINT_COLORS: &[(Color32, Rgb)] = &[
     (MD_QUOTE_BG, [240, 244, 250]),
     (MD_QUOTE_BAR, [90, 140, 200]),
     (MD_QUOTE_TEXT, [60, 60, 84]),
+    (MD_NOTE_COLOR, [9, 105, 218]),
+    (MD_TIP_COLOR, [26, 127, 55]),
+    (MD_IMPORTANT_COLOR, [130, 80, 223]),
+    (MD_WARNING_COLOR, [154, 103, 0]),
+    (MD_CAUTION_COLOR, [207, 34, 46]),
+    (syntax_color(HighlightKind::Keyword), [0, 70, 170]),
+    (syntax_color(HighlightKind::String), [160, 60, 0]),
+    (syntax_color(HighlightKind::Comment), [70, 120, 80]),
+    (syntax_color(HighlightKind::Number), [125, 45, 150]),
+    (syntax_color(HighlightKind::Type), [0, 115, 115]),
     (MD_LINK_COLOR, [0, 90, 200]),
     (MD_BULLET_COLOR, [0, 110, 170]),
     (MD_ORDERED_COLOR, [160, 100, 0]),
@@ -279,16 +292,23 @@ fn plain_job(text: &str, font_id: FontId, color: Color32) -> LayoutJob {
 }
 
 /// Markdown のブロックを印刷のページに割り付ける。基準の文字サイズは印刷設定の文字サイズ。
+/// `color_code` はコードブロックを色分けするか。
 /// 目安（`PAGE_LIMIT` ページ）を超えたら途中でやめる（ページ数で `TooLarge` と判断する）。
 pub fn layout_markdown_print(
     ctx: &egui::Context,
     blocks: &[MdBlock],
     setup: &PageSetup,
+    color_code: bool,
 ) -> Vec<Vec<PrintItem>> {
-    ctx.fonts(|fonts| layout_with_fonts(fonts, blocks, setup))
+    ctx.fonts(|fonts| layout_with_fonts(fonts, blocks, setup, color_code))
 }
 
-fn layout_with_fonts(fonts: &Fonts, blocks: &[MdBlock], setup: &PageSetup) -> Vec<Vec<PrintItem>> {
+fn layout_with_fonts(
+    fonts: &Fonts,
+    blocks: &[MdBlock],
+    setup: &PageSetup,
+    color_code: bool,
+) -> Vec<Vec<PrintItem>> {
     let fs = setup.font_size_pt();
     let s = LAYOUT_SCALE;
     let left = setup.margin_pt();
@@ -369,15 +389,13 @@ fn layout_with_fonts(fonts: &Fonts, blocks: &[MdBlock], setup: &PageSetup) -> Ve
                         },
                     );
                 }
-                job.append(
-                    code.trim_end_matches('\n'),
-                    0.0,
-                    TextFormat {
-                        font_id: FontId::monospace(code_size * s),
-                        color: MD_TEXT_BODY,
-                        ..Default::default()
-                    },
-                );
+                let code = code.trim_end_matches('\n');
+                let spans = if color_code {
+                    print_spans(lang, code)
+                } else {
+                    Vec::new()
+                };
+                append_code(&mut job, code, &spans, code_size * s);
                 let galley = p.layout(job, inner_w);
                 let boxed = BoxStyle {
                     x: left,
@@ -422,23 +440,24 @@ fn layout_with_fonts(fonts: &Fonts, blocks: &[MdBlock], setup: &PageSetup) -> Ve
                 p.emit_galley(&galley, x + marker_w, Some((&marker, x)));
                 p.space(fs * 0.28);
             }
-            MdBlock::BlockQuote { depth, inlines } => {
+            MdBlock::BlockQuote {
+                depth,
+                alert,
+                inlines,
+            } => {
                 let extra = depth.saturating_sub(1) as f32 * fs;
                 let bar_w = fs * 0.3;
                 let pad_x = fs * 0.75;
                 let quote_w = (width - extra - bar_w - pad_x * 2.0).max(fs * 5.0);
-                let st = InlineStyle {
-                    italic: true,
-                    ..InlineStyle::plain(fs, MD_QUOTE_TEXT)
-                };
-                let galley = p.layout(inline(inlines, st, quote_w), quote_w);
+                let (job, _) = build_quote_job(*alert, inlines, fs * s, quote_w * s);
+                let galley = p.layout(job, quote_w);
                 let boxed = BoxStyle {
                     x: left + extra,
                     w: width - extra,
                     pad_y: fs * 0.45,
                     fill: MD_QUOTE_BG,
                     border: None,
-                    bar: Some((bar_w, MD_QUOTE_BAR)),
+                    bar: Some((bar_w, quote_bar_color(*alert))),
                 };
                 p.emit_boxed(&galley, left + extra + bar_w + pad_x, &boxed);
                 p.space(block_gap);
@@ -566,7 +585,7 @@ mod tests {
         let md = "# Title\n\nHello **bold** and `code` [link](https://x)\n\n- item\n1. one\n\n> quote\n\n```rust\nfn main() {}\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---\n";
         let blocks = parse_markdown(&lines(md));
         let setup = PageSetup::default();
-        let pages = layout_markdown_print(&ctx, &blocks, &setup);
+        let pages = layout_markdown_print(&ctx, &blocks, &setup, true);
         assert_eq!(pages.len(), 1);
         let page = &pages[0];
         let all = texts(page).concat();
@@ -619,8 +638,8 @@ mod tests {
             orientation: Orientation::Landscape,
             ..PageSetup::default()
         };
-        let a = layout_markdown_print(&ctx, &blocks, &small);
-        let b = layout_markdown_print(&ctx, &blocks, &large);
+        let a = layout_markdown_print(&ctx, &blocks, &small, true);
+        let b = layout_markdown_print(&ctx, &blocks, &large, true);
         assert!(a.len() > 1 && b.len() > a.len(), "{} {}", a.len(), b.len());
         // 各ページの文字は本文の欄に収まる
         for (pages, setup) in [(&a, &small), (&b, &large)] {
@@ -641,7 +660,7 @@ mod tests {
     fn test_markdown_print_keeps_images_as_text() {
         let ctx = ctx_with_fonts();
         let blocks = parse_markdown(&lines("![画面](docs/a.png)\n\n文中 ![図](b.png) です"));
-        let pages = layout_markdown_print(&ctx, &blocks, &PageSetup::default());
+        let pages = layout_markdown_print(&ctx, &blocks, &PageSetup::default(), true);
         assert_eq!(pages.len(), 1);
         assert!(!pages[0]
             .iter()
@@ -651,12 +670,32 @@ mod tests {
         assert!(all.contains("[IMG: 図]"), "{all}");
     }
 
+    /// 注意書きの見出しと、コードの色分け（設定がオフなら単色）を印刷にも反映する
+    #[test]
+    fn test_markdown_print_alert_and_code_colors() {
+        let ctx = ctx_with_fonts();
+        let blocks = parse_markdown(&lines("> [!TIP]\n> body\n\n```rust\nfn main() {}\n```"));
+        let keyword = print_color(syntax_color(HighlightKind::Keyword));
+        for color_code in [true, false] {
+            let pages = layout_markdown_print(&ctx, &blocks, &PageSetup::default(), color_code);
+            let color_of = |want: &str| {
+                pages[0].iter().find_map(|i| match i {
+                    PrintItem::Text { text, color, .. } if text.contains(want) => Some(*color),
+                    _ => None,
+                })
+            };
+            assert_eq!(color_of("Tip"), Some(print_color(MD_TIP_COLOR)));
+            assert_eq!(color_of("fn") == Some(keyword), color_code);
+            assert_eq!(texts(&pages[0]).concat().matches("main").count(), 1);
+        }
+    }
+
     #[test]
     fn test_markdown_print_stops_over_page_limit() {
         let ctx = ctx_with_fonts();
         let md: String = (0..20000).map(|i| format!("p{i}\n\n")).collect();
         let blocks = parse_markdown(&lines(&md));
-        let pages = layout_markdown_print(&ctx, &blocks, &PageSetup::default());
+        let pages = layout_markdown_print(&ctx, &blocks, &PageSetup::default(), true);
         assert!(pages.len() > PAGE_LIMIT && pages.len() <= PAGE_LIMIT + 2);
     }
 

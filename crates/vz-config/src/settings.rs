@@ -38,6 +38,8 @@ pub struct Settings {
     /// 行番号を表示する（既定オン）
     pub line_numbers: bool,
     pub syntax_highlight: bool,
+    /// Markdown ビューの目次を表示する
+    pub markdown_toc: bool,
     /// 印刷の用紙を横向きにする（false = A4 縦）
     pub print_landscape: bool,
     /// 印刷の本文の文字サイズ（ポイント。範囲は vz_print で収める）
@@ -65,6 +67,7 @@ impl Default for Settings {
             auto_indent: true,
             line_numbers: true,
             syntax_highlight: true,
+            markdown_toc: false,
             print_landscape: false,
             print_font_size: 10,
             print_page_numbers: true,
@@ -96,6 +99,7 @@ impl Settings {
                 "auto_indent" => s.auto_indent = value != "false",
                 "line_numbers" => s.line_numbers = value != "false",
                 "syntax_highlight" => s.syntax_highlight = value != "false",
+                "markdown_toc" => s.markdown_toc = value == "true",
                 "font_size" => s.font_size = finite(value).unwrap_or(s.font_size),
                 "print_orientation" => s.print_landscape = value == "landscape",
                 "print_font_size" => s.print_font_size = value.parse().unwrap_or(s.print_font_size),
@@ -131,7 +135,7 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nword_wrap={}\nauto_indent={}\nline_numbers={}\nsyntax_highlight={}\n",
+            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nword_wrap={}\nauto_indent={}\nline_numbers={}\nsyntax_highlight={}\nmarkdown_toc={}\n",
             self.opacity,
             self.text_opacity,
             self.always_on_top,
@@ -139,7 +143,8 @@ impl Settings {
             self.word_wrap,
             self.auto_indent,
             self.line_numbers,
-            self.syntax_highlight
+            self.syntax_highlight,
+            self.markdown_toc
         );
         text.push_str(&format!(
             "print_orientation={}\nprint_font_size={}\nprint_page_numbers={}\nprint_header={}\n",
@@ -232,6 +237,7 @@ mod tests {
             auto_indent: false,
             line_numbers: false,
             syntax_highlight: false,
+            markdown_toc: true,
             print_landscape: true,
             print_font_size: 12,
             print_page_numbers: false,
@@ -249,6 +255,7 @@ mod tests {
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
         assert!(Settings::parse("line_numbers=false").syntax_highlight);
+        assert!(!Settings::parse("line_numbers=false").markdown_toc);
         let no_window = Settings {
             window: None,
             ..s.clone()
