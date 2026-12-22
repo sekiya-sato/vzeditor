@@ -442,6 +442,7 @@ impl VzEditorApp {
 }
 
 /// `base` にプロジェクトの絞り込み（`project=名前`）を付ける。`base` に既に `project=` があれば付けない。
+/// agentsview はフォルダ名の `-` を `_` に変えて登録するので、それに合わせる。
 pub(super) fn with_project_filter(base: &str, project: &str) -> String {
     if project.is_empty() || base.contains("project=") {
         return base.to_string();
@@ -457,7 +458,8 @@ pub(super) fn with_project_filter(base: &str, project: &str) -> String {
     } else {
         "&"
     };
-    format!("{head}{sep}project={}{frag}", encode_query(project))
+    let project = encode_query(&project.replace('-', "_"));
+    format!("{head}{sep}project={project}{frag}")
 }
 
 /// URL のクエリの値として使えるよう、英数字と `-_.~` 以外を `%XX` にする（UTF-8）。
@@ -533,10 +535,15 @@ mod tests {
             with_project_filter(base, "日本"),
             "http://127.0.0.1:8080/sessions?project=%E6%97%A5%E6%9C%AC"
         );
-        // 既に絞り込みがあれば付けない
+        // agentsview の登録名に合わせて `-` は `_` にする
         assert_eq!(
-            with_project_filter("http://h/s?project=x", "y"),
-            "http://h/s?project=x"
+            with_project_filter("http://h/s", "cv10-codex"),
+            "http://h/s?project=cv10_codex"
+        );
+        // 既に絞り込みがあれば付けない（`-` もそのまま）
+        assert_eq!(
+            with_project_filter("http://h/s?project=x-1", "y"),
+            "http://h/s?project=x-1"
         );
     }
 
