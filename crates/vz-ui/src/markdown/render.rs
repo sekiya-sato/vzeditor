@@ -455,10 +455,16 @@ pub fn render_markdown_view(
                 let mut starts = Vec::new();
                 let mut spacing = Vec::new();
                 let mut skip_to = 0;
-                // 描いたブロックの下端が測った位置と違えば、次のフレームで測り直す
+                // 描いたブロックの下端が測った位置と違えば、次のフレームで測り直す。
+                // 長い文書は f32 の丸めだけで位置がずれるので、全体の高さに応じた差は許す
+                let tolerance = layout
+                    .starts
+                    .last()
+                    .map_or(0.01, |end| (end * f32::EPSILON * 8.0).max(0.01));
                 let mut stale = false;
                 let mut check_at = |ui: &egui::Ui, idx: usize| {
-                    if measured && (ui.cursor().min.y - (origin + layout.starts[idx])).abs() > 0.01
+                    if measured
+                        && (ui.cursor().min.y - (origin + layout.starts[idx])).abs() > tolerance
                     {
                         stale = true;
                     }
@@ -1029,6 +1035,50 @@ mod tests {
             }
             for _ in 0..4 {
                 assert_eq!(render(None), (max_scroll, true, 0), "step {step}");
+            }
+        }
+    }
+
+    /// 1MB を超える文書でも、座標の丸め誤差を位置の食い違いとみなして全部描き直さない
+    #[test]
+    fn long_document_is_not_remeasured_by_rounding() {
+        let mut text = String::new();
+        for i in 0..20_000 {
+            text.push_str(&format!("## 見出し {i}\n\n本文 {i}\n\n- 項目 {i}\n\n"));
+        }
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let blocks = parse_markdown(&lines);
+        let ctx = egui::Context::default();
+        let mut layout = MdLayoutCache::default();
+        let mut render = |scroll_to: Option<f32>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 620.0))),
+                ..Default::default()
+            };
+            let mut max_scroll = 0.0;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    max_scroll = render_markdown_view(
+                        ui,
+                        0,
+                        &blocks,
+                        15.3,
+                        scroll_to,
+                        &mut layout,
+                        &mut MdImageCache::default(),
+                    )
+                    .max_scroll_y;
+                });
+            });
+            (max_scroll, layout.mismatches)
+        };
+        render(Some(0.0));
+        let (max_scroll, _) = render(None);
+        assert!(max_scroll > 1_000_000.0);
+        for step in 1..=10 {
+            render(Some(max_scroll * step as f32 / 10.0));
+            for _ in 0..3 {
+                assert_eq!(render(None).1, 0, "step {step}");
             }
         }
     }
