@@ -565,21 +565,14 @@ pub fn render_markdown_view(
                 let mut starts = Vec::new();
                 let mut spacing = Vec::new();
                 let mut skip_to = 0;
-                // 描いたブロックの下端が測った位置と違えば、次のフレームで測り直す。
-                // 長い文書は f32 の丸めだけで位置がずれるので、全体の高さに応じた差は許す
+                // 描いたブロックの高さが測ったときと違えば、次のフレームで測り直す。
+                // 長い文書は f32 の丸めだけで高さが変わるので、全体の高さに応じた差は許す
+                // （位置で比べると、続けて描くブロックの丸め誤差が積み重なって許す差を超える）
                 let tolerance = layout
                     .starts
                     .last()
                     .map_or(0.01, |end| (end * f32::EPSILON * 8.0).max(0.01));
                 let mut stale = false;
-                let mut check_at = |ui: &egui::Ui, idx: usize| {
-                    if measured
-                        && (ui.cursor().min.y - (origin + layout.starts[idx])).abs() > tolerance
-                    {
-                        stale = true;
-                    }
-                };
-
                 for (idx, block) in blocks.iter().enumerate() {
                     if measured {
                         if idx < skip_to {
@@ -597,6 +590,7 @@ pub fn render_markdown_view(
                         starts.push(ui.cursor().min.y - origin);
                         spacing.push(ui.spacing().item_spacing);
                     }
+                    let block_top = ui.cursor().min.y;
                     texts.block = idx;
                     texts.line = 0;
                     texts.selectable = true;
@@ -899,7 +893,11 @@ pub fn render_markdown_view(
                             ui.add_space(block_gap);
                         }
                     }
-                    check_at(ui, idx + 1);
+                    if measured {
+                        let height = ui.cursor().min.y - block_top;
+                        let expected = layout.starts[idx + 1] - layout.starts[idx];
+                        stale |= (height - expected).abs() > tolerance;
+                    }
                 }
                 if measured {
                     if stale {
@@ -1323,6 +1321,47 @@ mod tests {
             render(Some(max_scroll * step as f32 / 10.0));
             for _ in 0..3 {
                 assert_eq!(render(None).1, 0, "step {step}");
+            }
+        }
+    }
+
+    /// 座標が 1 ポイント単位に丸められる高さの文書で、先頭と末尾を行き来しても測り直さない
+    #[test]
+    fn very_tall_document_is_not_remeasured_by_accumulated_rounding() {
+        let small = "- 項目\n".repeat(300) + "\n";
+        let tall = format!("```\n{}```\n\n", "\n".repeat(5_000)).repeat(130);
+        let text = format!("{small}{tall}{small}");
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let blocks = parse_markdown(&lines);
+        let ctx = egui::Context::default();
+        let mut cache = MdViewCache::default();
+        let mut render = |scroll_to: Option<f32>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 900.0))),
+                ..Default::default()
+            };
+            let mut max_scroll = 0.0;
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    max_scroll =
+                        render_markdown_view(ui, 0, &blocks, 15.3, scroll_to, None, &mut cache)
+                            .max_scroll_y;
+                });
+            });
+            (max_scroll, cache.layout.mismatches)
+        };
+        render(Some(0.0));
+        let (max_scroll, _) = render(None);
+        assert!(max_scroll > 8_400_000.0, "{max_scroll}");
+        for step in 0..12 {
+            let back = if step % 2 == 0 {
+                step as f32 * 300.0
+            } else {
+                0.0
+            };
+            for scroll in [max_scroll - back, back] {
+                render(Some(scroll));
+                assert_eq!(render(None).1, 0, "step {step} {scroll}");
             }
         }
     }
