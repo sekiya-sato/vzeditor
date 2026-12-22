@@ -63,11 +63,21 @@ pub struct MdLayoutCache {
     starts: Vec<f32>,
     /// starts の各位置での項目の間隔（表を描くと以降の縦の間隔が 0 になる）
     spacing: Vec<Vec2>,
+    /// 測った位置と描いた位置が続けて食い違った回数
+    mismatches: u8,
 }
+
+/// 食い違いがこの回数続いたら、ブロックを飛ばさず毎回全部描く（測り直しと再描画を繰り返さない）
+const MAX_LAYOUT_MISMATCHES: u8 = 8;
 
 impl MdLayoutCache {
     /// ブロックを作り直したとき（文書の変更）に測り直させる。
     pub fn clear(&mut self) {
+        self.forget_positions();
+        self.mismatches = 0;
+    }
+
+    fn forget_positions(&mut self) {
         self.key = None;
         self.starts.clear();
         self.spacing.clear();
@@ -430,7 +440,11 @@ pub fn render_markdown_view(
                 // （上下に画面 1 枚分の余裕を見る）。使えなければ全部描いて測る
                 let origin = ui.cursor().min.y;
                 let key = (content_max_w, font_size, ui.ctx().pixels_per_point());
-                let measured = layout.key == Some(key)
+                if layout.key.is_some_and(|k| k != key) {
+                    layout.clear();
+                }
+                let measured = layout.mismatches < MAX_LAYOUT_MISMATCHES
+                    && layout.key == Some(key)
                     && layout.starts.len() == blocks.len() + 1
                     && layout.spacing.len() == blocks.len() + 1;
                 let clip = ui.clip_rect().y_range();
@@ -561,10 +575,14 @@ pub fn render_markdown_view(
                                     egui::ScrollArea::horizontal()
                                         .id_salt(("md_code", id_salt, idx))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                egui::RichText::new(code)
-                                                    .font(FontId::monospace(code_font_size))
-                                                    .color(MD_TEXT_BODY),
+                                            // 折り返すと高さが幅で変わるので、横スクロールで見せる
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(code)
+                                                        .font(FontId::monospace(code_font_size))
+                                                        .color(MD_TEXT_BODY),
+                                                )
+                                                .extend(),
                                             );
                                         });
                                 });
@@ -725,14 +743,20 @@ pub fn render_markdown_view(
                         }
 
                         MdBlock::Table { headers, rows } => {
-                            render_markdown_table(
-                                ui,
-                                headers,
-                                rows,
-                                font_size,
-                                content_max_w,
-                                &mut clicked_url,
-                            );
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            // 列の多い表は本文より広くなる。以降のブロックの幅を広げないよう中に収める
+                            egui::ScrollArea::horizontal()
+                                .id_salt(("md_table", id_salt, idx))
+                                .show(ui, |ui| {
+                                    render_markdown_table(
+                                        ui,
+                                        headers,
+                                        rows,
+                                        font_size,
+                                        content_max_w,
+                                        &mut clicked_url,
+                                    );
+                                });
                             ui.add_space(block_gap);
                         }
                     }
@@ -740,8 +764,11 @@ pub fn render_markdown_view(
                 }
                 if measured {
                     if stale {
-                        layout.clear();
+                        layout.forget_positions();
+                        layout.mismatches += 1;
                         ui.ctx().request_repaint();
+                    } else {
+                        layout.mismatches = 0;
                     }
                 } else {
                     starts.push(ui.cursor().min.y - origin);
@@ -861,7 +888,6 @@ fn render_markdown_table(
         }
     };
 
-    ui.spacing_mut().item_spacing.y = 0.0;
     paint_row(ui, headers, MD_TABLE_HDR_BG, true, clicked_url);
     for (r_idx, row) in rows.iter().enumerate() {
         let bg = if r_idx % 2 == 1 {
@@ -950,5 +976,60 @@ mod tests {
             }
         }
         assert!(max_scroll > 5000.0);
+    }
+
+    /// 本文より広い表が画面の外にあっても、後ろのコードブロックの高さは変わらず、
+    /// 測り直しと再描画が続かない（続くと画面がちらつく）
+    #[test]
+    fn wide_table_does_not_cause_endless_remeasure() {
+        let row = |cell: &str| format!("|{}\n", format!(" {cell} |").repeat(16));
+        let mut text = format!("{}{}", row("列"), row("---"));
+        for _ in 0..60 {
+            text.push_str(&row("値"));
+        }
+        for i in 0..40 {
+            let code = "long code line ".repeat(10 + i);
+            text.push_str(&format!("\n## 見出し {i}\n\n```\n{code}\n```\n"));
+        }
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        let blocks = parse_markdown(&lines);
+
+        let ctx = egui::Context::default();
+        let mut layout = MdLayoutCache::default();
+        let mut render = |scroll_to: Option<f32>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 620.0))),
+                ..Default::default()
+            };
+            let mut out = MdRenderOutput::default();
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        out = render_markdown_view(
+                            ui,
+                            0,
+                            &blocks,
+                            16.0,
+                            scroll_to,
+                            &mut layout,
+                            &mut MdImageCache::default(),
+                        );
+                    });
+            });
+            (out.max_scroll_y, layout.key.is_some(), layout.mismatches)
+        };
+
+        render(Some(0.0));
+        let (max_scroll, _, _) = render(None);
+        for step in 0..=20 {
+            render(Some(max_scroll * step as f32 / 20.0));
+            for _ in 0..3 {
+                render(None);
+            }
+            for _ in 0..4 {
+                assert_eq!(render(None), (max_scroll, true, 0), "step {step}");
+            }
+        }
     }
 }
