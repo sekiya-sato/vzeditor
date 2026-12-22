@@ -4,7 +4,7 @@
 //! 改ページは行（段落の折り返し行・コードの行・表の行）の単位で行う。
 
 use super::render::*;
-use super::{MdBlock, MdInline};
+use super::{MdAlign, MdBlock, MdInline};
 use eframe::egui::{
     self,
     text::{Fonts, LayoutJob},
@@ -447,8 +447,12 @@ fn layout_with_fonts(fonts: &Fonts, blocks: &[MdBlock], setup: &PageSetup) -> Ve
                 p.rule(left, width, fs * 0.9, 1.0, MD_RULE_COLOR);
                 p.space(block_gap * 0.5);
             }
-            MdBlock::Table { headers, rows } => {
-                layout_table(&mut p, headers, rows, fs, left, width);
+            MdBlock::Table {
+                headers,
+                aligns,
+                rows,
+            } => {
+                layout_table(&mut p, headers, aligns, rows, fs, left, width);
                 p.space(block_gap);
             }
         }
@@ -459,6 +463,7 @@ fn layout_with_fonts(fonts: &Fonts, blocks: &[MdBlock], setup: &PageSetup) -> Ve
 fn layout_table(
     p: &mut Pager,
     headers: &[Vec<MdInline>],
+    aligns: &[MdAlign],
     rows: &[Vec<Vec<MdInline>>],
     fs: f32,
     left: f32,
@@ -481,10 +486,9 @@ fn layout_table(
                     bold: is_header,
                     ..InlineStyle::plain(0.0, color)
                 };
-                p.layout(
-                    build_inline_job(inlines, st, inner_w * LAYOUT_SCALE).0,
-                    inner_w,
-                )
+                let (mut job, _) = build_inline_job(inlines, st, inner_w * LAYOUT_SCALE);
+                job.halign = cell_halign(aligns, c).0;
+                p.layout(job, inner_w)
             })
             .collect();
         let content_h = galleys
@@ -520,9 +524,10 @@ fn layout_table(
                     color: print_color(MD_TABLE_BORDER),
                 });
             }
+            let text_x = cell_x + pad_x + inner_w * cell_halign(aligns, c).1;
             let mut top = y + pad_y;
             for row in 0..galley.rows.len() {
-                p.emit_row(galley, row, cell_x + pad_x, top);
+                p.emit_row(galley, row, text_x, top);
                 top += Pager::row_height(galley, row);
             }
         }

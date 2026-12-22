@@ -1,5 +1,5 @@
 use super::images::{image_only, MdImageCache};
-use super::{MdBlock, MdInline};
+use super::{MdAlign, MdBlock, MdInline};
 use eframe::egui::{
     self, text::LayoutJob, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextFormat, Vec2,
@@ -261,17 +261,24 @@ fn append_inlines(
                 *char_cursor += padded.chars().count();
             }
             MdInline::Link { label, url } => {
-                let display = if label.is_empty() { url } else { label };
                 let start = *char_cursor;
-                let fmt = TextFormat {
-                    font_id: FontId::proportional(style.size),
+                let first_section = job.sections.len();
+                let first_link = links.len();
+                let link_style = InlineStyle {
                     color: MD_LINK_COLOR,
-                    underline: Stroke::new(1.0_f32, MD_LINK_COLOR),
-                    ..Default::default()
+                    ..style
                 };
-                job.append(display, 0.0, fmt);
-                let len = display.chars().count();
-                *char_cursor += len;
+                if label.is_empty() {
+                    let url = [MdInline::Text(url.clone())];
+                    append_inlines(job, links, char_cursor, &url, link_style);
+                } else {
+                    append_inlines(job, links, char_cursor, label, link_style);
+                }
+                for section in &mut job.sections[first_section..] {
+                    section.format.underline = Stroke::new(1.0_f32, MD_LINK_COLOR);
+                }
+                // 中の画像（バッジ）ではなく、外側のリンクを開く
+                links.truncate(first_link);
                 links.push((start..*char_cursor, url.clone()));
             }
             MdInline::Image { alt, url } => {
@@ -748,7 +755,11 @@ pub fn render_markdown_view(
                             ui.add_space(block_gap * 0.5);
                         }
 
-                        MdBlock::Table { headers, rows } => {
+                        MdBlock::Table {
+                            headers,
+                            aligns,
+                            rows,
+                        } => {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             // 列の多い表は本文より広くなる。以降のブロックの幅を広げないよう中に収める
                             egui::ScrollArea::horizontal()
@@ -757,6 +768,7 @@ pub fn render_markdown_view(
                                     render_markdown_table(
                                         ui,
                                         headers,
+                                        aligns,
                                         rows,
                                         font_size,
                                         content_max_w,
@@ -800,9 +812,19 @@ pub fn render_markdown_view(
     }
 }
 
+/// 表の列 c の文字揃えと、揃える基準の位置（セルの内側の幅に対する割合）。
+pub(super) fn cell_halign(aligns: &[MdAlign], c: usize) -> (egui::Align, f32) {
+    match aligns.get(c).copied().unwrap_or_default() {
+        MdAlign::Left => (egui::Align::LEFT, 0.0),
+        MdAlign::Center => (egui::Align::Center, 0.5),
+        MdAlign::Right => (egui::Align::RIGHT, 1.0),
+    }
+}
+
 fn render_markdown_table(
     ui: &mut egui::Ui,
     headers: &[Vec<MdInline>],
+    aligns: &[MdAlign],
     rows: &[Vec<Vec<MdInline>>],
     font_size: f32,
     max_width: f32,
@@ -827,7 +849,7 @@ fn render_markdown_table(
 
         for c in 0..col_count {
             let cell_inlines = cells.get(c).map(|v| v.as_slice()).unwrap_or(&[]);
-            let (job, links) = build_inline_job(
+            let (mut job, links) = build_inline_job(
                 cell_inlines,
                 InlineStyle {
                     bold: is_header,
@@ -835,6 +857,7 @@ fn render_markdown_table(
                 },
                 inner_w,
             );
+            job.halign = cell_halign(aligns, c).0;
             let galley = ui.fonts(|f| f.layout_job(job));
             max_h = max_h.max(galley.size().y);
             galleys.push(galley);
@@ -873,7 +896,8 @@ fn render_markdown_table(
                         Stroke::new(1.0_f32, MD_TABLE_BORDER),
                     );
                 }
-                let text_pos = Pos2::new(cell_x + pad_x, row_rect.min.y + pad_y);
+                let anchor_x = cell_x + pad_x + inner_w * cell_halign(aligns, c).1;
+                let text_pos = Pos2::new(anchor_x, row_rect.min.y + pad_y);
 
                 if !row_links[c].is_empty() {
                     if let Some(ptr) = resp.hover_pos() {
@@ -1081,5 +1105,55 @@ mod tests {
                 assert_eq!(render(None).1, 0, "step {step}");
             }
         }
+    }
+
+    /// 右寄せ・中央寄せの列の文字がセルの内側に収まり、リンクの範囲はバッジ全体になる
+    #[test]
+    fn table_alignment_and_badge_link() {
+        let lines: Vec<String> = ["|a|b|c|", "|:--|:-:|--:|", "|1|2|3|"]
+            .map(String::from)
+            .to_vec();
+        let blocks = parse_markdown(&lines);
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 620.0))),
+            ..Default::default()
+        };
+        let full = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                render_markdown_view(
+                    ui,
+                    0,
+                    &blocks,
+                    16.0,
+                    None,
+                    &mut MdLayoutCache::default(),
+                    &mut MdImageCache::default(),
+                );
+            });
+        });
+        let x = |label: &str| {
+            full.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center().x)
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        // 列の幅は 320pt。左端・中央・右端からの距離で揃えを確かめる
+        let (left, center, right) = (x("1"), x("2"), x("3"));
+        assert!((center - left - 460.0).abs() < 15.0, "{left} {center}");
+        assert!((right - center - 460.0).abs() < 15.0, "{center} {right}");
+
+        let badge = parse_markdown(&["x [![CI](https://e/b.svg)](https://e/ci)".to_string()]);
+        let MdBlock::Paragraph(inlines) = &badge[0] else {
+            panic!("{badge:?}");
+        };
+        let (job, links) = build_inline_job(inlines, InlineStyle::plain(16.0, MD_TEXT_BODY), 500.0);
+        assert_eq!(job.text, "x [IMG: CI]");
+        assert_eq!(links, [(2..11, "https://e/ci".to_string())]);
     }
 }

@@ -7,8 +7,17 @@ pub enum MdInline {
     BoldItalic(Vec<MdInline>),
     Strikethrough(Vec<MdInline>),
     Code(String),
-    Link { label: String, url: String },
+    Link { label: Vec<MdInline>, url: String },
     Image { alt: String, url: String },
+}
+
+/// 表の列の文字揃え（区切り行の `:---:`・`---:`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MdAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +48,8 @@ pub enum MdBlock {
     HorizontalRule,
     Table {
         headers: Vec<Vec<MdInline>>,
+        /// 列ごとの文字揃え（headers と同じ数）
+        aligns: Vec<MdAlign>,
         rows: Vec<Vec<Vec<MdInline>>>,
     },
 }
@@ -61,14 +72,17 @@ pub fn parse_markdown(lines: &[String]) -> Vec<MdBlock> {
 
         // Skip HTML comments <!-- ... -->
         if trimmed.starts_with("<!--") {
+            // 開始の `<!--` と重なる `<!-->` も閉じたコメントとする
+            let mut close = comment_len(trimmed).map(|n| &trimmed[n..]);
             i += 1;
-            if !trimmed.contains("-->") {
-                while i < total && !lines[i].contains("-->") {
-                    i += 1;
-                }
-                if i < total {
-                    i += 1;
-                }
+            while close.is_none() && i < total {
+                close = lines[i].split_once("-->").map(|(_, rest)| rest.trim());
+                i += 1;
+            }
+            // 閉じた後ろに書かれた本文は表示する
+            let inlines = parse_inlines(close.unwrap_or("").trim());
+            if !inlines.is_empty() {
+                blocks.push(MdBlock::Paragraph(inlines));
             }
             continue;
         }
@@ -115,7 +129,12 @@ pub fn parse_markdown(lines: &[String]) -> Vec<MdBlock> {
         {
             let header_cells = split_table_cells(trimmed);
             let col_count = header_cells.len();
-            let headers = header_cells.into_iter().map(parse_inlines).collect();
+            let headers = header_cells.iter().map(|c| parse_inlines(c)).collect();
+            let mut aligns: Vec<MdAlign> = split_table_cells(lines[i + 1].trim())
+                .iter()
+                .map(|c| cell_align(c))
+                .collect();
+            aligns.resize(col_count, MdAlign::Left);
             i += 2;
             let mut rows = Vec::new();
             while i < total {
@@ -124,11 +143,15 @@ pub fn parse_markdown(lines: &[String]) -> Vec<MdBlock> {
                     break;
                 }
                 let mut cells = split_table_cells(row_trimmed);
-                cells.resize(col_count, "");
-                rows.push(cells.into_iter().map(parse_inlines).collect());
+                cells.resize(col_count, String::new());
+                rows.push(cells.iter().map(|c| parse_inlines(c)).collect());
                 i += 1;
             }
-            blocks.push(MdBlock::Table { headers, rows });
+            blocks.push(MdBlock::Table {
+                headers,
+                aligns,
+                rows,
+            });
             continue;
         }
 
@@ -185,13 +208,23 @@ pub fn parse_markdown(lines: &[String]) -> Vec<MdBlock> {
         let mut para_inlines = Vec::new();
         let mut first = true;
         let mut prev_hard_break = false;
+        // 空行を挟まずにリストの項目へ続く行なら、次の番号の行は同じリストの項目
+        let follows_item = i > 0
+            && !lines[i - 1].trim().is_empty()
+            && matches!(
+                blocks.last(),
+                Some(MdBlock::BulletItem { .. } | MdBlock::OrderedItem { .. })
+            );
         while i < total {
             let line_raw = &lines[i];
             let line_trimmed = line_raw.trim();
             if line_trimmed.is_empty() {
                 break;
             }
-            if !first && is_block_starter(line_raw, line_trimmed) {
+            // 段落の途中から始まる番号付きリストは 1 番だけ（「…は\n14. 番目」を項目にしない）
+            let number_in_text = !follows_item
+                && parse_ordered_item(line_raw).is_some_and(|(_, number, _)| number != "1");
+            if !first && !number_in_text && is_block_starter(line_raw, line_trimmed) {
                 break;
             }
             // Also break if a table starts on this line
@@ -309,7 +342,14 @@ fn parse_heading(trimmed: &str) -> Option<(u8, &str)> {
     if !rest.is_empty() && !rest.starts_with(' ') && !rest.starts_with('\t') {
         return None;
     }
-    let content = rest.trim().trim_end_matches('#').trim();
+    // 閉じの # は前に空白があるときだけ外す（「# C#」の # は本文）
+    let content = rest.trim();
+    let body = content.trim_end_matches('#');
+    let content = if body.is_empty() || body.ends_with([' ', '\t']) {
+        body.trim_end()
+    } else {
+        content
+    };
     Some((hashes as u8, content))
 }
 
@@ -414,10 +454,42 @@ fn is_table_delimiter(trimmed: &str) -> bool {
         })
 }
 
-fn split_table_cells(trimmed: &str) -> Vec<&str> {
+/// 表の行をセルに分ける。`\|` は区切りにせず `|` の文字にする（インラインコードの中も同じ）。
+fn split_table_cells(trimmed: &str) -> Vec<String> {
     let s = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let s = s.strip_suffix('|').unwrap_or(s);
-    s.split('|').map(str::trim).collect()
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    for c in s.chars() {
+        if c != '|' {
+            cell.push(c);
+        } else if cell.ends_with('\\') {
+            cell.pop();
+            cell.push('|');
+        } else {
+            cells.push(cell.trim().to_string());
+            cell.clear();
+        }
+    }
+    // 行末の区切りの後ろはセルにしない
+    if !cell.is_empty() || cells.is_empty() {
+        cells.push(cell.trim().to_string());
+    }
+    cells
+}
+
+/// 表の区切り行のセル（`---`・`:---:`・`---:`）が表す文字揃え。
+fn cell_align(cell: &str) -> MdAlign {
+    match (cell.starts_with(':'), cell.ends_with(':')) {
+        (true, true) => MdAlign::Center,
+        (false, true) => MdAlign::Right,
+        _ => MdAlign::Left,
+    }
+}
+
+/// `<!--` で始まる文字列の、`-->` までのコメントの長さ。閉じていなければ None。
+fn comment_len(s: &str) -> Option<usize> {
+    s.starts_with("<!--")
+        .then(|| s[2..].find("-->").map(|end| 2 + end + 3))?
 }
 
 /// Parse inline Markdown spans (bold, italic, inline code, links, images, strikethrough).
@@ -462,7 +534,10 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
         if bytes[i] == b'!' && i + 1 < len && bytes[i + 1] == b'[' {
             if let Some((alt, url, next_i)) = parse_bracket_link(input, i + 1) {
                 flush_buf(&mut buf, &mut out);
-                out.push(MdInline::Image { alt, url });
+                out.push(MdInline::Image {
+                    alt: alt.to_string(),
+                    url: url.to_string(),
+                });
                 i = next_i;
                 continue;
             }
@@ -472,10 +547,19 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
         if bytes[i] == b'[' {
             if let Some((label, url, next_i)) = parse_bracket_link(input, i) {
                 flush_buf(&mut buf, &mut out);
-                out.push(MdInline::Link { label, url });
+                out.push(MdInline::Link {
+                    label: parse_inlines(label),
+                    url: url.to_string(),
+                });
                 i = next_i;
                 continue;
             }
+        }
+
+        // HTML コメントは表示しない
+        if let Some(n) = comment_len(&input[i..]) {
+            i += n;
+            continue;
         }
 
         // 5. Autolink <https://...> or <http://...>
@@ -487,7 +571,7 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
                     if !url.contains(char::is_whitespace) {
                         flush_buf(&mut buf, &mut out);
                         out.push(MdInline::Link {
-                            label: url.to_string(),
+                            label: vec![MdInline::Text(url.to_string())],
                             url: url.to_string(),
                         });
                         i = i + 1 + end + 1;
@@ -670,35 +754,90 @@ fn find_closing_underscore_delim(s: &str, delim: &str) -> Option<usize> {
     None
 }
 
-fn parse_bracket_link(input: &str, open_bracket: usize) -> Option<(String, String, usize)> {
+/// リンク文字の中の `[` の入れ子の上限（入れ子ごとに再帰するため）
+const MAX_LINK_NEST: usize = 8;
+
+/// `[文字](URL "題名")` の (文字, URL, 次の位置)。文字の中の `[…]`（バッジの画像など）は対応を取る。
+fn parse_bracket_link(input: &str, open_bracket: usize) -> Option<(&str, &str, usize)> {
     let rest = &input[open_bracket + 1..];
-    let close_bracket_rel = rest.find(']')?;
-    let label = &rest[..close_bracket_rel];
-    let after_bracket = &rest[close_bracket_rel + 1..];
-    if !after_bracket.starts_with('(') {
-        return None;
+    let label = &rest[..label_end(rest)?];
+    let target_start = open_bracket + 1 + label.len() + 1;
+    let target = input[target_start..].strip_prefix('(')?;
+    let (url, len) = parse_link_target(target)?;
+    Some((label, url, target_start + 1 + len))
+}
+
+/// リンク文字を閉じる `]` の位置（`[` の次から数える）。
+fn label_end(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut pos = 0usize;
+    while pos < s.len() {
+        let rest = &s[pos..];
+        if let Some(n) = skip_escape_or_code(rest) {
+            pos += n;
+            continue;
+        }
+        let ch = rest.chars().next()?;
+        match ch {
+            '[' if depth == MAX_LINK_NEST => return None,
+            '[' => depth += 1,
+            ']' if depth == 0 => return Some(pos),
+            ']' => depth -= 1,
+            _ => {}
+        }
+        pos += ch.len_utf8();
     }
-    let url_part = &after_bracket[1..];
-    // Support nested parentheses in URLs (e.g. Wikipedia links)
+    None
+}
+
+/// `(` の次から `)` までの (URL, `)` を含む長さ)。`<…>` で囲んだ URL と、後ろの題名を外す。
+/// 仕様では使えない、空白を含む囲みなしの URL も受け付ける。
+fn parse_link_target(s: &str) -> Option<(&str, usize)> {
+    let body = s.trim_start();
+    let start = s.len() - body.len();
+    if let Some(inner) = body.strip_prefix('<') {
+        if let Some(end) = inner.find('>') {
+            let after = start + 1 + end + 1;
+            if let Some(len) = title_and_close(&s[after..]) {
+                return Some((&inner[..end], after + len));
+            }
+        }
+    }
+    // URL の中の対応する括弧（Wikipedia のリンクなど）は URL に含める
     let mut depth = 1usize;
-    let mut url_end = None;
-    for (idx, ch) in url_part.char_indices() {
+    for (idx, ch) in s.char_indices().skip_while(|&(idx, _)| idx < start) {
         match ch {
             '(' => depth += 1,
             ')' => {
                 depth -= 1;
                 if depth == 0 {
-                    url_end = Some(idx);
-                    break;
+                    return Some((s[..idx].trim(), idx + 1));
+                }
+            }
+            ' ' | '\t' => {
+                if let Some(len) = title_and_close(&s[idx..]) {
+                    return Some((s[..idx].trim(), idx + len));
                 }
             }
             _ => {}
         }
     }
-    let url_end = url_end?;
-    let url = url_part[..url_end].trim();
-    let next_i = open_bracket + 1 + close_bracket_rel + 1 + 1 + url_end + 1;
-    Some((label.to_string(), url.to_string(), next_i))
+    None
+}
+
+/// 省略できる題名（`"…"`・`'…'`・`(…)`）と `)` が続くなら、`)` を含む長さ。
+fn title_and_close(s: &str) -> Option<usize> {
+    let body = s.trim_start();
+    let close = match body.chars().next()? {
+        ')' => return Some(s.len() - body.len() + 1),
+        '"' => '"',
+        '\'' => '\'',
+        '(' => ')',
+        _ => return None,
+    };
+    let title_len = body[1..].find(close)? + 2;
+    let after = body[title_len..].trim_start();
+    after.starts_with(')').then(|| s.len() - after.len() + 1)
 }
 
 #[cfg(test)]
@@ -756,7 +895,7 @@ mod tests {
                 MdInline::Strikethrough(vec![MdInline::Text("打消".into())]),
                 MdInline::Text(" ".into()),
                 MdInline::Link {
-                    label: "LZ".into(),
+                    label: vec![MdInline::Text("LZ".into())],
                     url: "https://example.com".into(),
                 },
             ]
@@ -828,7 +967,7 @@ fn main() {
         assert!(matches!(blocks[6], MdBlock::BlockQuote { depth: 1, .. }));
         assert!(matches!(
             blocks[7],
-            MdBlock::Table { ref headers, ref rows } if headers.len() == 2 && rows.len() == 1
+            MdBlock::Table { ref headers, ref rows, .. } if headers.len() == 2 && rows.len() == 1
         ));
     }
 
@@ -869,5 +1008,143 @@ fn main() {
             }
         )));
         assert!(blocks.iter().any(|b| matches!(b, MdBlock::HorizontalRule)));
+    }
+
+    fn text(s: &str) -> MdInline {
+        MdInline::Text(s.into())
+    }
+
+    fn link(label: Vec<MdInline>, url: &str) -> MdInline {
+        MdInline::Link {
+            label,
+            url: url.into(),
+        }
+    }
+
+    #[test]
+    fn test_heading_keeps_hash_in_text() {
+        for (src, expected) in [
+            ("# C#", vec![text("C#")]),
+            ("## F# と C# ##", vec![text("F# と C#")]),
+            ("# #", vec![]),
+        ] {
+            let blocks = parse_markdown(&to_lines(src));
+            assert!(
+                matches!(&blocks[..], [MdBlock::Heading { inlines, .. }] if *inlines == expected),
+                "{src}: {blocks:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_table_escaped_pipe_and_alignment() {
+        let src = "| a | b | c | d |\n|---|:---|:-:|--:|\n| x \\| y | `p \\| q` | | 1 |\n| 2 \\|";
+        let blocks = parse_markdown(&to_lines(src));
+        let [MdBlock::Table {
+            headers,
+            aligns,
+            rows,
+        }] = &blocks[..]
+        else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(headers.len(), 4);
+        assert_eq!(
+            aligns[..],
+            [
+                MdAlign::Left,
+                MdAlign::Left,
+                MdAlign::Center,
+                MdAlign::Right
+            ]
+        );
+        assert_eq!(
+            rows[0],
+            [
+                vec![text("x | y")],
+                vec![MdInline::Code("p | q".into())],
+                vec![],
+                vec![text("1")],
+            ]
+        );
+        assert_eq!(rows[1][0], [text("2 |")]);
+        assert_eq!(rows[1].len(), 4);
+    }
+
+    #[test]
+    fn test_text_around_comment_is_kept() {
+        let para = |s: &str| MdBlock::Paragraph(vec![text(s)]);
+        for (src, expected) in [
+            ("<!-- memo --> 本文", vec![para("本文")]),
+            ("<!-- a\nb --> 本文\n次", vec![para("本文"), para("次")]),
+            ("<!-- a --><!-- b -->\n次", vec![para("次")]),
+            ("<!-->\n次", vec![para("次")]),
+            ("前\n\n<!-- a\n\n# 見出し", vec![para("前")]),
+        ] {
+            assert_eq!(parse_markdown(&to_lines(src)), expected, "{src}");
+        }
+        assert_eq!(
+            parse_inlines("前<!-- x -->後 `<!-- y -->`"),
+            [text("前後 "), MdInline::Code("<!-- y -->".into())]
+        );
+    }
+
+    #[test]
+    fn test_link_title_brackets_and_badge() {
+        let a = || vec![text("a")];
+        for (src, url) in [
+            ("[a](https://e.com \"題名 (x)\")", "https://e.com"),
+            ("[a](u 'title')", "u"),
+            ("[a](u (title))", "u"),
+            ("[a](<b c.md>)", "b c.md"),
+            ("[a](<b (c.md> \"t\")", "b (c.md"),
+            ("[a](https://e.com/x_(y))", "https://e.com/x_(y)"),
+            ("[a](my file (1).md)", "my file (1).md"),
+            ("[a]()", ""),
+        ] {
+            assert_eq!(parse_inlines(src), [link(a(), url)], "{src}");
+        }
+        assert_eq!(
+            parse_inlines("[![CI](https://e/b.svg)](https://e/ci) 後"),
+            [
+                link(
+                    vec![MdInline::Image {
+                        alt: "CI".into(),
+                        url: "https://e/b.svg".into(),
+                    }],
+                    "https://e/ci"
+                ),
+                text(" 後"),
+            ]
+        );
+        assert_eq!(
+            parse_inlines("[**b** [c]](u)"),
+            [link(
+                vec![MdInline::Bold(vec![text("b")]), text(" [c]")],
+                "u"
+            )]
+        );
+        assert_eq!(parse_inlines("[ ] x [a"), [text("[ ] x [a")]);
+        // 深い入れ子でもスタックを使い切らない
+        let deep = format!("{}{}", "[".repeat(20_000), "](u)".repeat(20_000));
+        assert!(!parse_inlines(&deep).is_empty());
+    }
+
+    #[test]
+    fn test_number_inside_paragraph_is_not_a_list() {
+        let kinds = |src: &str| -> Vec<&str> {
+            parse_markdown(&to_lines(src))
+                .iter()
+                .map(|b| match b {
+                    MdBlock::Paragraph(_) => "p",
+                    MdBlock::OrderedItem { .. } => "o",
+                    _ => "?",
+                })
+                .collect()
+        };
+        assert_eq!(kinds("合計は\n14. 番目です"), ["p"]);
+        assert_eq!(kinds("手順\n1. a\n2. b"), ["p", "o", "o"]);
+        assert_eq!(kinds("本文\n\n3. a\n4. b"), ["p", "o", "o"]);
+        assert_eq!(kinds("1. a\n続き\n2. b"), ["o", "p", "o"]);
     }
 }
