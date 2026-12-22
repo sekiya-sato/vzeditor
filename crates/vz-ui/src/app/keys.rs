@@ -42,10 +42,13 @@ impl VzEditorApp {
     /// サクラのコピー（Ctrl+C / Ctrl+Ins / F8）。選択が無ければ現在行、ビューモードでは全文。
     pub(super) fn sakura_copy(&mut self) {
         let (text, msg) = if self.is_markdown_view() {
-            (
-                self.cur_buf().text_lines().join(self.cur_buf().line_ending),
-                "ドキュメント全体をコピーしました",
-            )
+            match self.markdown_selected_text() {
+                Some(text) => (text, "選択範囲をコピーしました"),
+                None => (
+                    self.cur_buf().text_lines().join(self.cur_buf().line_ending),
+                    "ドキュメント全体をコピーしました",
+                ),
+            }
         } else if let Some(text) = self.cur_buf().selected_text() {
             (text, "選択範囲をコピーしました")
         } else {
@@ -269,6 +272,7 @@ impl VzEditorApp {
             (Key::Home, _) => self.scroll_markdown_to_top(),
             (Key::End, _) => self.scroll_markdown_to_bottom(),
             (Key::P, true) => self.open_print_dialog(),
+            (Key::A, true) => self.select_all_markdown(),
             _ => return ctrl,
         }
         true
@@ -327,6 +331,8 @@ impl VzEditorApp {
         if key == Key::Escape {
             if self.cancel_huge_task() {
                 // 巨大ファイルの検索・置換の実行中は中止だけ
+            } else if in_md_view && self.clear_markdown_selection() {
+                self.status_message = "範囲選択を解除しました".to_string();
             } else if self.cur_buf().anchor.is_some() || self.select_mode {
                 self.cur_buf_mut().clear_selection();
                 self.select_mode = false;

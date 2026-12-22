@@ -93,7 +93,7 @@ pub(super) struct SearchState {
     dialog: Option<SearchDialog>,
     focus: bool,
     message: String,
-    query: String,
+    pub(super) query: String,
     query_history: InputHistory,
     options: SearchOptions,
     wrap: bool,
@@ -730,18 +730,24 @@ impl VzEditorApp {
         self.search.message.clear();
         match dialog {
             SearchDialog::Find => {
-                if let Some((start, end)) =
-                    self.cur_buf().selection_range().filter(|(s, e)| s.0 == e.0)
-                {
+                // Markdown ビューでは、ビューで選択した文字を使う
+                let buf = if self.is_markdown_view() {
+                    self.cur_slot().markdown.text()
+                } else {
+                    Some(self.cur_buf())
+                };
+                let selected = buf.and_then(|buf| {
+                    let (start, end) = buf.selection_range().filter(|(s, e)| s.0 == e.0)?;
                     // 直前の検索結果が選択されたままなら、正規表現などの検索条件を残す。
                     let is_last_hit = self.search.pattern().is_ok_and(|pattern| {
                         pattern
-                            .replacement_for(&self.cur_buf().line(start.0), start.1, end.1, "")
+                            .replacement_for(&buf.line(start.0), start.1, end.1, "")
                             .is_some()
                     });
-                    if !is_last_hit {
-                        self.search.query = self.cur_buf().text_in_range(start, end);
-                    }
+                    (!is_last_hit).then(|| buf.text_in_range(start, end))
+                });
+                if let Some(selected) = selected {
+                    self.search.query = selected;
                 }
             }
             SearchDialog::Replace => self.search.selection_only = false,
@@ -777,7 +783,19 @@ impl VzEditorApp {
             self.start_huge_find(pattern, up, self.search.wrap, false);
             return true;
         }
-        if let Some((start, end)) = pattern.find(self.cur_buf(), up, self.search.wrap) {
+        // ビューのまま探す。置換とマクロは続けて本文を変えるので、編集画面で探す
+        let found = if self.is_markdown_view()
+            && self.search.dialog != Some(SearchDialog::Replace)
+            && !self.is_playing_macro()
+        {
+            if self.find_in_markdown(pattern, up, self.search.wrap) {
+                return true;
+            }
+            None
+        } else {
+            pattern.find(self.cur_buf(), up, self.search.wrap)
+        };
+        if let Some((start, end)) = found {
             self.cur_slot_mut().markdown.visible = false;
             self.apply_search_hit(start, end, false);
             true

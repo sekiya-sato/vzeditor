@@ -1,11 +1,14 @@
 use super::code::append_code;
 use super::images::{image_only, MdImageCache};
+use super::text::{MdText, TextPainter};
 use super::{MdAlert, MdAlign, MdBlock, MdInline, MdViewCache};
 use eframe::egui::{
     self, text::LayoutJob, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke,
     StrokeKind, TextFormat, Vec2,
 };
 use std::ops::Range;
+use vz_core::buffer::{TextBuffer, TextPos};
+use vz_core::search::SearchPattern;
 
 // --- VZ-Harmonized Markdown View Palette ---
 pub(super) const MD_BG_NAVY: Color32 = Color32::from_rgb(8, 24, 56); // #081838
@@ -59,6 +62,10 @@ pub struct MdRenderOutput {
     pub max_scroll_y: f32,
     pub viewport_h: f32,
     pub clicked_url: Option<String>,
+    /// 選択・検索で次に送る位置
+    pub scroll_to: Option<f32>,
+    /// 検索の一致があり、まだ描いていないブロック
+    pub reveal_block: Option<usize>,
 }
 
 /// 前のフレームで測った各ブロックの上端（ブロック列の先頭からの距離）。見えていない
@@ -89,6 +96,13 @@ impl MdLayoutCache {
     /// ブロックの上端までスクロールする位置。まだ測っていなければ None。
     pub fn block_top(&self, block: usize) -> Option<f32> {
         self.starts.get(block).map(|start| self.top + start)
+    }
+
+    /// スクロール位置 y の画面で最初に見えるブロック。まだ測っていなければ先頭。
+    pub fn block_at(&self, y: f32) -> usize {
+        self.starts
+            .partition_point(|start| self.top + start <= y)
+            .saturating_sub(1)
     }
 
     fn forget_positions(&mut self) {
@@ -369,7 +383,7 @@ fn paint_rich_inlines(
     inlines: &[MdInline],
     style: InlineStyle,
     max_width: f32,
-    clicked_url: &mut Option<String>,
+    texts: &mut TextPainter,
 ) {
     let (job, links) = build_inline_job(inlines, style, max_width);
     let galley = ui.fonts(|f| f.layout_job(job));
@@ -393,14 +407,12 @@ fn paint_rich_inlines(
     if let Some(url) = hovered_url {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         if resp.clicked() {
-            *clicked_url = Some(url.to_string());
+            texts.clicked_url = Some(url.to_string());
         }
         resp.on_hover_text(url);
     }
 
-    if ui.is_rect_visible(rect) {
-        ui.painter().galley(rect.min, galley, style.color);
-    }
+    texts.paint(ui, galley, rect.min, rect, style.color);
 }
 
 /// 画像を表示幅に収めて描く。表示できない画像・読み込み中は `[IMG: …]` の文字で描く。
@@ -411,7 +423,7 @@ fn paint_image(
     url: &str,
     font_size: f32,
     max_width: f32,
-    clicked_url: &mut Option<String>,
+    texts: &mut TextPainter,
 ) {
     let Some(texture) = images.texture(ui.ctx(), url) else {
         let inline = MdInline::Image {
@@ -423,7 +435,7 @@ fn paint_image(
             std::slice::from_ref(&inline),
             InlineStyle::plain(font_size, MD_TEXT_BODY),
             max_width,
-            clicked_url,
+            texts,
         );
         return;
     };
@@ -447,12 +459,15 @@ pub fn render_markdown_view(
     blocks: &[MdBlock],
     font_size: f32,
     scroll_to: Option<f32>,
+    search: Option<&SearchPattern>,
     cache: &mut MdViewCache,
 ) -> MdRenderOutput {
     let MdViewCache {
         layout,
         images,
         code: code_colors,
+        text,
+        reveal,
     } = cache;
     code_colors.poll();
     // 読み終わった画像があれば高さが変わるので測り直す
@@ -466,11 +481,14 @@ pub fn render_markdown_view(
         crate::window_style::bg(MD_BG_NAVY),
     );
 
-    let mut clicked_url: Option<String> = None;
+    // 指でのスクロールは残し、マウスのドラッグは文字の選択に使う
+    let touch = ui.input(|i| i.any_touches());
+    let mut drag_scroll = 0.0;
 
     let mut scroll_area = egui::ScrollArea::vertical()
         .id_salt(("lz_md_view", id_salt))
         .auto_shrink([false, false])
+        .drag_to_scroll(touch)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
 
     if let Some(scroll_y) = scroll_to {
@@ -483,6 +501,27 @@ pub fn render_markdown_view(
         let avail_w = ui.available_width();
         let content_max_w = (avail_w - pad_x * 2.0).clamp(240.0, 960.0);
         let side_margin = ((avail_w - content_max_w) * 0.5).max(pad_x);
+
+        // 背景で受けるので、上に描くリンクのクリックは妨げない。Tab での移動先にもしない
+        let view_rect = ui.clip_rect();
+        let mouse = ui.interact(
+            view_rect,
+            ui.id().with("md_select"),
+            if touch {
+                Sense::hover()
+            } else {
+                Sense::CLICK | Sense::DRAG
+            },
+        );
+        let pointer = mouse
+            .interact_pointer_pos()
+            .filter(|_| mouse.dragged_by(egui::PointerButton::Primary) || mouse.clicked());
+        let press = mouse
+            .drag_started_by(egui::PointerButton::Primary)
+            .then(|| ui.input(|i| i.pointer.press_origin()))
+            .flatten();
+        let mut texts = TextPainter::new(text.as_ref(), search, [press, pointer], *reveal);
+        ui.style_mut().interaction.selectable_labels = false;
 
         let content_top = ui.cursor().min.y;
         ui.add_space(pad_y);
@@ -558,6 +597,10 @@ pub fn render_markdown_view(
                         starts.push(ui.cursor().min.y - origin);
                         spacing.push(ui.spacing().item_spacing);
                     }
+                    texts.block = idx;
+                    texts.line = 0;
+                    texts.selectable = true;
+                    texts.cell = false;
                     match block {
                         MdBlock::Heading { level, inlines } => {
                             if idx > 0 {
@@ -572,7 +615,7 @@ pub fn render_markdown_view(
                                     ..InlineStyle::plain(h_size, h_color)
                                 },
                                 content_max_w,
-                                &mut clicked_url,
+                                &mut texts,
                             );
                             if *level <= 2 {
                                 let (rule_rect, _) = ui.allocate_exact_size(
@@ -594,6 +637,7 @@ pub fn render_markdown_view(
                         }
 
                         MdBlock::Paragraph(inlines) if image_only(inlines).is_some() => {
+                            texts.selectable = false;
                             for (alt, url) in image_only(inlines).unwrap_or_default() {
                                 paint_image(
                                     ui,
@@ -602,7 +646,7 @@ pub fn render_markdown_view(
                                     url,
                                     font_size,
                                     content_max_w,
-                                    &mut clicked_url,
+                                    &mut texts,
                                 );
                             }
                             ui.add_space(block_gap);
@@ -614,7 +658,7 @@ pub fn render_markdown_view(
                                 inlines,
                                 InlineStyle::plain(font_size, MD_TEXT_BODY),
                                 content_max_w,
-                                &mut clicked_url,
+                                &mut texts,
                             );
                             ui.add_space(block_gap);
                         }
@@ -661,11 +705,17 @@ pub fn render_markdown_view(
                                     }
                                     egui::ScrollArea::horizontal()
                                         .id_salt(("md_code", id_salt, idx))
+                                        .drag_to_scroll(touch)
                                         .show(ui, |ui| {
                                             // 折り返すと高さが幅で変わるので、横スクロールで見せる
                                             let mut job = LayoutJob::default();
                                             append_code(&mut job, code, spans, code_font_size);
-                                            ui.add(egui::Label::new(job).extend());
+                                            job.wrap.max_width = f32::INFINITY;
+                                            let galley = ui.fonts(|f| f.layout_job(job));
+                                            let (rect, _) = ui
+                                                .allocate_exact_size(galley.size(), Sense::hover());
+                                            texts.paint(ui, galley, rect.min, rect, MD_TEXT_BODY);
+                                            scroll_to_hit(ui, &texts);
                                         });
                                 });
                             ui.add_space(block_gap);
@@ -702,7 +752,7 @@ pub fn render_markdown_view(
                                     inlines,
                                     InlineStyle::plain(font_size, MD_TEXT_BODY),
                                     text_w,
-                                    &mut clicked_url,
+                                    &mut texts,
                                 );
                             });
                             ui.add_space(font_size * 0.28);
@@ -739,7 +789,7 @@ pub fn render_markdown_view(
                                     inlines,
                                     InlineStyle::plain(font_size, MD_TEXT_BODY),
                                     text_w,
-                                    &mut clicked_url,
+                                    &mut texts,
                                 );
                             });
                             ui.add_space(font_size * 0.28);
@@ -788,7 +838,7 @@ pub fn render_markdown_view(
                                     if let Some(url) = link_at(&links, cidx) {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                         if resp.clicked() {
-                                            clicked_url = Some(url.to_string());
+                                            texts.clicked_url = Some(url.to_string());
                                         }
                                         resp.on_hover_text(url);
                                     }
@@ -807,8 +857,8 @@ pub fn render_markdown_view(
                                     CornerRadius::same(1),
                                     quote_bar_color(*alert),
                                 );
-                                p.galley(text_origin, galley, MD_QUOTE_TEXT);
                             }
+                            texts.paint(ui, galley, text_origin, box_rect, MD_QUOTE_TEXT);
                             ui.add_space(block_gap);
                         }
 
@@ -834,6 +884,7 @@ pub fn render_markdown_view(
                             // 列の多い表は本文より広くなる。以降のブロックの幅を広げないよう中に収める
                             egui::ScrollArea::horizontal()
                                 .id_salt(("md_table", id_salt, idx))
+                                .drag_to_scroll(touch)
                                 .show(ui, |ui| {
                                     render_markdown_table(
                                         ui,
@@ -842,7 +893,7 @@ pub fn render_markdown_view(
                                         rows,
                                         font_size,
                                         content_max_w,
-                                        &mut clicked_url,
+                                        &mut texts,
                                     );
                                 });
                             ui.add_space(block_gap);
@@ -870,16 +921,114 @@ pub fn render_markdown_view(
             });
             ui.add_space(side_margin);
         });
+
+        // 描いている間は前のフレームの選択を使い、マウスの操作は次のフレームから反映する
+        let found = texts.found();
+        let clicked_url = texts.clicked_url.take();
+        let revealed = texts.revealed.map(|(_, rect)| rect);
+        let reveal_drawn = texts.reveal_drawn;
+        if clicked_url.is_none() {
+            if let Some(pos) = found[1] {
+                let shift = ui.input(|i| i.modifiers.shift);
+                let word = mouse.double_clicked();
+                let line = mouse.triple_clicked();
+                // 選択の無い単なるクリックのために、文字の写しは作らない
+                if text.is_some() || mouse.dragged() || shift || word || line {
+                    let text = text.get_or_insert_with(|| MdText::new(blocks));
+                    let pos = if word {
+                        pos.char_pos(text)
+                    } else {
+                        pos.text_pos(text)
+                    };
+                    let press = found[0].map(|press| press.text_pos(text));
+                    let buffer = text.buffer_mut();
+                    let before = buffer.selection_range();
+                    select_by_mouse(buffer, pos, press, &mouse, shift);
+                    if buffer.selection_range() != before {
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+        }
+        if let Some(pointer) = pointer.filter(|_| mouse.dragged()) {
+            // 画面の外へ引いている間は、離れた距離に応じて送る
+            let over = pointer.y - pointer.y.clamp(view_rect.min.y, view_rect.max.y);
+            if over != 0.0 {
+                drag_scroll = over * 8.0 * ui.input(|i| i.stable_dt).min(0.05);
+                ui.ctx().request_repaint();
+            }
+        }
+        (clicked_url, revealed, reveal_drawn)
     });
+    let (clicked_url, revealed, reveal_drawn) = scroll_out.inner;
 
     let viewport_h = scroll_out.inner_rect.height().max(1.0);
     let max_scroll_y = (scroll_out.content_size.y - viewport_h).max(0.0);
 
+    let scroll_y = scroll_out.state.offset.y;
+    let mut next_scroll = (drag_scroll != 0.0).then_some(scroll_y + drag_scroll);
+    let mut reveal_block = None;
+    if let Some((line, _)) = *reveal {
+        if let Some(rect) = revealed {
+            let view = scroll_out.inner_rect;
+            if rect.min.y < view.min.y || rect.max.y > view.max.y {
+                next_scroll = Some(scroll_y + rect.center().y - view.center().y);
+            }
+            *reveal = None;
+        } else if reveal_drawn {
+            // 描いたのに位置が分からなければ諦める（送り続けない）
+            *reveal = None;
+        } else {
+            reveal_block = text.as_ref().map(|text| text.block_of(line));
+        }
+    }
+
     MdRenderOutput {
-        scroll_y: scroll_out.state.offset.y,
+        scroll_y,
         max_scroll_y,
         viewport_h,
         clicked_url,
+        scroll_to: next_scroll.map(|y| y.clamp(0.0, max_scroll_y)),
+        reveal_block,
+    }
+}
+
+/// マウスの操作で選択範囲を変える。press はドラッグを始めた位置。
+fn select_by_mouse(
+    buffer: &mut TextBuffer,
+    pos: TextPos,
+    press: Option<TextPos>,
+    mouse: &egui::Response,
+    shift: bool,
+) {
+    if mouse.triple_clicked() {
+        let end = buffer.line_char_len(pos.0);
+        buffer.select_range((pos.0, 0), (pos.0, end));
+    } else if mouse.double_clicked() {
+        let (start, end) = buffer.word_range_at(pos);
+        buffer.select_range((pos.0, start), (pos.0, end));
+    } else if mouse.dragged() {
+        match press {
+            Some(press) if !shift => buffer.select_range(press, pos),
+            _ => {
+                buffer.begin_selection_if_none();
+                buffer.set_cursor(pos.0, pos.1);
+            }
+        }
+    } else {
+        if shift {
+            buffer.begin_selection_if_none();
+        } else {
+            buffer.clear_selection();
+        }
+        buffer.set_cursor(pos.0, pos.1);
+    }
+}
+
+/// 横スクロールする枠の中で検索の一致を描いたら、見えるところまで横に送る。
+fn scroll_to_hit(ui: &egui::Ui, texts: &TextPainter) {
+    if let Some((_, rect)) = texts.revealed.filter(|(block, _)| *block == texts.block) {
+        ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
     }
 }
 
@@ -899,7 +1048,7 @@ fn render_markdown_table(
     rows: &[Vec<Vec<MdInline>>],
     font_size: f32,
     max_width: f32,
-    clicked_url: &mut Option<String>,
+    texts: &mut TextPainter,
 ) {
     let col_count = headers.len().max(1);
     let cell_font = (font_size * 0.90).max(9.0);
@@ -912,7 +1061,7 @@ fn render_markdown_table(
                      cells: &[Vec<MdInline>],
                      bg: Color32,
                      is_header: bool,
-                     clicked_url: &mut Option<String>| {
+                     texts: &mut TextPainter| {
         let text_color = if is_header { MD_H2_COLOR } else { MD_TEXT_BODY };
         let mut galleys = Vec::with_capacity(col_count);
         let mut row_links = Vec::with_capacity(col_count);
@@ -955,7 +1104,10 @@ fn render_markdown_table(
                 Stroke::new(1.0_f32, MD_TABLE_BORDER),
                 StrokeKind::Inside,
             );
-
+        }
+        // 画面の外でも、検索の一致の位置は調べる
+        if ui.is_rect_visible(row_rect) || texts.wants_cells(col_count) {
+            let p = ui.painter();
             for (c, galley) in galleys.into_iter().enumerate() {
                 let cell_x = row_rect.min.x + c as f32 * col_w;
                 if c > 0 {
@@ -977,27 +1129,34 @@ fn render_markdown_table(
                             if let Some(url) = link_at(&row_links[c], cidx) {
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                 if resp.clicked() {
-                                    *clicked_url = Some(url.to_string());
+                                    texts.clicked_url = Some(url.to_string());
                                 }
                             }
                         }
                     }
                 }
 
-                p.galley(text_pos, galley, text_color);
+                let cell_rect =
+                    Rect::from_min_size(Pos2::new(cell_x, row_rect.min.y), Vec2::new(col_w, row_h));
+                texts.paint(ui, galley, text_pos, cell_rect, text_color);
+                texts.line += 1;
             }
+        } else {
+            texts.line += col_count;
         }
     };
 
-    paint_row(ui, headers, MD_TABLE_HDR_BG, true, clicked_url);
+    texts.cell = true;
+    paint_row(ui, headers, MD_TABLE_HDR_BG, true, texts);
     for (r_idx, row) in rows.iter().enumerate() {
         let bg = if r_idx % 2 == 1 {
             MD_TABLE_ROW_ALT_BG
         } else {
             Color32::TRANSPARENT
         };
-        paint_row(ui, row, bg, false, clicked_url);
+        paint_row(ui, row, bg, false, texts);
     }
+    scroll_to_hit(ui, texts);
 }
 #[cfg(test)]
 mod tests {
@@ -1037,6 +1196,7 @@ mod tests {
                             &blocks,
                             16.0,
                             apply.then_some(scroll),
+                            None,
                             cache,
                         ));
                     });
@@ -1106,7 +1266,8 @@ mod tests {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ctx, |ui| {
-                        out = render_markdown_view(ui, 0, &blocks, 16.0, scroll_to, &mut cache);
+                        out =
+                            render_markdown_view(ui, 0, &blocks, 16.0, scroll_to, None, &mut cache);
                     });
             });
             (
@@ -1148,8 +1309,9 @@ mod tests {
             let mut max_scroll = 0.0;
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    max_scroll = render_markdown_view(ui, 0, &blocks, 15.3, scroll_to, &mut cache)
-                        .max_scroll_y;
+                    max_scroll =
+                        render_markdown_view(ui, 0, &blocks, 15.3, scroll_to, None, &mut cache)
+                            .max_scroll_y;
                 });
             });
             (max_scroll, cache.layout.mismatches)
@@ -1179,7 +1341,15 @@ mod tests {
         };
         let full = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                render_markdown_view(ui, 0, &blocks, 16.0, None, &mut MdViewCache::default());
+                render_markdown_view(
+                    ui,
+                    0,
+                    &blocks,
+                    16.0,
+                    None,
+                    None,
+                    &mut MdViewCache::default(),
+                );
             });
         });
         let x = |label: &str| {

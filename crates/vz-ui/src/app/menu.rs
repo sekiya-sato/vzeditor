@@ -131,6 +131,7 @@ impl VzEditorApp {
             MenuAction::SaveAs => self.trigger_save_as(),
             MenuAction::SaveWithEncoding => self.open_encoding_dialog(),
             MenuAction::Print => self.open_print_dialog(),
+            MenuAction::ExportHtml => self.trigger_html_export(),
             MenuAction::CloseBuffer => self.close_current_buffer(),
             MenuAction::OpenRecentFile(idx) => self.open_recent_file(idx),
             MenuAction::OpenRecentFolder(idx) => self.open_recent_folder(idx),
@@ -232,7 +233,9 @@ impl VzEditorApp {
             }
             MenuAction::CloseBrowserTab => self.close_browser_tab(self.active_browser),
             MenuAction::SelectAll => {
-                if self.mode == AppMode::Editor && !self.is_markdown_view() {
+                if self.is_markdown_view() {
+                    self.select_all_markdown();
+                } else if self.mode == AppMode::Editor {
                     self.cur_buf_mut().select_all();
                 }
             }

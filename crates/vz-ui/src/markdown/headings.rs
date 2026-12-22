@@ -15,6 +15,12 @@ pub struct MdHeading {
     id: String,
 }
 
+impl MdHeading {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
 /// 文書の見出しを上から順に集める。
 pub fn collect_headings(blocks: &[MdBlock]) -> Vec<MdHeading> {
     // ID → 次に付ける番号

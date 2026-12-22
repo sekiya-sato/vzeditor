@@ -136,6 +136,8 @@ impl VzEditorApp {
                 let editor_rows = [
                     ("Markdown ビューの ↑・↓ / PageUp・PageDown / Space", "上下にスクロール / 1 ページ分スクロール / 1 ページ下へ"),
                     ("Markdown ビューの Home / End", "先頭 / 末尾へスクロール"),
+                    ("Markdown ビューの ドラッグ / Ctrl+A / Ctrl+C", "表示した文字を選択 / すべて選択 / 選択範囲をコピー (選択なしは全文の Markdown)"),
+                    ("Markdown ビューの Ctrl+F / F3 / Shift+F3", "ビューのまま検索 / 次を検索 / 前を検索"),
                     ("検索・置換ダイアログの Enter / Shift+Enter", "次 / 前を検索（F3 / Shift+F3 も可）"),
                     ("Grep・行ジャンプの Enter", "Grep を開始 / 指定行へ移動"),
                     ("印刷設定の ←・→ / ↑・↓", "用紙の向きを切替 / 文字サイズを変更"),
@@ -1211,11 +1213,13 @@ impl VzEditorApp {
     }
 
     pub(super) fn render_inline_path_prompt(&mut self, ctx: &egui::Context) {
-        let mut submit_path: Option<(bool, PathBuf)> = None;
+        let mut submit_path: Option<(bool, Option<usize>, PathBuf)> = None;
         let mut cancel = false;
 
         if let Some(prompt) = &mut self.inline_prompt {
-            let title = if prompt.is_save {
+            let title = if prompt.html_tab.is_some() {
+                "HTML へ書き出し (ファイルパスを入力)"
+            } else if prompt.is_save {
                 "名前を付けて保存 (ファイルパスを入力)"
             } else {
                 "ファイルを開く (ファイルパスを入力)"
@@ -1239,7 +1243,8 @@ impl VzEditorApp {
                     {
                         let trimmed = prompt.path_input.trim();
                         if !trimmed.is_empty() {
-                            submit_path = Some((prompt.is_save, PathBuf::from(trimmed)));
+                            submit_path =
+                                Some((prompt.is_save, prompt.html_tab, PathBuf::from(trimmed)));
                         }
                     }
                     if ui.button("キャンセル (ESC)").clicked()
@@ -1251,9 +1256,11 @@ impl VzEditorApp {
             });
         }
 
-        if let Some((is_save, path)) = submit_path {
+        if let Some((is_save, html_tab, path)) = submit_path {
             self.inline_prompt = None;
-            if is_save {
+            if let Some(tab_id) = html_tab {
+                self.export_html(tab_id, &path);
+            } else if is_save {
                 self.perform_save(path);
             } else {
                 self.open_file_in_buffer(path);

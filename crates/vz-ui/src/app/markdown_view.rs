@@ -4,12 +4,14 @@ use super::theme::{
     BG_GUTTER, FILER_ROW_CURSOR_ACTIVE, FILER_ROW_CURSOR_INACTIVE, GUTTER_SEP, TEXT_CYAN,
     TEXT_DIM_CYAN, TEXT_WHITE,
 };
-use super::{egui, window_style, BufferSlot, VzEditorApp};
+use super::{egui, spawn_save_dialog, window_style, AppMode, BufferSlot, VzEditorApp};
 use crate::markdown::{
-    collect_headings, find_heading, local_file_path, parse_markdown, render_markdown_view, MdBlock,
-    MdHeading, MdViewCache,
+    collect_headings, find_heading, local_file_path, markdown_to_html, parse_markdown,
+    render_markdown_view, MdBlock, MdHeading, MdViewCache,
 };
 use std::path::{Path, PathBuf};
+use vz_core::buffer::TextBuffer;
+use vz_core::search::SearchPattern;
 
 pub(super) struct MarkdownViewState {
     pub(super) visible: bool,
@@ -51,10 +53,29 @@ impl BufferSlot {
             self.markdown.blocks = parse_markdown(self.buffer.text_lines());
             self.markdown.cache_revision = Some(self.buffer.revision);
             self.markdown.headings = collect_headings(&self.markdown.blocks);
-            self.markdown.cache.layout.clear();
-            self.markdown.cache.code.clear();
+            self.markdown.cache.clear();
             self.markdown.jump = None;
         }
+    }
+}
+
+impl MarkdownViewState {
+    /// ビューに表示した文字の選択・検索に使うバッファ。
+    fn text_mut(&mut self) -> &mut TextBuffer {
+        self.cache.text_mut(&self.blocks).buffer_mut()
+    }
+
+    /// ビューで選択・検索したことがあれば、そのバッファ。
+    pub(super) fn text(&self) -> Option<&TextBuffer> {
+        self.cache.text.as_ref().map(|text| text.buffer())
+    }
+
+    /// 選択があれば、コピーする文字。
+    fn selected_text(&self, line_ending: &str) -> Option<String> {
+        self.cache
+            .text
+            .as_ref()?
+            .selected_text(&self.blocks, line_ending)
     }
 }
 
@@ -85,6 +106,7 @@ impl VzEditorApp {
         }
 
         let syntax_highlight = self.syntax_highlight;
+        let pattern = self.search.highlight();
         let mut clicked_url: Option<String> = None;
 
         egui::CentralPanel::default()
@@ -102,12 +124,22 @@ impl VzEditorApp {
                     &view.blocks,
                     font_size,
                     apply_offset.then_some(view.scroll_y),
+                    pattern,
                     &mut view.cache,
                 );
                 view.scroll_y = out.scroll_y;
                 view.max_scroll_y = out.max_scroll_y;
                 view.viewport_h = out.viewport_h;
                 view.scroll_dirty = false;
+                if let Some(y) = out.scroll_to {
+                    view.scroll_y = y;
+                    view.scroll_dirty = true;
+                    ui.ctx().request_repaint();
+                } else if let Some(block) = out.reveal_block {
+                    // 見えていないブロックは位置を調べられないので、先に上端まで送る
+                    view.jump = Some(block);
+                    ui.ctx().request_repaint();
+                }
                 clicked_url = out.clicked_url;
             });
 
@@ -296,6 +328,116 @@ impl VzEditorApp {
         }
     }
 
+    /// ビューの選択範囲の文字。
+    pub(super) fn markdown_selected_text(&self) -> Option<String> {
+        let slot = self.cur_slot();
+        slot.markdown.selected_text(slot.buffer.line_ending)
+    }
+
+    pub(super) fn markdown_has_selection(&self) -> bool {
+        self.cur_slot()
+            .markdown
+            .text()
+            .is_some_and(TextBuffer::has_selection)
+    }
+
+    pub(super) fn select_all_markdown(&mut self) {
+        let slot = self.cur_slot_mut();
+        slot.ensure_md_cache();
+        slot.markdown.text_mut().select_all();
+        self.status_message = "すべて選択しました".into();
+    }
+
+    /// ビューの選択を解除する。選択が無ければ false。
+    pub(super) fn clear_markdown_selection(&mut self) -> bool {
+        let selected = self.markdown_has_selection();
+        if selected {
+            self.cur_slot_mut().markdown.text_mut().clear_selection();
+        }
+        selected
+    }
+
+    /// ビューに表示した文字を検索し、見つかれば選択して見えるところまで送る。
+    /// 選択が無ければ、画面の上端から探す。
+    pub(super) fn find_in_markdown(
+        &mut self,
+        pattern: &SearchPattern,
+        up: bool,
+        wrap: bool,
+    ) -> bool {
+        let slot = self.cur_slot_mut();
+        slot.ensure_md_cache();
+        let view = &mut slot.markdown;
+        let top = view.cache.layout.block_at(view.scroll_y);
+        let text = view.cache.text_mut(&view.blocks);
+        if !text.buffer().has_selection() {
+            let line = text.first_line(top);
+            text.buffer_mut().clear_selection();
+            text.buffer_mut().set_cursor(line, 0);
+        }
+        let Some((start, end)) = pattern.find(text.buffer(), up, wrap) else {
+            return false;
+        };
+        text.buffer_mut().select_range(start, end);
+        view.cache.reveal = Some(start);
+        self.status_message = "検索結果を表示しました".into();
+        true
+    }
+
+    /// メニュー「HTML へ書き出し」: 書き出し先を尋ねる。
+    pub(super) fn trigger_html_export(&mut self) {
+        if self.pending_dialog.is_some() || !self.can_export_html() {
+            return;
+        }
+        let slot = self.cur_slot();
+        let path = match &slot.buffer.file_path {
+            Some(path) => path.with_extension("html"),
+            None => PathBuf::from("untitled.html"),
+        };
+        self.html_export = Some((slot.tab_id, path.clone()));
+        self.status_message = "HTML の書き出し先を選択中...".into();
+        self.pending_dialog = Some(spawn_save_dialog(Some(&path)));
+    }
+
+    pub(super) fn can_export_html(&self) -> bool {
+        self.mode == AppMode::Editor
+            && !self.cur_buf().is_huge()
+            && (self.is_markdown_view() || self.cur_buf().is_markdown())
+    }
+
+    /// 書き出し先が決まったら、編集中の内容を HTML で書く。
+    pub(super) fn export_html(&mut self, tab_id: usize, path: &Path) {
+        let color_code = self.syntax_highlight;
+        // 開いているファイルを HTML で上書きしない
+        if self.buffers.iter().any(|slot| {
+            let open = slot.buffer.file_path.as_deref();
+            open.is_some_and(|open| same_file(open, path))
+        }) {
+            self.status_message =
+                "VZ で開いているファイルには書き出せません。別の名前にしてください".into();
+            return;
+        }
+        let Some(slot) = self.buffers.iter_mut().find(|slot| slot.tab_id == tab_id) else {
+            self.status_message = "書き出す文書が閉じられました".into();
+            return;
+        };
+        slot.ensure_md_cache();
+        let title = match slot.markdown.headings.first() {
+            Some(heading) => heading.text.clone(),
+            None => slot.buffer.display_name(),
+        };
+        let html = markdown_to_html(
+            &slot.markdown.blocks,
+            &title,
+            slot.buffer.file_path.as_deref(),
+            color_code,
+        );
+        self.status_message = match std::fs::write(path, html) {
+            Ok(()) => format!("HTML へ書き出しました: {}", path.display()),
+            Err(err) => format!("HTML へ書き出せません: {err}"),
+        };
+    }
+
     pub(super) fn scroll_markdown_by(&mut self, delta_y: f32) {
         let view = &mut self.cur_slot_mut().markdown;
         view.scroll_y = (view.scroll_y + delta_y).clamp(0.0, view.max_scroll_y);
@@ -330,6 +472,10 @@ impl VzEditorApp {
             ""
         }
     }
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Markdown のリンク先が Markdown ファイル（`.md` / `.markdown`）ならそのパスを返す。

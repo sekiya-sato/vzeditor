@@ -352,6 +352,11 @@ impl VzEditorApp {
         self.key_macro.running.is_some()
     }
 
+    /// マクロの操作として処理しているところか。
+    pub(super) fn is_playing_macro(&self) -> bool {
+        self.key_macro.playing
+    }
+
     /// ダイアログ・メニューなどが開いていて、マクロを続けられない。
     fn macro_blocked(&self) -> bool {
         self.filer_modal.is_some()

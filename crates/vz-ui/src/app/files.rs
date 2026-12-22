@@ -447,11 +447,18 @@ impl VzEditorApp {
         }
         // 届いた、または送り手が無くなった
         self.pending_dialog = None;
+        let html_export = self.html_export.take();
         let Ok(res) = result else {
             return;
         };
         match res {
-            DialogResult::SavePath(Some(path)) => self.perform_save(path),
+            DialogResult::SavePath(Some(path)) => match html_export {
+                Some((tab_id, _)) => self.export_html(tab_id, &path),
+                None => self.perform_save(path),
+            },
+            DialogResult::SavePath(None) if html_export.is_some() => {
+                self.status_message = "HTML の書き出しをキャンセルしました".into();
+            }
             DialogResult::SavePath(None) => {
                 self.status_message = if self.quit_after_save {
                     "保存をキャンセルしたため終了を中止しました".to_string()
@@ -478,10 +485,10 @@ impl VzEditorApp {
                 self.open_project(dir);
             }
             DialogResult::Unavailable { is_save } => {
-                let initial = self
-                    .cur_buf()
-                    .file_path
+                let initial = html_export
                     .as_ref()
+                    .map(|(_, path)| path)
+                    .or(self.cur_buf().file_path.as_ref())
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| {
                         std::env::current_dir()
@@ -490,6 +497,7 @@ impl VzEditorApp {
                     });
                 self.inline_prompt = Some(InlinePathPrompt {
                     is_save,
+                    html_tab: html_export.map(|(tab_id, _)| tab_id),
                     path_input: initial,
                     just_opened: true,
                 });

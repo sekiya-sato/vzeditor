@@ -1020,3 +1020,233 @@ fn test_markdown_heading_links_scroll_to_heading() {
     assert_eq!(app.cur_slot().markdown.scroll_y, 0.0);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Markdown ビューの 1 フレーム。マウスの操作などを渡せる
+fn md_frame(app: &mut VzEditorApp, ctx: &egui::Context, time: f64, events: Vec<egui::Event>) {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(900.0, 600.0),
+        )),
+        time: Some(time),
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| app.render_markdown_canvas(ctx));
+}
+
+fn markdown_app(text: &str) -> VzEditorApp {
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_text(text))];
+    app.cur_slot_mut().markdown.visible = true;
+    app
+}
+
+/// ビューのまま表示した文字を検索し、見えていない一致・横に長いコードと表の中までスクロールする
+#[test]
+fn test_markdown_view_search_scrolls_to_hits() {
+    let filler = "本文\n\n".repeat(200);
+    let table: String = (0..300).map(|i| format!("| r{i} | x |\n")).collect();
+    let mut app = markdown_app(&format!(
+        "# 先頭\n\n**目**印 1\n\n{filler}| a | b |\n|---|---|\n{table}\n{filler}```text\n{}目印 2\n```\n",
+        "x ".repeat(400)
+    ));
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut settle = |app: &mut VzEditorApp| {
+        for _ in 0..6 {
+            time += 0.1;
+            md_frame(app, &ctx, time, Vec::new());
+        }
+    };
+    settle(&mut app);
+    let selected = |app: &VzEditorApp| app.markdown_selected_text().unwrap_or_default();
+
+    app.open_search_dialog(SearchDialog::Find);
+    app.search.query = "目印".into();
+    app.repeat_search(false);
+    settle(&mut app);
+    // 書式の境目をまたいでも、表示した文字で一致する
+    assert!(app.is_markdown_view());
+    assert_eq!(selected(&app), "目印");
+    assert_eq!(app.cur_slot().markdown.scroll_y, 0.0);
+
+    app.repeat_search(false);
+    settle(&mut app);
+    let view = &app.cur_slot().markdown;
+    assert!(view.scroll_y > view.max_scroll_y - 600.0);
+    assert_eq!(view.jump, None);
+
+    app.search.query = "r250".into();
+    app.repeat_search(true);
+    settle(&mut app);
+    let row = app.cur_slot().markdown.scroll_y;
+    app.search.query = "r10".into();
+    app.repeat_search(true);
+    settle(&mut app);
+    assert_eq!(selected(&app), "r10");
+    let first = app.cur_slot().markdown.scroll_y;
+    assert!(row - first > 3000.0, "{first} {row}");
+
+    app.search.query = "無い語".into();
+    app.repeat_search(false);
+    assert!(app.status_message.contains("見つかりません"));
+    assert!(app.is_markdown_view());
+
+    // 置換のダイアログでは、これまでどおり編集画面で探す
+    app.search.close();
+    app.open_search_dialog(SearchDialog::Replace);
+    app.search.query = "r10".into();
+    app.repeat_search(false);
+    assert!(!app.is_markdown_view());
+    assert_eq!(app.cur_buf().selected_text().as_deref(), Some("r10"));
+}
+
+/// ドラッグ・ダブルクリックで選択してコピーし、Esc で解除する。選択が無ければ全文をコピーする
+#[test]
+fn test_markdown_view_selection_copy() {
+    let source = "abc def\n\nghi **jkl**";
+    let mut app = markdown_app(source);
+    let ctx = egui::Context::default();
+    md_frame(&mut app, &ctx, 0.0, Vec::new());
+    md_frame(&mut app, &ctx, 0.1, Vec::new());
+    let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    app.sakura_copy();
+    assert_eq!(app.clipboard_out.as_deref(), Some(source));
+
+    // 余白から余白まで引くと、間の文字がすべて入る
+    let (from, to) = (egui::pos2(5.0, 25.0), egui::pos2(880.0, 500.0));
+    md_frame(
+        &mut app,
+        &ctx,
+        1.0,
+        vec![egui::Event::PointerMoved(from), button(from, true)],
+    );
+    md_frame(&mut app, &ctx, 1.1, vec![egui::Event::PointerMoved(to)]);
+    md_frame(&mut app, &ctx, 1.2, Vec::new());
+    md_frame(&mut app, &ctx, 1.3, vec![button(to, false)]);
+    md_frame(&mut app, &ctx, 1.4, Vec::new());
+    app.sakura_copy();
+    assert_eq!(app.clipboard_out.as_deref(), Some("abc def\n\nghi jkl"));
+
+    app.handle_sakura_key(egui::Key::Escape, egui::Modifiers::NONE, true);
+    assert!(!app.markdown_has_selection());
+    assert_eq!(app.mode, AppMode::Editor);
+
+    let word = egui::pos2(40.0, 25.0);
+    for i in 0..2 {
+        let time = 3.0 + f64::from(i) * 0.1;
+        md_frame(
+            &mut app,
+            &ctx,
+            time,
+            vec![egui::Event::PointerMoved(word), button(word, true)],
+        );
+        md_frame(&mut app, &ctx, time + 0.05, vec![button(word, false)]);
+    }
+    assert_eq!(app.markdown_selected_text().as_deref(), Some("abc"));
+
+    app.handle_sakura_key(egui::Key::A, egui::Modifiers::CTRL, true);
+    assert_eq!(
+        app.markdown_selected_text().as_deref(),
+        Some("abc def\n\nghi jkl")
+    );
+    // 文書が変われば、古い選択は残さない
+    app.cur_buf_mut().insert_text("x");
+    md_frame(&mut app, &ctx, 5.0, Vec::new());
+    assert!(!app.markdown_has_selection());
+}
+
+/// 段落の途中から表のセルまで、上下どちらへ引いても同じ範囲になる
+#[test]
+fn test_markdown_view_drag_between_blocks() {
+    let mut app = markdown_app("abc def\n\n- item\n\n|h1|h2|\n|--|-:|\n|x y|z w|\n\nend");
+    let ctx = egui::Context::default();
+    md_frame(&mut app, &ctx, 0.0, Vec::new());
+    md_frame(&mut app, &ctx, 0.1, Vec::new());
+    // 描いた文字の位置から、押す点と離す点を決める
+    let find = |app: &mut VzEditorApp, label: &str| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let full = ctx.run(input, |ctx| app.render_markdown_canvas(ctx));
+        full.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let from = find(&mut app, "abc def").center();
+    let to = find(&mut app, "x y").right_center() + egui::vec2(30.0, 0.0);
+    for (from, to, time) in [(from, to, 1.0), (to, from, 3.0)] {
+        let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        md_frame(
+            &mut app,
+            &ctx,
+            time,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        for step in 1..=5 {
+            let pos = from + (to - from) * (step as f32 / 5.0);
+            let events = vec![egui::Event::PointerMoved(pos)];
+            md_frame(&mut app, &ctx, time + 0.1 * f64::from(step), events);
+        }
+        md_frame(&mut app, &ctx, time + 0.6, vec![button(to, false)]);
+        let text = app.markdown_selected_text().unwrap();
+        let (head, rest) = text.split_once('\n').unwrap();
+        assert!(
+            "abc def".ends_with(head) && (3..=4).contains(&head.len()),
+            "{text}"
+        );
+        assert_eq!(rest, "\nitem\n\nh1\th2\nx y");
+    }
+}
+
+#[test]
+fn test_markdown_html_export_writes_current_text() {
+    let dir = fresh_test_dir("vz_md_export");
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("a.md");
+    fs::write(&source, "# 題\n\n本文\n").unwrap();
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_file(&source).unwrap())];
+    app.cur_buf_mut().set_cursor(2, 2);
+    app.cur_buf_mut().insert_text("を編集中");
+    assert!(app.can_export_html());
+    let tab_id = app.cur_slot().tab_id;
+
+    let (send, receive) = std::sync::mpsc::channel();
+    app.pending_dialog = Some(receive);
+    app.html_export = Some((tab_id, dir.join("a.html")));
+    send.send(DialogResult::SavePath(Some(dir.join("a.html"))))
+        .unwrap();
+    app.poll_dialog();
+    let html = fs::read_to_string(dir.join("a.html")).unwrap();
+    assert!(html.contains("<title>題</title>"), "{html}");
+    assert!(html.contains("<p>本文を編集中</p>"), "{html}");
+    assert!(app.html_export.is_none());
+    assert!(app.cur_buf().dirty, "本文は保存しない");
+    assert_eq!(app.cur_buf().file_path.as_deref(), Some(source.as_path()));
+
+    // 開いている Markdown は上書きしない
+    app.export_html(tab_id, &source);
+    assert_eq!(fs::read_to_string(&source).unwrap(), "# 題\n\n本文\n");
+    assert!(app.status_message.contains("書き出せません"));
+    let _ = fs::remove_dir_all(&dir);
+}

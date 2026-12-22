@@ -233,6 +233,8 @@ enum MenuAction {
     SaveWithEncoding,
     /// 印刷（Ctrl+P。確認ダイアログを出す）
     Print,
+    /// Markdown を HTML ファイルに書き出す（キーの割り当てなし）
+    ExportHtml,
     CloseBuffer,
     /// ファイル→最近使ったファイル（履歴の位置）
     OpenRecentFile(usize),
@@ -348,6 +350,8 @@ enum MenuEntry {
 #[derive(Debug, Clone)]
 struct InlinePathPrompt {
     is_save: bool,
+    /// HTML の書き出し先なら、書き出すタブの tab_id
+    html_tab: Option<usize>,
     path_input: String,
     just_opened: bool,
 }
@@ -546,6 +550,8 @@ pub struct VzEditorApp {
     /// About が前のフレームから表示中か。開いたフレームのクリック（メニュー操作）で閉じないための判定。
     about_click_armed: bool,
     pending_dialog: Option<Receiver<DialogResult>>,
+    /// pending_dialog が HTML の書き出し先を尋ねているときの、タブの tab_id と最初のパス
+    html_export: Option<(usize, PathBuf)>,
     inline_prompt: Option<InlinePathPrompt>,
     filer_modal: Option<FilerModal>,
     search: SearchState,
@@ -732,6 +738,7 @@ impl VzEditorApp {
             show_about: false,
             about_click_armed: false,
             pending_dialog: None,
+            html_export: None,
             inline_prompt: None,
             filer_modal: None,
             search: SearchState::default(),

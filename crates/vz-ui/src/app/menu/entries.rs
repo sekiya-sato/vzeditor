@@ -71,6 +71,12 @@ impl VzEditorApp {
                     action: MenuAction::Print,
                     enabled: in_editor,
                 },
+                MenuEntry::Item {
+                    label: "Markdown を HTML へ書き出し...",
+                    shortcut: "",
+                    action: MenuAction::ExportHtml,
+                    enabled: self.can_export_html(),
+                },
                 MenuEntry::Separator,
                 MenuEntry::Submenu {
                     label: "最近使ったファイル",
@@ -142,7 +148,7 @@ impl VzEditorApp {
                     enabled: can_edit,
                 },
                 MenuEntry::Item {
-                    label: if in_md_view {
+                    label: if in_md_view && !self.markdown_has_selection() {
                         "コピー (全文)"
                     } else {
                         "コピー"
@@ -167,7 +173,7 @@ impl VzEditorApp {
                     label: "すべて選択",
                     shortcut: "Ctrl+A",
                     action: MenuAction::SelectAll,
-                    enabled: can_edit,
+                    enabled: in_editor,
                 },
                 MenuEntry::Separator,
                 MenuEntry::Item {

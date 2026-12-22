@@ -72,6 +72,11 @@ pub fn parse_markdown(lines: &[String]) -> Vec<MdBlock> {
     let mut i = 0usize;
     let total = lines.len();
 
+    if let Some((table, end)) = parse_front_matter(lines) {
+        blocks.push(table);
+        i = end;
+    }
+
     while i < total {
         let raw = &lines[i];
         let trimmed = raw.trim();
@@ -276,6 +281,64 @@ pub fn parse_markdown(lines: &[String]) -> Vec<MdBlock> {
     }
 
     blocks
+}
+
+/// 文書の先頭にある YAML フロントマター（`---` から `---` か `...` まで）を、項目と値の表にする。
+/// 戻り値は表と、本文の始まる行。`項目: 値` で始まらなければフロントマターとみなさない。
+fn parse_front_matter(lines: &[String]) -> Option<(MdBlock, usize)> {
+    if lines.first()?.trim_end() != "---" {
+        return None;
+    }
+    let mut rows: Vec<(String, Vec<String>)> = Vec::new();
+    let mut end = None;
+    for (i, line) in lines.iter().enumerate().skip(1) {
+        let line = line.trim_end();
+        if line == "---" || line == "..." {
+            end = Some(i + 1);
+            break;
+        }
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // 字下げした行と `- 値` は前の項目の続き
+        if line.starts_with([' ', '\t', '-']) {
+            let (_, values) = rows.last_mut()?;
+            values.push(yaml_text(line.trim_start().trim_start_matches("- ")));
+            continue;
+        }
+        let (key, value) = line.split_once(':')?;
+        if !value.is_empty() && !value.starts_with([' ', '\t']) {
+            return None;
+        }
+        let value = value.trim();
+        // 複数行の値の記号は表示しない
+        let values = if value.is_empty() || matches!(value, "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+            Vec::new()
+        } else {
+            vec![yaml_text(value)]
+        };
+        rows.push((yaml_text(key.trim()), values));
+    }
+    let end = end.filter(|_| !rows.is_empty())?;
+    let cell = |text: String| vec![MdInline::Text(text)];
+    let table = MdBlock::Table {
+        headers: vec![cell("項目".into()), cell("値".into())],
+        aligns: vec![MdAlign::Left; 2],
+        rows: rows
+            .into_iter()
+            .map(|(key, values)| vec![cell(key), cell(values.join(", "))])
+            .collect(),
+    };
+    Some((table, end))
+}
+
+/// 全体を囲む引用符を外す。
+fn yaml_text(value: &str) -> String {
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(value)
+        .to_string()
 }
 
 /// リストの項目 `lines[*i]`（本文 `content`）と、字下げした続きの行を読む。`*i` は次の行へ進む。
@@ -1293,5 +1356,39 @@ fn main() {
             parse_inlines("`https://a.com`"),
             vec![MdInline::Code("https://a.com".into())]
         );
+    }
+
+    #[test]
+    fn test_front_matter_becomes_a_table() {
+        let blocks = parse_markdown(&to_lines(
+            "---\ntitle: \"題: 名\"\n# 注釈\ntags:\n  - a\n  - b\nurl: https://x.jp\ntext: |\n  一\n  二\n---\n# 本文",
+        ));
+        assert_eq!(blocks.len(), 2);
+        let MdBlock::Table { rows, .. } = &blocks[0] else {
+            panic!("{blocks:?}");
+        };
+        let row = |key: &str, value: &str| vec![vec![text(key)], vec![text(value)]];
+        assert_eq!(
+            *rows,
+            [
+                row("title", "題: 名"),
+                row("tags", "a, b"),
+                row("url", "https://x.jp"),
+                row("text", "一, 二")
+            ]
+        );
+        assert!(matches!(blocks[1], MdBlock::Heading { level: 1, .. }));
+        // 罫線で始まる文書・閉じていないもの・先頭以外はフロントマターではない
+        for body in [
+            "---\n本文です\n---\nx",
+            "---\na: b\nx",
+            "x\n\n---\na: b\n---",
+        ] {
+            let blocks = parse_markdown(&to_lines(body));
+            assert!(
+                !blocks.iter().any(|b| matches!(b, MdBlock::Table { .. })),
+                "{body}"
+            );
+        }
     }
 }
