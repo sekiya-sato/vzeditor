@@ -597,6 +597,43 @@ pub fn parse_inlines(input: &str) -> Vec<MdInline> {
     parse_inlines_with(input, true)
 }
 
+type WrapInlines = fn(Vec<MdInline>) -> MdInline;
+
+/// 前後を同じ記号で囲む装飾（長い記号から調べる）
+const STYLED: [(&str, WrapInlines); 4] = [
+    ("***", MdInline::BoldItalic),
+    ("**", MdInline::Bold),
+    ("__", MdInline::Bold),
+    ("~~", MdInline::Strikethrough),
+];
+
+/// 閉じる記号がこの先に無いと分かった記号。閉じない記号が続く長い行で、行末までの検索を
+/// 繰り返さない。リンクなど記号の区切り方が検索と違うものを読んだら `clear` する。
+#[derive(Default)]
+struct Unclosed(Vec<&'static str>);
+
+impl Unclosed {
+    fn find(
+        &mut self,
+        s: &str,
+        delim: &'static str,
+        find: fn(&str, &str) -> Option<usize>,
+    ) -> Option<usize> {
+        if self.0.contains(&delim) {
+            return None;
+        }
+        let end = find(s, delim);
+        if end.is_none() {
+            self.0.push(delim);
+        }
+        end
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// `bare_urls` は裸の URL をリンクにするか（リンクの文字の中ではしない）。
 fn parse_inlines_with(input: &str, bare_urls: bool) -> Vec<MdInline> {
     let mut out = Vec::new();
@@ -604,6 +641,7 @@ fn parse_inlines_with(input: &str, bare_urls: bool) -> Vec<MdInline> {
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
+    let mut unclosed = Unclosed::default();
 
     let flush_buf = |buf: &mut String, out: &mut Vec<MdInline>| {
         if !buf.is_empty() {
@@ -644,6 +682,7 @@ fn parse_inlines_with(input: &str, bare_urls: bool) -> Vec<MdInline> {
                     url: url.to_string(),
                 });
                 i = next_i;
+                unclosed.clear();
                 continue;
             }
         }
@@ -657,6 +696,7 @@ fn parse_inlines_with(input: &str, bare_urls: bool) -> Vec<MdInline> {
                     url: url.to_string(),
                 });
                 i = next_i;
+                unclosed.clear();
                 continue;
             }
         }
@@ -664,6 +704,7 @@ fn parse_inlines_with(input: &str, bare_urls: bool) -> Vec<MdInline> {
         // HTML コメントは表示しない
         if let Some(n) = comment_len(&input[i..]) {
             i += n;
+            unclosed.clear();
             continue;
         }
 
@@ -680,6 +721,7 @@ fn parse_inlines_with(input: &str, bare_urls: bool) -> Vec<MdInline> {
                             url: url.to_string(),
                         });
                         i = i + 1 + end + 1;
+                        unclosed.clear();
                         continue;
                     }
                 }
@@ -701,63 +743,33 @@ fn parse_inlines_with(input: &str, bare_urls: bool) -> Vec<MdInline> {
                     url: url.to_string(),
                 });
                 i += len;
+                unclosed.clear();
                 continue;
             }
         }
 
-        // 6. Bold+Italic ***...***
-        if input[i..].starts_with("***") {
-            if let Some(rel_end) = find_closing_delim(&input[i + 3..], "***") {
-                if rel_end > 0 {
-                    flush_buf(&mut buf, &mut out);
-                    let inner = &input[i + 3..i + 3 + rel_end];
-                    out.push(MdInline::BoldItalic(parse_inlines_with(inner, bare_urls)));
-                    i = i + 3 + rel_end + 3;
-                    continue;
+        // 6. ***太字斜体***・**太字**・__太字__・~~打ち消し~~
+        let styled = STYLED.iter().find_map(|&(delim, wrap)| {
+            let inner = input[i..].strip_prefix(delim)?;
+            let end = if delim == "__" {
+                if !is_word_boundary_before(input, i) {
+                    return None;
                 }
-            }
+                unclosed.find(inner, delim, find_closing_underscore_delim)
+            } else {
+                unclosed.find(inner, delim, find_closing_delim)
+            };
+            let end = end.filter(|&end| end > 0)?;
+            Some((wrap, &inner[..end], delim.len() * 2 + end))
+        });
+        if let Some((wrap, inner, len)) = styled {
+            flush_buf(&mut buf, &mut out);
+            out.push(wrap(parse_inlines_with(inner, bare_urls)));
+            i += len;
+            continue;
         }
 
-        // 7. Bold **...** or __...__
-        if input[i..].starts_with("**") {
-            if let Some(rel_end) = find_closing_delim(&input[i + 2..], "**") {
-                if rel_end > 0 {
-                    flush_buf(&mut buf, &mut out);
-                    let inner = &input[i + 2..i + 2 + rel_end];
-                    out.push(MdInline::Bold(parse_inlines_with(inner, bare_urls)));
-                    i = i + 2 + rel_end + 2;
-                    continue;
-                }
-            }
-        }
-        if input[i..].starts_with("__") && is_word_boundary_before(input, i) {
-            if let Some(rel_end) = find_closing_underscore_delim(&input[i + 2..], "__") {
-                if rel_end > 0 {
-                    flush_buf(&mut buf, &mut out);
-                    let inner = &input[i + 2..i + 2 + rel_end];
-                    out.push(MdInline::Bold(parse_inlines_with(inner, bare_urls)));
-                    i = i + 2 + rel_end + 2;
-                    continue;
-                }
-            }
-        }
-
-        // 8. Strikethrough ~~...~~
-        if input[i..].starts_with("~~") {
-            if let Some(rel_end) = find_closing_delim(&input[i + 2..], "~~") {
-                if rel_end > 0 {
-                    flush_buf(&mut buf, &mut out);
-                    let inner = &input[i + 2..i + 2 + rel_end];
-                    out.push(MdInline::Strikethrough(parse_inlines_with(
-                        inner, bare_urls,
-                    )));
-                    i = i + 2 + rel_end + 2;
-                    continue;
-                }
-            }
-        }
-
-        // 9. Italic *...* or _..._
+        // 7. Italic *...* or _..._
         if bytes[i] == b'*' && !input[i..].starts_with("**") {
             if let Some(rel_end) = find_closing_single_star(&input[i + 1..]) {
                 if rel_end > 0 {
@@ -772,7 +784,9 @@ fn parse_inlines_with(input: &str, bare_urls: bool) -> Vec<MdInline> {
             }
         }
         if bytes[i] == b'_' && !input[i..].starts_with("__") && is_word_boundary_before(input, i) {
-            if let Some(rel_end) = find_closing_underscore_delim(&input[i + 1..], "_") {
+            if let Some(rel_end) =
+                unclosed.find(&input[i + 1..], "_", find_closing_underscore_delim)
+            {
                 if rel_end > 0 {
                     let inner = &input[i + 1..i + 1 + rel_end];
                     if !inner.starts_with(' ') && !inner.ends_with(' ') {
@@ -1001,6 +1015,36 @@ mod tests {
 
     fn to_lines(s: &str) -> Vec<String> {
         s.lines().map(String::from).collect()
+    }
+
+    /// 閉じない記号が続いても後ろの装飾を読み、リンクの中の記号で読み違えない
+    #[test]
+    fn unclosed_marks_do_not_hide_later_styles() {
+        let text = |s: &str| MdInline::Text(s.to_string());
+        assert_eq!(
+            parse_inlines("_a __b ~~c **d** `_` _e"),
+            [
+                text("_a __b ~~c "),
+                MdInline::Bold(vec![text("d")]),
+                text(" "),
+                MdInline::Code("_".into()),
+                text(" _e"),
+            ]
+        );
+        // リンク先の ` は後ろの ` と組にならず、間の _c_ は斜体になる
+        assert_eq!(
+            parse_inlines("_a [x](u`v) _c_ `"),
+            [
+                text("_a "),
+                MdInline::Link {
+                    label: vec![text("x")],
+                    url: "u`v".into(),
+                },
+                text(" "),
+                MdInline::Italic(vec![text("c")]),
+                text(" `"),
+            ]
+        );
     }
 
     #[test]

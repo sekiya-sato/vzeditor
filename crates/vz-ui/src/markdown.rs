@@ -5,6 +5,7 @@ mod images;
 mod parser;
 mod print;
 mod render;
+mod table;
 mod text;
 
 pub use headings::{collect_headings, find_heading, MdHeading};

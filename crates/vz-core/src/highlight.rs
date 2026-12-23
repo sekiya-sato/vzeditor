@@ -593,7 +593,6 @@ mod tests {
         }
     }
 
-    /// 待ちの間は、ワーカーが結果を返すたびに waker が呼ばれ、それを待って進めれば完了する
     #[test]
     fn code_block_is_highlighted_across_lines() {
         assert_eq!(code_syntax("Rust,ignore"), Some("rs"));
@@ -615,6 +614,7 @@ mod tests {
         assert!(text(HighlightKind::Keyword).contains(&"fn"));
     }
 
+    /// 待ちの間は、ワーカーが結果を返すたびに waker が呼ばれ、それを待って進めれば完了する
     #[test]
     fn waker_is_called_whenever_the_worker_replies() {
         let text = "fn main() {\n    let s = \"猫\";\n}\n".repeat(300);

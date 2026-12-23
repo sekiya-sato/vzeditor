@@ -9,6 +9,8 @@ mod filer_keys;
 mod files_history;
 #[path = "../../../benches/support/highlight_interaction.rs"]
 mod highlight_interaction;
+#[path = "../../../benches/support/markdown_interaction.rs"]
+mod markdown_interaction;
 mod printing;
 mod project_mode;
 mod script_macros;

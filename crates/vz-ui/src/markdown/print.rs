@@ -5,6 +5,7 @@
 
 use super::code::{append_code, print_spans};
 use super::render::*;
+use super::table::cell_halign;
 use super::{MdAlign, MdBlock, MdInline};
 use crate::app::theme::syntax_color;
 use eframe::egui::{

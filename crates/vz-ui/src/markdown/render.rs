@@ -1,13 +1,16 @@
 use super::code::append_code;
 use super::images::{image_only, MdImageCache};
+use super::table::paint_table;
 use super::text::{MdText, TextPainter};
-use super::{MdAlert, MdAlign, MdBlock, MdInline, MdViewCache};
+use super::{MdAlert, MdBlock, MdInline, MdViewCache};
 use eframe::egui::{
     self, text::LayoutJob, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Stroke,
-    StrokeKind, TextFormat, Vec2,
+    TextFormat, Vec2,
 };
+use std::collections::HashMap;
 use std::ops::Range;
 use vz_core::buffer::{TextBuffer, TextPos};
+use vz_core::highlight::HighlightSpan;
 use vz_core::search::SearchPattern;
 
 // --- VZ-Harmonized Markdown View Palette ---
@@ -79,6 +82,8 @@ pub struct MdLayoutCache {
     starts: Vec<f32>,
     /// starts の各位置での項目の間隔（表を描くと以降の縦の間隔が 0 になる）
     spacing: Vec<Vec2>,
+    /// 表のブロックごとの、行の高さ（見出し行から）
+    row_heights: HashMap<usize, Vec<f32>>,
     /// 測った位置と描いた位置が続けて食い違った回数
     mismatches: u8,
 }
@@ -109,6 +114,7 @@ impl MdLayoutCache {
         self.key = None;
         self.starts.clear();
         self.spacing.clear();
+        self.row_heights.clear();
     }
 
     /// 測った位置が使えるなら、ブロック idx から先で最初に見える（visible の範囲に
@@ -227,7 +233,7 @@ pub(super) fn ordered_marker_width(number: &str, font_size: f32) -> f32 {
 }
 
 /// 文字位置 idx にあるリンクの URL。
-fn link_at(links: &[(Range<usize>, String)], idx: usize) -> Option<&str> {
+pub(super) fn link_at(links: &[(Range<usize>, String)], idx: usize) -> Option<&str> {
     links
         .iter()
         .find(|(range, _)| range.contains(&idx))
@@ -377,6 +383,39 @@ fn append_inlines(
     }
 }
 
+fn link_sense(links: &[(Range<usize>, String)]) -> Sense {
+    if links.is_empty() {
+        Sense::hover()
+    } else {
+        Sense::click()
+    }
+}
+
+/// 文字（原点 origin）の中のリンクに、マウスの形・URL の表示・クリックを付ける。
+fn handle_links(
+    ui: &egui::Ui,
+    resp: egui::Response,
+    galley: &egui::Galley,
+    origin: Pos2,
+    links: &[(Range<usize>, String)],
+    texts: &mut TextPainter,
+) {
+    if links.is_empty() {
+        return;
+    }
+    let url = resp.hover_pos().and_then(|pointer| {
+        let idx = galley.cursor_from_pos(pointer - origin).ccursor.index;
+        link_at(links, idx)
+    });
+    if let Some(url) = url {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        if resp.clicked() {
+            texts.clicked_url = Some(url.to_string());
+        }
+        resp.on_hover_text(url);
+    }
+}
+
 /// Paint a wrapped rich-text galley with interactive hover/click detection for embedded links.
 fn paint_rich_inlines(
     ui: &mut egui::Ui,
@@ -387,31 +426,8 @@ fn paint_rich_inlines(
 ) {
     let (job, links) = build_inline_job(inlines, style, max_width);
     let galley = ui.fonts(|f| f.layout_job(job));
-    let size = galley.size();
-    let sense = if links.is_empty() {
-        Sense::hover()
-    } else {
-        Sense::click()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-
-    let hovered_url = if links.is_empty() {
-        None
-    } else {
-        resp.hover_pos().and_then(|pointer_pos| {
-            let cidx = galley.cursor_from_pos(pointer_pos - rect.min).ccursor.index;
-            link_at(&links, cidx)
-        })
-    };
-
-    if let Some(url) = hovered_url {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-        if resp.clicked() {
-            texts.clicked_url = Some(url.to_string());
-        }
-        resp.on_hover_text(url);
-    }
-
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), link_sense(&links));
+    handle_links(ui, resp, &galley, rect.min, &links, texts);
     texts.paint(ui, galley, rect.min, rect, style.color);
 }
 
@@ -450,6 +466,129 @@ fn paint_image(
     if !alt.is_empty() {
         resp.on_hover_text(alt);
     }
+}
+
+fn code_font_size(font_size: f32) -> f32 {
+    (font_size * 0.90).max(9.0)
+}
+
+/// コードブロックの枠・言語名・コードを描く。
+fn paint_code_block(
+    ui: &mut egui::Ui,
+    scroll: egui::ScrollArea,
+    (lang, code): (&str, &str),
+    spans: &[HighlightSpan],
+    font_size: f32,
+    content_max_w: f32,
+    texts: &mut TextPainter,
+) {
+    let code_font_size = code_font_size(font_size);
+    egui::Frame::NONE
+        .fill(MD_CODE_BLOCK_BG)
+        .stroke(Stroke::new(1.0_f32, MD_CODE_BLOCK_BORDER))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(egui::Margin::symmetric(
+            (font_size * 0.75).round() as i8,
+            (font_size * 0.55).round() as i8,
+        ))
+        .show(ui, |ui| {
+            ui.set_min_width((content_max_w - font_size * 1.5).max(120.0));
+            if !lang.is_empty() {
+                ui.horizontal(|ui| {
+                    egui::Frame::NONE
+                        .fill(MD_CODE_LANG_BG)
+                        .corner_radius(CornerRadius::same(2))
+                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(lang)
+                                    .font(FontId::monospace((code_font_size * 0.82).max(8.5)))
+                                    .color(MD_CODE_LANG_FG),
+                            );
+                        });
+                });
+                ui.add_space(4.0);
+            }
+            scroll.show(ui, |ui| {
+                // 折り返すと高さが幅で変わるので、横スクロールで見せる
+                let mut job = LayoutJob::default();
+                append_code(&mut job, code, spans, code_font_size);
+                job.wrap.max_width = f32::INFINITY;
+                let galley = ui.fonts(|f| f.layout_job(job));
+                let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                texts.paint(ui, galley, rect.min, rect, MD_TEXT_BODY);
+                scroll_to_hit(ui, texts);
+            });
+        });
+}
+
+/// リストの項目を、記号（と欄の幅）を左に付けて描く。
+fn paint_list_item(
+    ui: &mut egui::Ui,
+    indent: usize,
+    (marker, marker_w): (egui::RichText, f32),
+    inlines: &[MdInline],
+    font_size: f32,
+    content_max_w: f32,
+    texts: &mut TextPainter,
+) {
+    let indent_px = indent as f32 * (font_size * 1.35);
+    let text_w = (content_max_w - indent_px - marker_w).max(80.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if indent_px > 0.0 {
+            ui.add_space(indent_px);
+        }
+        ui.allocate_ui_with_layout(
+            Vec2::new(marker_w, font_size * 1.3),
+            egui::Layout::left_to_right(egui::Align::TOP),
+            |ui| ui.label(marker),
+        );
+        let style = InlineStyle::plain(font_size, MD_TEXT_BODY);
+        paint_rich_inlines(ui, inlines, style, text_w, texts);
+    });
+    ui.add_space(font_size * 0.28);
+}
+
+/// 引用・注意書きを、背景と左の縦棒を付けて描く。
+fn paint_quote(
+    ui: &mut egui::Ui,
+    depth: usize,
+    alert: Option<MdAlert>,
+    inlines: &[MdInline],
+    font_size: f32,
+    content_max_w: f32,
+    texts: &mut TextPainter,
+) {
+    let extra_indent = (depth.saturating_sub(1) as f32) * font_size;
+    let bar_w = 3.5_f32;
+    let inner_pad_x = (font_size * 0.75).max(10.0);
+    let inner_pad_y = (font_size * 0.45).max(6.0);
+    let quote_w = (content_max_w - extra_indent - bar_w - inner_pad_x * 2.0).max(100.0);
+
+    let (job, links) = build_quote_job(alert, inlines, font_size, quote_w);
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let box_h = galley.size().y + inner_pad_y * 2.0;
+    let (outer_rect, resp) =
+        ui.allocate_exact_size(Vec2::new(content_max_w, box_h), link_sense(&links));
+
+    let box_rect = Rect::from_min_max(
+        Pos2::new(outer_rect.min.x + extra_indent, outer_rect.min.y),
+        outer_rect.max,
+    );
+    let text_origin = Pos2::new(
+        box_rect.min.x + bar_w + inner_pad_x,
+        box_rect.min.y + inner_pad_y,
+    );
+
+    handle_links(ui, resp, &galley, text_origin, &links, texts);
+    if ui.is_rect_visible(box_rect) {
+        let p = ui.painter();
+        p.rect_filled(box_rect, CornerRadius::same(2), MD_QUOTE_BG);
+        let bar_rect = Rect::from_min_size(box_rect.min, Vec2::new(bar_w, box_rect.height()));
+        p.rect_filled(bar_rect, CornerRadius::same(1), quote_bar_color(alert));
+    }
+    texts.paint(ui, galley, text_origin, box_rect, MD_QUOTE_TEXT);
 }
 
 /// Render parsed Markdown blocks into the current central panel with VZ-harmonized navy styling.
@@ -557,6 +696,9 @@ pub fn render_markdown_view(
                     && layout.key == Some(key)
                     && layout.starts.len() == blocks.len() + 1
                     && layout.spacing.len() == blocks.len() + 1;
+                if !measured {
+                    layout.row_heights.clear();
+                }
                 let clip = ui.clip_rect().y_range();
                 let visible = egui::Rangef::new(
                     clip.min - clip.span().max(1.0),
@@ -658,60 +800,29 @@ pub fn render_markdown_view(
                         }
 
                         MdBlock::CodeBlock { lang, code } => {
-                            let code_font_size = (font_size * 0.90).max(9.0);
                             // 全部描いて測るフレームでも、見える辺りのブロックだけ解析する
                             // （色は大きさに影響しない。高さは多めに見積もる）
                             let top = ui.cursor().min.y;
-                            let rough_h = (code.lines().count() + 4) as f32 * code_font_size * 2.0;
+                            let rough_h =
+                                (code.lines().count() + 4) as f32 * code_font_size(font_size) * 2.0;
                             let spans = if visible.intersects(egui::Rangef::new(top, top + rough_h))
                             {
                                 code_colors.spans(ui.ctx(), idx, lang, code)
                             } else {
                                 &[]
                             };
-                            egui::Frame::NONE
-                                .fill(MD_CODE_BLOCK_BG)
-                                .stroke(Stroke::new(1.0_f32, MD_CODE_BLOCK_BORDER))
-                                .corner_radius(CornerRadius::same(3))
-                                .inner_margin(egui::Margin::symmetric(
-                                    (font_size * 0.75).round() as i8,
-                                    (font_size * 0.55).round() as i8,
-                                ))
-                                .show(ui, |ui| {
-                                    ui.set_min_width((content_max_w - font_size * 1.5).max(120.0));
-                                    if !lang.is_empty() {
-                                        ui.horizontal(|ui| {
-                                            egui::Frame::NONE
-                                                .fill(MD_CODE_LANG_BG)
-                                                .corner_radius(CornerRadius::same(2))
-                                                .inner_margin(egui::Margin::symmetric(6, 1))
-                                                .show(ui, |ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(lang)
-                                                            .font(FontId::monospace(
-                                                                (code_font_size * 0.82).max(8.5),
-                                                            ))
-                                                            .color(MD_CODE_LANG_FG),
-                                                    );
-                                                });
-                                        });
-                                        ui.add_space(4.0);
-                                    }
-                                    egui::ScrollArea::horizontal()
-                                        .id_salt(("md_code", id_salt, idx))
-                                        .drag_to_scroll(touch)
-                                        .show(ui, |ui| {
-                                            // 折り返すと高さが幅で変わるので、横スクロールで見せる
-                                            let mut job = LayoutJob::default();
-                                            append_code(&mut job, code, spans, code_font_size);
-                                            job.wrap.max_width = f32::INFINITY;
-                                            let galley = ui.fonts(|f| f.layout_job(job));
-                                            let (rect, _) = ui
-                                                .allocate_exact_size(galley.size(), Sense::hover());
-                                            texts.paint(ui, galley, rect.min, rect, MD_TEXT_BODY);
-                                            scroll_to_hit(ui, &texts);
-                                        });
-                                });
+                            let scroll = egui::ScrollArea::horizontal()
+                                .id_salt(("md_code", id_salt, idx))
+                                .drag_to_scroll(touch);
+                            paint_code_block(
+                                ui,
+                                scroll,
+                                (lang, code),
+                                spans,
+                                font_size,
+                                content_max_w,
+                                &mut texts,
+                            );
                             ui.add_space(block_gap);
                         }
 
@@ -720,36 +831,20 @@ pub fn render_markdown_view(
                             task,
                             inlines,
                         } => {
-                            let indent_px = (*indent as f32) * (font_size * 1.35);
+                            let (marker, color) = bullet_marker(*task, *indent);
+                            let marker = egui::RichText::new(marker)
+                                .font(FontId::monospace(font_size))
+                                .color(color);
                             let marker_w = font_size * 1.35;
-                            let text_w = (content_max_w - indent_px - marker_w).max(80.0);
-
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                if indent_px > 0.0 {
-                                    ui.add_space(indent_px);
-                                }
-                                let (marker, color) = bullet_marker(*task, *indent);
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(marker_w, font_size * 1.3),
-                                    egui::Layout::left_to_right(egui::Align::TOP),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(marker)
-                                                .font(FontId::monospace(font_size))
-                                                .color(color),
-                                        );
-                                    },
-                                );
-                                paint_rich_inlines(
-                                    ui,
-                                    inlines,
-                                    InlineStyle::plain(font_size, MD_TEXT_BODY),
-                                    text_w,
-                                    &mut texts,
-                                );
-                            });
-                            ui.add_space(font_size * 0.28);
+                            paint_list_item(
+                                ui,
+                                *indent,
+                                (marker, marker_w),
+                                inlines,
+                                font_size,
+                                content_max_w,
+                                &mut texts,
+                            );
                         }
 
                         MdBlock::OrderedItem {
@@ -757,36 +852,20 @@ pub fn render_markdown_view(
                             number,
                             inlines,
                         } => {
-                            let indent_px = (*indent as f32) * (font_size * 1.35);
+                            let marker = egui::RichText::new(number)
+                                .font(FontId::monospace(font_size * 0.95))
+                                .strong()
+                                .color(MD_ORDERED_COLOR);
                             let marker_w = ordered_marker_width(number, font_size);
-                            let text_w = (content_max_w - indent_px - marker_w).max(80.0);
-
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = 0.0;
-                                if indent_px > 0.0 {
-                                    ui.add_space(indent_px);
-                                }
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(marker_w, font_size * 1.3),
-                                    egui::Layout::left_to_right(egui::Align::TOP),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(number)
-                                                .font(FontId::monospace(font_size * 0.95))
-                                                .strong()
-                                                .color(MD_ORDERED_COLOR),
-                                        );
-                                    },
-                                );
-                                paint_rich_inlines(
-                                    ui,
-                                    inlines,
-                                    InlineStyle::plain(font_size, MD_TEXT_BODY),
-                                    text_w,
-                                    &mut texts,
-                                );
-                            });
-                            ui.add_space(font_size * 0.28);
+                            paint_list_item(
+                                ui,
+                                *indent,
+                                (marker, marker_w),
+                                inlines,
+                                font_size,
+                                content_max_w,
+                                &mut texts,
+                            );
                         }
 
                         MdBlock::BlockQuote {
@@ -794,65 +873,15 @@ pub fn render_markdown_view(
                             alert,
                             inlines,
                         } => {
-                            let extra_indent = (depth.saturating_sub(1) as f32) * font_size;
-                            let bar_w = 3.5_f32;
-                            let inner_pad_x = (font_size * 0.75).max(10.0);
-                            let inner_pad_y = (font_size * 0.45).max(6.0);
-                            let quote_w =
-                                (content_max_w - extra_indent - bar_w - inner_pad_x * 2.0)
-                                    .max(100.0);
-
-                            let (job, links) = build_quote_job(*alert, inlines, font_size, quote_w);
-                            let galley = ui.fonts(|f| f.layout_job(job));
-                            let box_h = galley.size().y + inner_pad_y * 2.0;
-                            let total_w = content_max_w;
-
-                            let (outer_rect, resp) = ui.allocate_exact_size(
-                                Vec2::new(total_w, box_h),
-                                if links.is_empty() {
-                                    Sense::hover()
-                                } else {
-                                    Sense::click()
-                                },
+                            paint_quote(
+                                ui,
+                                *depth,
+                                *alert,
+                                inlines,
+                                font_size,
+                                content_max_w,
+                                &mut texts,
                             );
-
-                            let box_rect = Rect::from_min_max(
-                                Pos2::new(outer_rect.min.x + extra_indent, outer_rect.min.y),
-                                outer_rect.max,
-                            );
-                            let text_origin = Pos2::new(
-                                box_rect.min.x + bar_w + inner_pad_x,
-                                box_rect.min.y + inner_pad_y,
-                            );
-
-                            if !links.is_empty() {
-                                if let Some(ptr) = resp.hover_pos() {
-                                    let rel = ptr - text_origin;
-                                    let cidx = galley.cursor_from_pos(rel).ccursor.index;
-                                    if let Some(url) = link_at(&links, cidx) {
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                        if resp.clicked() {
-                                            texts.clicked_url = Some(url.to_string());
-                                        }
-                                        resp.on_hover_text(url);
-                                    }
-                                }
-                            }
-
-                            if ui.is_rect_visible(box_rect) {
-                                let p = ui.painter();
-                                p.rect_filled(box_rect, CornerRadius::same(2), MD_QUOTE_BG);
-                                let bar_rect = Rect::from_min_size(
-                                    box_rect.min,
-                                    Vec2::new(bar_w, box_rect.height()),
-                                );
-                                p.rect_filled(
-                                    bar_rect,
-                                    CornerRadius::same(1),
-                                    quote_bar_color(*alert),
-                                );
-                            }
-                            texts.paint(ui, galley, text_origin, box_rect, MD_QUOTE_TEXT);
                             ui.add_space(block_gap);
                         }
 
@@ -875,18 +904,19 @@ pub fn render_markdown_view(
                             rows,
                         } => {
                             ui.spacing_mut().item_spacing.y = 0.0;
+                            let row_heights = layout.row_heights.entry(idx).or_default();
                             // 列の多い表は本文より広くなる。以降のブロックの幅を広げないよう中に収める
                             egui::ScrollArea::horizontal()
                                 .id_salt(("md_table", id_salt, idx))
                                 .drag_to_scroll(touch)
                                 .show(ui, |ui| {
-                                    render_markdown_table(
+                                    paint_table(
                                         ui,
-                                        headers,
-                                        aligns,
+                                        (headers, aligns),
                                         rows,
                                         font_size,
                                         content_max_w,
+                                        row_heights,
                                         &mut texts,
                                     );
                                 });
@@ -1024,138 +1054,12 @@ fn select_by_mouse(
 }
 
 /// 横スクロールする枠の中で検索の一致を描いたら、見えるところまで横に送る。
-fn scroll_to_hit(ui: &egui::Ui, texts: &TextPainter) {
+pub(super) fn scroll_to_hit(ui: &egui::Ui, texts: &TextPainter) {
     if let Some((_, rect)) = texts.revealed.filter(|(block, _)| *block == texts.block) {
         ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
     }
 }
 
-/// 表の列 c の文字揃えと、揃える基準の位置（セルの内側の幅に対する割合）。
-pub(super) fn cell_halign(aligns: &[MdAlign], c: usize) -> (egui::Align, f32) {
-    match aligns.get(c).copied().unwrap_or_default() {
-        MdAlign::Left => (egui::Align::LEFT, 0.0),
-        MdAlign::Center => (egui::Align::Center, 0.5),
-        MdAlign::Right => (egui::Align::RIGHT, 1.0),
-    }
-}
-
-fn render_markdown_table(
-    ui: &mut egui::Ui,
-    headers: &[Vec<MdInline>],
-    aligns: &[MdAlign],
-    rows: &[Vec<Vec<MdInline>>],
-    font_size: f32,
-    max_width: f32,
-    texts: &mut TextPainter,
-) {
-    let col_count = headers.len().max(1);
-    let cell_font = (font_size * 0.90).max(9.0);
-    let pad_x = (font_size * 0.55).max(6.0);
-    let pad_y = (font_size * 0.35).max(4.0);
-    let col_w = (max_width / col_count as f32).max(80.0);
-    let inner_w = (col_w - pad_x * 2.0).max(40.0);
-
-    let paint_row = |ui: &mut egui::Ui,
-                     cells: &[Vec<MdInline>],
-                     bg: Color32,
-                     is_header: bool,
-                     texts: &mut TextPainter| {
-        let text_color = if is_header { MD_H2_COLOR } else { MD_TEXT_BODY };
-        let mut galleys = Vec::with_capacity(col_count);
-        let mut row_links = Vec::with_capacity(col_count);
-        let mut max_h = cell_font * 1.25;
-
-        for c in 0..col_count {
-            let cell_inlines = cells.get(c).map(|v| v.as_slice()).unwrap_or(&[]);
-            let (mut job, links) = build_inline_job(
-                cell_inlines,
-                InlineStyle {
-                    bold: is_header,
-                    ..InlineStyle::plain(cell_font, text_color)
-                },
-                inner_w,
-            );
-            job.halign = cell_halign(aligns, c).0;
-            let galley = ui.fonts(|f| f.layout_job(job));
-            max_h = max_h.max(galley.size().y);
-            galleys.push(galley);
-            row_links.push(links);
-        }
-
-        let row_h = max_h + pad_y * 2.0;
-        let has_any_link = row_links.iter().any(|l| !l.is_empty());
-        let (row_rect, resp) = ui.allocate_exact_size(
-            Vec2::new(col_w * col_count as f32, row_h),
-            if has_any_link {
-                Sense::click()
-            } else {
-                Sense::hover()
-            },
-        );
-
-        if ui.is_rect_visible(row_rect) {
-            let p = ui.painter();
-            p.rect(
-                row_rect,
-                CornerRadius::ZERO,
-                bg,
-                Stroke::new(1.0_f32, MD_TABLE_BORDER),
-                StrokeKind::Inside,
-            );
-        }
-        // 画面の外でも、検索の一致の位置は調べる
-        if ui.is_rect_visible(row_rect) || texts.wants_cells(col_count) {
-            let p = ui.painter();
-            for (c, galley) in galleys.into_iter().enumerate() {
-                let cell_x = row_rect.min.x + c as f32 * col_w;
-                if c > 0 {
-                    p.line_segment(
-                        [
-                            Pos2::new(cell_x, row_rect.min.y),
-                            Pos2::new(cell_x, row_rect.max.y),
-                        ],
-                        Stroke::new(1.0_f32, MD_TABLE_BORDER),
-                    );
-                }
-                let anchor_x = cell_x + pad_x + inner_w * cell_halign(aligns, c).1;
-                let text_pos = Pos2::new(anchor_x, row_rect.min.y + pad_y);
-
-                if !row_links[c].is_empty() {
-                    if let Some(ptr) = resp.hover_pos() {
-                        if ptr.x >= cell_x && ptr.x <= cell_x + col_w {
-                            let cidx = galley.cursor_from_pos(ptr - text_pos).ccursor.index;
-                            if let Some(url) = link_at(&row_links[c], cidx) {
-                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                if resp.clicked() {
-                                    texts.clicked_url = Some(url.to_string());
-                                }
-                            }
-                        }
-                    }
-                }
-
-                let cell_rect =
-                    Rect::from_min_size(Pos2::new(cell_x, row_rect.min.y), Vec2::new(col_w, row_h));
-                texts.paint(ui, galley, text_pos, cell_rect, text_color);
-                texts.line += 1;
-            }
-        } else {
-            texts.line += col_count;
-        }
-    };
-
-    texts.cell = true;
-    paint_row(ui, headers, MD_TABLE_HDR_BG, true, texts);
-    for (r_idx, row) in rows.iter().enumerate() {
-        let bg = if r_idx % 2 == 1 {
-            MD_TABLE_ROW_ALT_BG
-        } else {
-            Color32::TRANSPARENT
-        };
-        paint_row(ui, row, bg, false, texts);
-    }
-    scroll_to_hit(ui, texts);
-}
 #[cfg(test)]
 mod tests {
     use super::super::parse_markdown;
@@ -1234,6 +1138,57 @@ mod tests {
             }
         }
         assert!(max_scroll > 5000.0);
+    }
+
+    /// 大きい表で見えない行を飛ばしても、図形と高さは全部割り付けたときと同じ
+    #[test]
+    fn skipping_hidden_table_rows_paints_the_same_shapes() {
+        let mut lines = vec!["| 番号 | 名前 |".to_string(), "|---|:-:|".to_string()];
+        for i in 0..300 {
+            // 折り返して高さの違う行を混ぜる
+            let long = "折り返す長い説明。".repeat(if i % 7 == 0 { 20 } else { 1 });
+            lines.push(format!("| {i} | [{long}](https://example.com/{i}) |"));
+        }
+        lines.push("\n後ろの段落".to_string());
+        let blocks = parse_markdown(&lines);
+        let render = |ctx: &egui::Context, cache: &mut MdViewCache, scroll: f32| {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 600.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut max_scroll = 0.0;
+            let full = ctx.run(input, |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        let scroll = Some(scroll);
+                        max_scroll =
+                            render_markdown_view(ui, 0, &blocks, 16.0, scroll, None, cache)
+                                .max_scroll_y;
+                    });
+            });
+            let visible = |s: &egui::epaint::ClippedShape| {
+                let r = s.shape.visual_bounding_rect();
+                r.is_positive() && s.clip_rect.intersects(r) && screen.intersects(r)
+            };
+            let shapes: Vec<_> = full.shapes.into_iter().filter(visible).collect();
+            (shapes, max_scroll)
+        };
+        let (cached_ctx, full_ctx) = (egui::Context::default(), egui::Context::default());
+        let mut cached = MdViewCache::default();
+        render(&cached_ctx, &mut cached, 0.0);
+        let (_, max_scroll) = render(&full_ctx, &mut MdViewCache::default(), 0.0);
+        assert!(max_scroll > 5000.0);
+        for step in 0..=20 {
+            let scroll = max_scroll * step as f32 / 20.0;
+            render(&cached_ctx, &mut cached, scroll);
+            render(&full_ctx, &mut MdViewCache::default(), scroll);
+            let a = render(&cached_ctx, &mut cached, scroll);
+            let b = render(&full_ctx, &mut MdViewCache::default(), scroll);
+            assert_eq!(cached.layout.row_heights[&0].len(), 301, "step {step}");
+            assert!(a == b, "step {step}: 表示が違う");
+        }
     }
 
     /// 本文より広い表が画面の外にあっても、後ろのコードブロックの高さは変わらず、
