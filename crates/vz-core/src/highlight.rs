@@ -42,10 +42,27 @@ pub struct HighlightSpan {
 
 fn syntax_extension(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?;
-    ["rs", "cs", "md", "markdown", "json", "toml"]
-        .into_iter()
-        .find(|supported| ext.eq_ignore_ascii_case(supported))
-        .map(|ext| if ext == "markdown" { "md" } else { ext })
+    [
+        ("rs", "rs"),
+        ("cs", "cs"),
+        ("md", "md"),
+        ("markdown", "md"),
+        ("json", "json"),
+        ("toml", "toml"),
+        ("yaml", "yaml"),
+        ("yml", "yaml"),
+        ("sql", "sql"),
+        ("py", "py"),
+        ("pyw", "py"),
+        ("xml", "xml"),
+        ("xaml", "xml"),
+        ("csproj", "xml"),
+        ("props", "xml"),
+        ("targets", "xml"),
+    ]
+    .into_iter()
+    .find(|(supported, _)| ext.eq_ignore_ascii_case(supported))
+    .map(|(_, syntax)| syntax)
 }
 
 /// Markdown のコードブロックの言語名（```` ```rust ```` など）に対応する構文。対応しなければ None。
@@ -64,6 +81,13 @@ pub fn code_syntax(lang: &str) -> Option<&'static str> {
         ("toml", "toml"),
         ("markdown", "md"),
         ("md", "md"),
+        ("yaml", "yaml"),
+        ("yml", "yaml"),
+        ("sql", "sql"),
+        ("python", "py"),
+        ("py", "py"),
+        ("xml", "xml"),
+        ("xaml", "xml"),
     ]
     .into_iter()
     .find(|(alias, _)| name.eq_ignore_ascii_case(alias))
@@ -74,12 +98,8 @@ pub fn code_syntax(lang: &str) -> Option<&'static str> {
 /// 先頭からのバイト位置。解析エラーが起きた行以降は色を付けない。
 pub fn highlight_code(syntax: &str, code: &str) -> Vec<HighlightSpan> {
     let grammar = grammar();
-    let Some(syntax) = grammar.syntaxes.find_syntax_by_extension(syntax) else {
+    let Some(mut parser) = Parser::new(syntax, grammar) else {
         return Vec::new();
-    };
-    let mut parser = Parser {
-        state: ParseState::new(syntax),
-        scopes: ScopeStack::new(),
     };
     let mut out = Vec::new();
     let mut start = 0;
@@ -99,6 +119,7 @@ pub fn highlight_code(syntax: &str, code: &str) -> Vec<HighlightSpan> {
 struct Grammar {
     syntaxes: SyntaxSet,
     scopes: Vec<(Scope, HighlightKind)>,
+    xml_scopes: Vec<(Scope, HighlightKind)>,
     operator: Scope,
 }
 
@@ -113,7 +134,7 @@ impl Grammar {
         let mut builder = SyntaxSet::load_defaults_nonewlines().into_builder();
         builder.add(toml);
         use HighlightKind::*;
-        let scopes = [
+        let scopes: Vec<_> = [
             ("comment", Comment),
             ("string", String),
             ("markup.raw", String),
@@ -128,16 +149,28 @@ impl Grammar {
         .into_iter()
         .map(|(scope, kind)| (Scope::new(scope).expect("built-in scope"), kind))
         .collect();
+        let mut xml_scopes = scopes.clone();
+        xml_scopes.extend([
+            (
+                Scope::new("entity.name.tag").expect("built-in scope"),
+                Keyword,
+            ),
+            (
+                Scope::new("entity.other.attribute-name").expect("built-in scope"),
+                Type,
+            ),
+        ]);
         Self {
             syntaxes: builder.build(),
             scopes,
+            xml_scopes,
             operator: Scope::new("keyword.operator").expect("built-in scope"),
         }
     }
 
-    fn kind(&self, stack: &ScopeStack) -> Option<HighlightKind> {
+    fn kind(&self, stack: &ScopeStack, colors: &[(Scope, HighlightKind)]) -> Option<HighlightKind> {
         let stack = stack.as_slice();
-        self.scopes
+        colors
             .iter()
             .find(|(prefix, kind)| {
                 stack.iter().any(|scope| {
@@ -153,9 +186,24 @@ impl Grammar {
 struct Parser {
     state: ParseState,
     scopes: ScopeStack,
+    colors: &'static [(Scope, HighlightKind)],
 }
 
 impl Parser {
+    fn new(extension: &str, grammar: &'static Grammar) -> Option<Self> {
+        let syntax = grammar.syntaxes.find_syntax_by_extension(extension)?;
+        let colors = if extension == "xml" {
+            &grammar.xml_scopes
+        } else {
+            &grammar.scopes
+        };
+        Some(Self {
+            state: ParseState::new(syntax),
+            scopes: ScopeStack::new(),
+            colors,
+        })
+    }
+
     fn line(
         &mut self,
         line: &str,
@@ -180,7 +228,7 @@ impl Parser {
     }
 
     fn push_span(&self, spans: &mut Vec<HighlightSpan>, bytes: Range<usize>, grammar: &Grammar) {
-        let Some(kind) = grammar.kind(&self.scopes) else {
+        let Some(kind) = grammar.kind(&self.scopes, self.colors) else {
             return;
         };
         if let Some(last) = spans.last_mut() {
@@ -284,15 +332,12 @@ fn parse_document(
         }
     };
     let grammar = grammar();
-    let Some(syntax) = grammar.syntaxes.find_syntax_by_extension(extension) else {
+    let Some(parser) = Parser::new(extension, grammar) else {
         drop(progress);
         wake();
         return;
     };
-    let mut checkpoints = vec![Parser {
-        state: ParseState::new(syntax),
-        scopes: ScopeStack::new(),
-    }];
+    let mut checkpoints = vec![parser];
     let mut cursor: Option<(usize, Parser)> = None;
     while let Ok(work) = requests.recv() {
         let out = match work {
@@ -614,6 +659,48 @@ mod tests {
         assert!(text(HighlightKind::Keyword).contains(&"fn"));
     }
 
+    #[test]
+    fn added_markdown_languages_colorize_code_blocks() {
+        for (lang, syntax, text, word, kind) in [
+            (
+                "YAML",
+                "yaml",
+                "name: value # 日本語",
+                "# 日本語",
+                HighlightKind::Comment,
+            ),
+            ("yml", "yaml", "count: 42", "42", HighlightKind::Number),
+            ("sql", "sql", "SELECT 42;", "SELECT", HighlightKind::Keyword),
+            (
+                "Python",
+                "py",
+                "def example():",
+                "def",
+                HighlightKind::Keyword,
+            ),
+            ("py", "py", "# 日本語", "# 日本語", HighlightKind::Comment),
+            ("xml", "xml", "<Item />", "Item", HighlightKind::Keyword),
+            (
+                "xaml",
+                "xml",
+                "<TextBlock Label=\"猫\" />",
+                "Label",
+                HighlightKind::Type,
+            ),
+        ] {
+            assert_eq!(code_syntax(lang), Some(syntax));
+            let offset = text.find(word).unwrap();
+            assert!(
+                highlight_code(syntax, text).iter().any(|span| {
+                    span.kind == kind
+                        && span.bytes.start <= offset
+                        && span.bytes.end >= offset + word.len()
+                }),
+                "{lang}: {word}"
+            );
+        }
+    }
+
     /// 待ちの間は、ワーカーが結果を返すたびに waker が呼ばれ、それを待って進めれば完了する
     #[test]
     fn waker_is_called_whenever_the_worker_replies() {
@@ -666,6 +753,41 @@ mod tests {
             ),
             ("demo.json", "{\"猫\": 42}", "42", HighlightKind::Number),
             ("demo.toml", "key = true", "key", HighlightKind::Type),
+            (
+                "demo.YAML",
+                "name: value # 猫",
+                "# 猫",
+                HighlightKind::Comment,
+            ),
+            ("demo.yml", "count: 42", "42", HighlightKind::Number),
+            ("demo.sql", "SELECT 42;", "SELECT", HighlightKind::Keyword),
+            ("demo.py", "def example():", "def", HighlightKind::Keyword),
+            ("demo.pyw", "# 猫", "# 猫", HighlightKind::Comment),
+            ("demo.xml", "<Item />", "Item", HighlightKind::Keyword),
+            (
+                "demo.xaml",
+                "<TextBlock Text=\"猫\" />",
+                "\"猫\"",
+                HighlightKind::String,
+            ),
+            (
+                "demo.csproj",
+                "<Project Sdk=\"demo\">",
+                "Sdk",
+                HighlightKind::Type,
+            ),
+            (
+                "demo.props",
+                "<PropertyGroup />",
+                "PropertyGroup",
+                HighlightKind::Keyword,
+            ),
+            (
+                "demo.targets",
+                "<Target Name=\"Build\" />",
+                "Name",
+                HighlightKind::Type,
+            ),
         ] {
             let mut buffer = TextBuffer::from_text(text);
             buffer.file_path = Some(file.into());

@@ -130,4 +130,42 @@ fn main() {
         nearby,
         &warm_wake,
     );
+
+    for (extension, line) in [
+        ("yaml", "  item: 'value' # コメント"),
+        (
+            "sql",
+            "SELECT account_id, 'value' FROM accounts WHERE active = 1;",
+        ),
+        (
+            "py",
+            "def example(value: int = 42): return value  # コメント",
+        ),
+        ("xml", "<Item Name=\"猫\" Count=\"42\" />"),
+    ] {
+        let mut buffer = TextBuffer::from_lines(vec![line.to_owned(); 100_000]);
+        buffer.file_path = Some(format!("sample.{extension}").into());
+        let (mut cache, wake) = notified_cache();
+        measure(
+            &format!("{extension} initial viewport"),
+            &mut cache,
+            &buffer,
+            0..50,
+            &wake,
+        );
+        measure(
+            &format!("{extension} cold jump to end"),
+            &mut cache,
+            &buffer,
+            99_950..100_000,
+            &wake,
+        );
+        measure(
+            &format!("{extension} cached end"),
+            &mut cache,
+            &buffer,
+            99_950..100_000,
+            &wake,
+        );
+    }
 }
