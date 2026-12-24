@@ -2,7 +2,9 @@ use super::*;
 
 #[test]
 fn file_properties_show_disk_size_and_copy_path_or_name() {
-    let mut app = make_sakura_app("未保存の編集");
+    let mut app = make_sakura_app("未保存の編集\n2行目");
+    app.cur_buf_mut().encoding = TextEncoding::Utf8Bom;
+    app.cur_buf_mut().line_ending = "\r\n";
     let ctx = egui::Context::default();
     let enabled = |app: &VzEditorApp| {
         app.build_menu_entries(TopMenu::File).iter().any(|item| {
@@ -28,7 +30,10 @@ fn file_properties_show_disk_size_and_copy_path_or_name() {
     let Some(FilerModal::FileProperties { details, .. }) = &app.filer_modal else {
         panic!("プロパティが開かない");
     };
-    assert!(details.contains("3 バイト"));
+    assert!(details.contains("3バイト"));
+    assert!(details.contains("文字コード　UTF-8 BOM"));
+    assert!(details.contains("改行コード　CRLF"));
+    assert!(details.contains("行数　　　　2行"));
     assert!(details.contains("作成日時") && details.contains("修正日時"));
     let frame = |app: &mut VzEditorApp, events| {
         ctx.run(

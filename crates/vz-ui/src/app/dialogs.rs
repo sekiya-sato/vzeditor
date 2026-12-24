@@ -3,6 +3,23 @@
 use super::filer_view::filer_dir_label;
 use super::*;
 
+fn property_size(bytes: u64) -> String {
+    if bytes < 1000 {
+        return format!("{bytes}バイト");
+    }
+    let mut size = bytes as f64 / 1000.0;
+    let mut unit = 'K';
+    for next in ['M', 'G', 'T', 'P', 'E'] {
+        // 小数第1位で丸めて1000になる場合は次の単位で表示する。
+        if size < 999.95 {
+            break;
+        }
+        size /= 1000.0;
+        unit = next;
+    }
+    format!("{bytes}バイト ({size:.1}{unit})")
+}
+
 impl VzEditorApp {
     pub(super) fn render_help_overlay(&mut self, ctx: &egui::Context) {
         if !self.show_help {
@@ -345,7 +362,8 @@ impl VzEditorApp {
     }
 
     pub(super) fn open_file_properties(&mut self) {
-        let Some(file) = self.cur_buf().file_path.as_deref() else {
+        let buf = self.cur_buf();
+        let Some(file) = buf.file_path.as_deref() else {
             return;
         };
         let path = match std::path::absolute(file) {
@@ -355,7 +373,7 @@ impl VzEditorApp {
                 return;
             }
         };
-        let details = match path.metadata() {
+        let disk = match path.metadata() {
             Ok(meta) if meta.is_file() => {
                 let time = |value: std::io::Result<std::time::SystemTime>| match value {
                     Ok(t) => chrono::DateTime::<chrono::Local>::from(t)
@@ -364,8 +382,8 @@ impl VzEditorApp {
                     Err(_) => "取得不可".to_owned(),
                 };
                 format!(
-                    "サイズ　　{} バイト\n作成日時　{}\n修正日時　{}",
-                    meta.len(),
+                    "サイズ　　{}\n作成日時　{}\n修正日時　{}",
+                    property_size(meta.len()),
                     time(meta.created()),
                     time(meta.modified())
                 )
@@ -373,6 +391,16 @@ impl VzEditorApp {
             Ok(_) => "通常のファイルではありません".to_owned(),
             Err(err) => format!("ファイル情報を取得できません: {err}"),
         };
+        let lines = if buf.huge().is_some_and(|doc| doc.is_indexing()) {
+            "集計中".to_owned()
+        } else {
+            format!("{}行", buf.line_count())
+        };
+        let details = format!(
+            "{disk}\n文字コード　{}\n改行コード　{}\n行数　　　　{lines}",
+            buf.encoding,
+            line_ending_label(buf.line_ending)
+        );
         #[cfg(windows)]
         let path = vz_platform::shell::plain_path(&path);
         self.filer_modal = Some(FilerModal::FileProperties { path, details });
@@ -1410,7 +1438,17 @@ fn name_input_dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::help_column_widths;
+    use super::{help_column_widths, property_size};
+
+    #[test]
+    fn property_size_uses_decimal_units() {
+        assert_eq!(property_size(0), "0バイト");
+        assert_eq!(property_size(999), "999バイト");
+        assert_eq!(property_size(1000), "1000バイト (1.0K)");
+        assert_eq!(property_size(4940), "4940バイト (4.9K)");
+        assert_eq!(property_size(999_999), "999999バイト (1.0M)");
+        assert_eq!(property_size(1_280_000_000), "1280000000バイト (1.3G)");
+    }
 
     #[test]
     fn test_help_column_widths_fit_screen() {

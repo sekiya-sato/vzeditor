@@ -148,11 +148,7 @@ impl VzEditorApp {
                             );
                             ui.add_space(6.0);
 
-                            let eol = match buf.line_ending {
-                                "\r\n" => "CRLF",
-                                "\r" => "CR",
-                                _ => "LF",
-                            };
+                            let eol = line_ending_label(buf.line_ending);
                             let enc_resp = ui
                                 .add(
                                     egui::Label::new(

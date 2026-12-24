@@ -963,6 +963,14 @@ fn same_file(p: &Path, raw: &Path, canon: &Path) -> bool {
     p == raw || canonical_or_self(p) == canon
 }
 
+fn line_ending_label(ending: &str) -> &'static str {
+    match ending {
+        "\r\n" => "CRLF",
+        "\r" => "CR",
+        _ => "LF",
+    }
+}
+
 /// ファイル名（無ければパス全体）。
 fn file_name_or_path(path: &Path) -> String {
     path.file_name()
