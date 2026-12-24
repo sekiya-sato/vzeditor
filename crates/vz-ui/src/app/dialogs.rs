@@ -344,6 +344,40 @@ impl VzEditorApp {
         };
     }
 
+    pub(super) fn open_file_properties(&mut self) {
+        let Some(file) = self.cur_buf().file_path.as_deref() else {
+            return;
+        };
+        let path = match std::path::absolute(file) {
+            Ok(path) => path,
+            Err(err) => {
+                self.status_message = format!("フルパスを取得できません: {err}");
+                return;
+            }
+        };
+        let details = match path.metadata() {
+            Ok(meta) if meta.is_file() => {
+                let time = |value: std::io::Result<std::time::SystemTime>| match value {
+                    Ok(t) => chrono::DateTime::<chrono::Local>::from(t)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string(),
+                    Err(_) => "取得不可".to_owned(),
+                };
+                format!(
+                    "サイズ　　{} バイト\n作成日時　{}\n修正日時　{}",
+                    meta.len(),
+                    time(meta.created()),
+                    time(meta.modified())
+                )
+            }
+            Ok(_) => "通常のファイルではありません".to_owned(),
+            Err(err) => format!("ファイル情報を取得できません: {err}"),
+        };
+        #[cfg(windows)]
+        let path = vz_platform::shell::plain_path(&path);
+        self.filer_modal = Some(FilerModal::FileProperties { path, details });
+    }
+
     pub(super) fn render_filer_modal(&mut self, ctx: &egui::Context) {
         let Some(mut modal) = self.filer_modal.take() else {
             return;
@@ -352,6 +386,41 @@ impl VzEditorApp {
         let mut keep_modal = true;
 
         match &mut modal {
+            FilerModal::FileProperties { path, details } => {
+                modal_window(ctx, "プロパティ", TEXT_DIM_CYAN).show(ctx, |ui| {
+                    ui.set_width((ctx.screen_rect().width() - 48.0).clamp(160.0, 480.0));
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(format!(
+                                    "ファイル名　{}",
+                                    file_name_or_path(path)
+                                ))
+                                .wrap(),
+                            );
+                            ui.add(
+                                egui::Label::new(format!("フルパス　{}", path.display())).wrap(),
+                            );
+                        });
+                    ui.separator();
+                    ui.label(details.as_str());
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("フルパスをコピー").clicked() {
+                            self.copy_to_clipboard(path.display().to_string());
+                        }
+                        if ui.button("ファイル名をコピー").clicked() {
+                            self.copy_to_clipboard(file_name_or_path(path));
+                        }
+                        if ui.button("閉じる (Esc)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
+                            keep_modal = false;
+                        }
+                    });
+                });
+            }
             FilerModal::Rename {
                 src,
                 input,

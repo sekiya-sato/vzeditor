@@ -1,6 +1,88 @@
 use super::*;
 
 #[test]
+fn file_properties_show_disk_size_and_copy_path_or_name() {
+    let mut app = make_sakura_app("未保存の編集");
+    let ctx = egui::Context::default();
+    let enabled = |app: &VzEditorApp| {
+        app.build_menu_entries(TopMenu::File).iter().any(|item| {
+            matches!(
+                item,
+                MenuEntry::Item {
+                    action: MenuAction::FileProperties,
+                    enabled: true,
+                    ..
+                }
+            )
+        })
+    };
+    assert!(!enabled(&app));
+    let dir = std::env::temp_dir().join(format!("vz-properties-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = "日本語 test.txt";
+    let path = dir.join(name);
+    std::fs::write(&path, "あ").unwrap();
+    app.cur_buf_mut().file_path = Some(path.canonicalize().unwrap());
+    assert!(enabled(&app));
+    app.execute_menu_action(&ctx, MenuAction::FileProperties);
+    let Some(FilerModal::FileProperties { details, .. }) = &app.filer_modal else {
+        panic!("プロパティが開かない");
+    };
+    assert!(details.contains("3 バイト"));
+    assert!(details.contains("作成日時") && details.contains("修正日時"));
+    let frame = |app: &mut VzEditorApp, events| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 680.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.render_filer_modal(ctx),
+        )
+    };
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    let full = path.canonicalize().unwrap();
+    #[cfg(windows)]
+    let full = vz_platform::shell::plain_path(&full);
+    for (button, expected) in [
+        ("フルパスをコピー", full.to_str().unwrap()),
+        ("ファイル名をコピー", name),
+    ] {
+        let output = frame(&mut app, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == button => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("コピーボタン");
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut app,
+            vec![Event::PointerMoved(pos), click(true), click(false)],
+        );
+        assert_eq!(app.clipboard_out.as_deref(), Some(expected));
+    }
+    frame(&mut app, vec![key_event(Key::Escape, false)]);
+    assert!(app.filer_modal.is_none());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    app.execute_menu_action(&ctx, MenuAction::FileProperties);
+    assert!(
+        matches!(&app.filer_modal, Some(FilerModal::FileProperties { details, .. }) if details.contains("取得できません"))
+    );
+}
+
+#[test]
 fn file_tab_list_grows_to_show_all_tabs_when_they_fit() {
     let mut app = make_test_app();
     app.open_top_menu(TopMenu::File);

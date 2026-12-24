@@ -233,6 +233,7 @@ enum MenuAction {
     SaveWithEncoding,
     /// 印刷（Ctrl+P。確認ダイアログを出す）
     Print,
+    FileProperties,
     /// Markdown を HTML ファイルに書き出す（キーの割り当てなし）
     ExportHtml,
     CloseBuffer,
@@ -358,6 +359,10 @@ struct InlinePathPrompt {
 
 #[derive(Debug)]
 enum FilerModal {
+    FileProperties {
+        path: PathBuf,
+        details: String,
+    },
     Rename {
         src: PathBuf,
         input: String,

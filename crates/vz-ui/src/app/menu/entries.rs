@@ -72,6 +72,12 @@ impl VzEditorApp {
                     enabled: in_editor,
                 },
                 MenuEntry::Item {
+                    label: "プロパティ",
+                    shortcut: "",
+                    action: MenuAction::FileProperties,
+                    enabled: in_editor && self.cur_buf().file_path.is_some(),
+                },
+                MenuEntry::Item {
                     label: "Markdown を HTML へ書き出し...",
                     shortcut: "",
                     action: MenuAction::ExportHtml,

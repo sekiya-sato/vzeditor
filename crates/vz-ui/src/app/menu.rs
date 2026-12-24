@@ -131,6 +131,7 @@ impl VzEditorApp {
             MenuAction::SaveAs => self.trigger_save_as(),
             MenuAction::SaveWithEncoding => self.open_encoding_dialog(),
             MenuAction::Print => self.open_print_dialog(),
+            MenuAction::FileProperties => self.open_file_properties(),
             MenuAction::ExportHtml => self.trigger_html_export(),
             MenuAction::CloseBuffer => self.close_current_buffer(),
             MenuAction::OpenRecentFile(idx) => self.open_recent_file(idx),
