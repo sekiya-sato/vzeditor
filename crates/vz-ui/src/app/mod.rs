@@ -669,6 +669,10 @@ pub struct VzEditorApp {
     quit_after_save: bool,
     /// 「保存して閉じる」で保存の完了を待っているバッファの tab_id
     close_after_save: Option<usize>,
+    /// 巨大ファイルの保存中に終了しようとしたので、保存が終わったら終了の処理を始める
+    quit_when_saved: bool,
+    /// 巨大ファイルの保存中に閉じようとしたので、保存が終わったら閉じるバッファの tab_id
+    close_when_saved: Option<usize>,
     /// 確認済みのため次の close_requested を止めない
     allow_close: bool,
     /// 起動時の Shift を OS から読めない環境で、この時刻まで修飾キーの Shift を見て記録を戻す
@@ -854,6 +858,8 @@ impl VzEditorApp {
             key_macro: macros::KeyMacro::load(vz_macro::store::macros_path()),
             history_paused: false,
             quit_after_save: false,
+            quit_when_saved: false,
+            close_when_saved: None,
             close_after_save: None,
             allow_close: false,
             shift_restore_until: matches!(&restore, StartupRestore::SavedIfShift)
@@ -1284,6 +1290,7 @@ impl eframe::App for VzEditorApp {
         self.poll_dialog();
         self.poll_send(ctx);
         self.poll_print(ctx);
+        self.continue_after_huge_save(ctx);
         self.continue_save_and_quit(ctx);
         self.continue_save_and_close();
         self.continue_project_open();

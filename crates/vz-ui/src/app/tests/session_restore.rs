@@ -639,3 +639,57 @@ fn test_unreadable_unsaved_text_stays_in_the_record() {
     assert_eq!(session::saved_state_count(&saved), 0);
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 変更なしの巨大ファイルを別名で保存している間に閉じる・終了しても、保存が終わるのを待つ
+#[test]
+fn test_closing_waits_for_a_huge_save() {
+    let dir = fresh_test_dir("vz_close_while_saving");
+    let path = dir.join("big.txt");
+    fs::write(&path, "body\n").unwrap();
+    let ctx = egui::Context::default();
+    let finish = |app: &mut VzEditorApp| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.cur_slot().huge.is_saving() {
+            assert!(std::time::Instant::now() < deadline);
+            app.poll_huge_buffers(&ctx);
+            app.continue_after_huge_save(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.continue_after_huge_save(&ctx);
+    };
+    let open = || {
+        let mut buf = TextBuffer::open_huge(&path).unwrap();
+        buf.huge_mut().unwrap().wait_index();
+        let mut app = make_test_app();
+        app.buffers = vec![BufferSlot::new(buf)];
+        app
+    };
+
+    let mut app = open();
+    let copy = dir.join("copy1.txt");
+    app.perform_save(copy.clone());
+    app.request_quit(&ctx);
+    assert!(!app.allow_close && app.quit_when_saved);
+    finish(&mut app);
+    assert!(app.allow_close);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "body\n");
+
+    let mut app = open();
+    let copy = dir.join("copy2.txt");
+    app.perform_save(copy.clone());
+    app.close_current_buffer();
+    assert!(app.cur_buf().is_huge());
+    finish(&mut app);
+    assert!(!app.cur_buf().is_huge());
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "body\n");
+
+    // 保存できなければ、閉じずに理由を出す
+    let mut app = open();
+    app.perform_save(dir.join("missing").join("copy.txt"));
+    app.request_quit(&ctx);
+    finish(&mut app);
+    assert!(!app.allow_close && !app.quit_when_saved);
+    assert!(app.status_message.contains("保存エラー"));
+    drop(app);
+    fs::remove_dir_all(dir).unwrap();
+}

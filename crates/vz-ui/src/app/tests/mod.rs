@@ -78,6 +78,8 @@ pub(super) fn make_test_app() -> VzEditorApp {
         key_macro: macros::KeyMacro::default(),
         history_paused: false,
         quit_after_save: false,
+        quit_when_saved: false,
+        close_when_saved: None,
         close_after_save: None,
         allow_close: false,
         shift_restore_until: None,

@@ -116,11 +116,15 @@ impl VzEditorApp {
                     } else {
                         messages.push(format!("保存エラー: {e}"));
                         self.quit_after_save = false;
+                        self.quit_when_saved = false;
+                        self.close_when_saved = None;
                     }
                 }
             }
             // 保存後の閉じる・終了・開く処理は、次のフレームで完了を確認する。
             if self.quit_after_save
+                || self.quit_when_saved
+                || self.close_when_saved.is_some()
                 || self.close_after_save.is_some()
                 || self.project_open_after_save.is_some()
             {

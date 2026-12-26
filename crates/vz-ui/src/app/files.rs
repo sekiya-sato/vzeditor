@@ -2,6 +2,8 @@
 
 use super::*;
 
+const REPLACING_MESSAGE: &str = "すべて置換が終わるか、ESC で中止してから閉じてください";
+
 enum SaveProgress {
     Saved,
     WaitingForHugeSave,
@@ -778,7 +780,21 @@ impl VzEditorApp {
     }
 
     pub(super) fn close_current_buffer(&mut self) {
-        let idx = self.active_buf;
+        self.close_or_confirm(self.active_buf);
+    }
+
+    /// 保存・置換の途中なら終わるのを待ち、未保存なら確認してから閉じる。
+    fn close_or_confirm(&mut self, idx: usize) {
+        let slot = &self.buffers[idx];
+        if slot.huge.is_replacing() {
+            self.status_message = REPLACING_MESSAGE.into();
+            return;
+        }
+        if slot.huge.is_saving() {
+            self.close_when_saved = Some(slot.tab_id);
+            self.status_message = "保存が終わったら閉じます".into();
+            return;
+        }
         if self.buffers[idx].buffer.dirty {
             let name = self.buffers[idx].buffer.display_name();
             self.filer_modal = Some(FilerModal::ConfirmCloseBuffer { buf_idx: idx, name });
@@ -870,11 +886,55 @@ impl VzEditorApp {
     /// F10・メニュー「終了」・ウィンドウの×ボタン / Alt+F4 / Cmd+Q からの終了要求。
     /// 未保存（新規バッファへの入力を含む）があれば確認ダイアログを出す。
     pub(super) fn request_quit(&mut self, ctx: &egui::Context) {
+        if self.defer_quit() {
+            return;
+        }
         if self.has_any_dirty_buffer() {
             self.open_quit_confirm();
         } else {
             self.close_now(ctx);
         }
+    }
+
+    /// 巨大ファイルの保存・すべて置換の途中なら、終了せずに true。保存は終わるのを待って終了に進む。
+    fn defer_quit(&mut self) -> bool {
+        if self.buffers.iter().any(|slot| slot.huge.is_replacing()) {
+            self.status_message = REPLACING_MESSAGE.into();
+            return true;
+        }
+        if self.buffers.iter().any(|slot| slot.huge.is_saving()) {
+            // 「保存して終了」の途中なら、そのまま続く
+            self.quit_when_saved = !self.quit_after_save;
+            self.status_message = "保存が終わったら終了します".into();
+            return true;
+        }
+        false
+    }
+
+    /// 保存の途中で頼まれた「閉じる」「終了」を、保存が終わってから進める（未保存なら確認する）。
+    pub(super) fn continue_after_huge_save(&mut self, ctx: &egui::Context) {
+        if self.filer_modal.is_some() || self.pending_dialog.is_some() {
+            return;
+        }
+        if let Some(tab_id) = self.close_when_saved {
+            let idx = self.buffers.iter().position(|s| s.tab_id == tab_id);
+            if !idx.is_some_and(|idx| self.buffers[idx].huge.is_saving()) {
+                self.close_when_saved = None;
+                if let Some(idx) = idx {
+                    self.close_or_confirm(idx);
+                }
+            }
+        } else if self.quit_when_saved && !self.buffers.iter().any(|s| s.huge.is_saving()) {
+            self.quit_when_saved = false;
+            self.request_quit(ctx);
+        }
+    }
+
+    /// 保存できなかった・取り消したので、保存の後に続ける終了・閉じる処理をやめる。
+    pub(super) fn cancel_after_save(&mut self) {
+        self.quit_after_save = false;
+        self.quit_when_saved = false;
+        self.close_when_saved = None;
     }
 
     pub(super) fn open_quit_confirm(&mut self) {
@@ -908,6 +968,10 @@ impl VzEditorApp {
         // Alt+Shift+F4 は OS の閉じる要求として届くことがある（Windows）。未保存の確認より先に見る
         if restore::close_by_alt_shift_f4(ctx) {
             self.save_state_and_quit(ctx);
+            return;
+        }
+        if self.defer_quit() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }
         if !self.has_any_dirty_buffer() {

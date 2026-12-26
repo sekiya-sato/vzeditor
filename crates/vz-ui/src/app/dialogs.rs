@@ -1111,7 +1111,7 @@ impl VzEditorApp {
                             self.start_huge_save(idx, path.clone(), encoding, on_mixed);
                         }
                         None => {
-                            self.quit_after_save = false;
+                            self.cancel_after_save();
                             self.status_message = "保存をキャンセルしました".into();
                         }
                     }

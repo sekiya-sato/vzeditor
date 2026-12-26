@@ -588,8 +588,16 @@ impl VzEditorApp {
         {
             return;
         }
+        let other = self.find_buffer_by_path(&path).filter(|&i| i != idx);
+        if [Some(idx), other].into_iter().flatten().any(|i| {
+            let huge = &self.buffers[i].huge;
+            huge.is_saving() || huge.is_replacing()
+        }) {
+            self.status_message = "保存・置換が終わってから開いてください".into();
+            return;
+        }
         // 別のタブで開いていれば、未保存ならそのタブへ切り替え、保存済みなら閉じてこちらで開く
-        if let Some(other) = self.find_buffer_by_path(&path).filter(|&i| i != idx) {
+        if let Some(other) = other {
             if self.buffers[other].buffer.dirty {
                 self.switch_buffer_to(other);
                 self.status_message = format!(
