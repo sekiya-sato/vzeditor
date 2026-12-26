@@ -150,10 +150,16 @@ impl VzEditorApp {
                     self.status_message = format!("{what}対象を選択してください");
                 } else {
                     let dst_dir = self.filer.inactive_pane().current_dir.clone();
+                    // 調べられない・上書きできない項目は、実行時にエラーを出す
+                    let conflicts = targets
+                        .iter()
+                        .map(|t| transfer_conflicts(&t.path, &dst_dir, is_move).unwrap_or_default())
+                        .collect();
                     self.filer_modal = Some(FilerModal::ConfirmCopyOrMove {
                         is_move,
                         targets,
                         dst_dir,
+                        conflicts,
                     });
                 }
             }

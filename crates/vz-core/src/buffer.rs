@@ -787,6 +787,14 @@ impl TextBuffer {
         self.file_path = Some(path.to_path_buf());
     }
 
+    /// 開いているファイルの名前・場所が変わった（中身は同じ）。
+    pub fn relocate(&mut self, path: &Path) {
+        if let Some(h) = self.huge.as_mut() {
+            h.set_disk_path(path);
+        }
+        self.file_path = Some(path.to_path_buf());
+    }
+
     pub fn display_name(&self) -> String {
         self.file_path
             .as_ref()

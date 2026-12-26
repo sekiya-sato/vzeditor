@@ -56,7 +56,7 @@ use vz_core::diff::{self, DiffKind};
 use vz_core::encoding::TextEncoding;
 use vz_core::filer::{
     copy_entry, create_dir, create_file, delete_entry, format_size, move_entry, rename_entry,
-    resolve_dir_input, ActivePane, FileEntry, FilerState,
+    resolve_dir_input, transfer_conflicts, ActivePane, FileEntry, FilerState,
 };
 use vz_core::huge::HugeDoc;
 use vz_core::launch::OpenTarget;
@@ -398,6 +398,8 @@ enum FilerModal {
         is_move: bool,
         targets: Vec<FileEntry>,
         dst_dir: PathBuf,
+        /// targets ごとの、上書き・統合する宛先の名前
+        conflicts: Vec<Vec<String>>,
     },
     ConfirmDelete {
         targets: Vec<FileEntry>,

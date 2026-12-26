@@ -356,9 +356,17 @@ impl FilerState {
         }
     }
 
+    /// 両方の窓を読み直す。表示中のフォルダが無くなっていれば、残っている上のフォルダへ移る。
     pub fn refresh_both(&mut self) {
-        let _ = self.left.refresh();
-        let _ = self.right.refresh();
+        for pane in [&mut self.left, &mut self.right] {
+            if pane.refresh().is_ok() || pane.current_dir.is_dir() {
+                continue;
+            }
+            let parent = pane.current_dir.ancestors().find(|d| d.is_dir());
+            if let Some(parent) = parent.map(Path::to_path_buf) {
+                let _ = pane.enter_dir(parent);
+            }
+        }
     }
 }
 
@@ -414,6 +422,7 @@ fn validate_single_name(name: &str) -> io::Result<&str> {
         || trimmed == ".."
         || trimmed.contains('/')
         || trimmed.contains('\\')
+        || (cfg!(windows) && !is_valid_windows_name(trimmed))
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -421,6 +430,22 @@ fn validate_single_name(name: &str) -> io::Result<&str> {
         ));
     }
     Ok(trimmed)
+}
+
+/// Windows で使える名前か。`:` は別のドライブや代替データストリームを指してしまう。
+fn is_valid_windows_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end();
+    let stem = stem.to_ascii_uppercase();
+    let numbered = |prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+    };
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || numbered("COM")
+        || numbered("LPT");
+    !reserved
+        && !name.ends_with('.')
+        && !name.contains(|c: char| c.is_control() || "<>:\"|?*".contains(c))
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
@@ -432,10 +457,31 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
         if ty.is_dir() {
             copy_dir_recursive(&entry.path(), &dst_child)?;
         } else {
-            fs::copy(entry.path(), dst_child)?;
+            copy_file(&entry.path(), &dst_child)?;
         }
     }
     Ok(())
+}
+
+/// ファイルを写す。同名があれば、写し終えてから置き換える（途中で失敗しても元の内容を残す）。
+fn copy_file(src: &Path, dst: &Path) -> io::Result<()> {
+    let replace = fs::symlink_metadata(dst).is_ok();
+    let out = if replace {
+        dst.with_file_name(format!(".vzcopy-{}.tmp", std::process::id()))
+    } else {
+        dst.to_path_buf()
+    };
+    let result = fs::copy(src, &out).and_then(|_| {
+        if replace {
+            fs::rename(&out, dst)
+        } else {
+            Ok(())
+        }
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(&out);
+    }
+    result
 }
 
 /// コピー・移動（`op` は "コピー" / "移動"）の前の確認。宛先のパスを返す。
@@ -446,6 +492,12 @@ fn check_transfer(src: &Path, dst_dir: &Path, op: &str) -> io::Result<PathBuf> {
             format!("{op}元ファイル名が取得できません"),
         )
     })?;
+    if !dst_dir.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{op}先のフォルダがありません: {}", dst_dir.display()),
+        ));
+    }
     let dst = dst_dir.join(name);
 
     let canon_src = fs::canonicalize(src).unwrap_or_else(|_| src.to_path_buf());
@@ -465,30 +517,155 @@ fn check_transfer(src: &Path, dst_dir: &Path, op: &str) -> io::Result<PathBuf> {
     Ok(dst)
 }
 
-/// Copy a file or directory into `dst_dir`.
-pub fn copy_entry(src: &Path, dst_dir: &Path) -> io::Result<PathBuf> {
-    let dst = check_transfer(src, dst_dir, "コピー")?;
-
-    if src.is_dir() {
-        copy_dir_recursive(src, &dst)?;
-    } else {
-        fs::copy(src, &dst)?;
+/// `src` を `dst_dir` へコピー（移動）すると上書きされるファイルと、統合されるフォルダの名前
+/// （`dst_dir` からの相対）。上書きや統合ができない同名の項目があればエラー。
+pub fn transfer_conflicts(src: &Path, dst_dir: &Path, is_move: bool) -> io::Result<Vec<String>> {
+    let op = if is_move { "移動" } else { "コピー" };
+    let dst = check_transfer(src, dst_dir, op)?;
+    let mut found = Vec::new();
+    if fs::symlink_metadata(&dst).is_ok() && src.is_dir() {
+        found.push(format!(
+            "{}（フォルダを統合）",
+            relative_name(&dst, dst_dir)
+        ));
     }
+    // コピーでは、選んだ項目そのものがリンクならリンク先の中身を写す
+    collect_conflicts(src, &dst, dst_dir, !is_move, &mut found)?;
+    Ok(found)
+}
+
+fn relative_name(path: &Path, base: &Path) -> String {
+    path.strip_prefix(base)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}
+
+fn collect_conflicts(
+    src: &Path,
+    dst: &Path,
+    base: &Path,
+    follow_link: bool,
+    found: &mut Vec<String>,
+) -> io::Result<()> {
+    match fs::symlink_metadata(dst) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    let refuse = |reason: &str| {
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{reason}: {}", relative_name(dst, base)),
+        ))
+    };
+    let is_dir = src.is_dir();
+    if is_dir != dst.is_dir() {
+        return refuse("ファイルとフォルダで同じ名前の項目があります");
+    }
+    if !is_dir {
+        found.push(relative_name(dst, base));
+        return Ok(());
+    }
+    if !follow_link && fs::symlink_metadata(src)?.is_symlink() {
+        return refuse("フォルダへのリンクは同名のフォルダに統合できません");
+    }
+    // 宛先がリンクで元のフォルダの中を指していると、元の中身を壊す
+    if fs::canonicalize(dst)?.starts_with(fs::canonicalize(src)?) {
+        return refuse("宛先が元のフォルダを指しています");
+    }
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let child = dst.join(entry.file_name());
+        collect_conflicts(&entry.path(), &child, base, false, found)?;
+    }
+    Ok(())
+}
+
+/// 書き込む前に全体を調べ、上書きしない（`overwrite` が偽の）ときに同名があればエラーにする。
+fn prepare_transfer(
+    src: &Path,
+    dst_dir: &Path,
+    is_move: bool,
+    overwrite: bool,
+) -> io::Result<PathBuf> {
+    let conflicts = transfer_conflicts(src, dst_dir, is_move)?;
+    match conflicts.first() {
+        Some(name) if !overwrite => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("同名の項目があります: {name}"),
+        )),
+        _ => check_transfer(src, dst_dir, if is_move { "移動" } else { "コピー" }),
+    }
+}
+
+/// ファイル・フォルダを `dst_dir` へコピーする。同名は `overwrite` のときだけ上書き・統合する。
+pub fn copy_entry(src: &Path, dst_dir: &Path, overwrite: bool) -> io::Result<PathBuf> {
+    let dst = prepare_transfer(src, dst_dir, false, overwrite)?;
+    copy_to(src, &dst)?;
     Ok(dst)
 }
 
-/// Move a file or directory into `dst_dir` (falls back to copy+delete across filesystems).
-pub fn move_entry(src: &Path, dst_dir: &Path) -> io::Result<PathBuf> {
-    let dst = check_transfer(src, dst_dir, "移動")?;
-
-    match fs::rename(src, &dst) {
-        Ok(()) => Ok(dst),
-        Err(_) => {
-            copy_entry(src, dst_dir)?;
-            delete_entry(src)?;
-            Ok(dst)
-        }
+fn copy_to(src: &Path, dst: &Path) -> io::Result<()> {
+    if !src.is_dir() {
+        return copy_file(src, dst);
     }
+    let existed = fs::symlink_metadata(dst).is_ok();
+    let result = copy_dir_recursive(src, dst);
+    if result.is_err() && !existed {
+        // 今回作った半端なフォルダを残さない
+        let _ = fs::remove_dir_all(dst);
+    }
+    result
+}
+
+/// ファイル・フォルダを `dst_dir` へ移動する（別のドライブへはコピーして元を消す）。
+/// 同名は `overwrite` のときだけ上書き・統合する。
+pub fn move_entry(src: &Path, dst_dir: &Path, overwrite: bool) -> io::Result<PathBuf> {
+    let dst = prepare_transfer(src, dst_dir, true, overwrite)?;
+    move_to(src, &dst)?;
+    Ok(dst)
+}
+
+fn move_to(src: &Path, dst: &Path) -> io::Result<()> {
+    if src.is_dir() && dst.is_dir() {
+        // 統合: 中身を 1 つずつ移す。途中で失敗しても、各ファイルはどちらかに残る
+        for entry in fs::read_dir(src)?.collect::<io::Result<Vec<_>>>()? {
+            move_to(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        return fs::remove_dir(src);
+    }
+    if same_inode(src, dst) {
+        // 同じ実体のハードリンクへの rename は何もしないので、元の名前だけを消す
+        return fs::remove_file(src);
+    }
+    match fs::rename(src, dst) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            copy_to(src, dst)?;
+            delete_entry(src).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!("コピーは終わりましたが、移動元を削除できません: {e}"),
+                )
+            })
+        }
+        result => result,
+    }
+}
+
+#[cfg(unix)]
+fn same_inode(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(a), Ok(b)) => !a.is_dir() && (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// Windows の rename は、同じ実体のハードリンクでも元の名前を消す。
+#[cfg(not(unix))]
+fn same_inode(_a: &Path, _b: &Path) -> bool {
+    false
 }
 
 pub fn delete_entry(path: &Path) -> io::Result<()> {
@@ -511,7 +688,20 @@ pub fn rename_entry(src: &Path, new_name: &str) -> io::Result<PathBuf> {
     if dst == src {
         return Ok(dst);
     }
-    if dst.exists() {
+    // 大文字小文字を区別しない環境では、大文字小文字だけの変更で自分自身が見つかる
+    let itself = || -> io::Result<bool> {
+        let old = src.file_name().unwrap_or_default().to_string_lossy();
+        if old.to_lowercase() != valid.to_lowercase() {
+            return Ok(false);
+        }
+        for entry in fs::read_dir(parent)? {
+            if entry?.file_name() == valid {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    if fs::symlink_metadata(&dst).is_ok() && !itself()? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "同名のファイルまたはフォルダが既に存在します",
@@ -524,13 +714,16 @@ pub fn rename_entry(src: &Path, new_name: &str) -> io::Result<PathBuf> {
 pub fn create_file(dir: &Path, name: &str) -> io::Result<PathBuf> {
     let valid = validate_single_name(name)?;
     let dst = dir.join(valid);
-    if dst.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "同名のファイルが既に存在します",
-        ));
-    }
-    fs::write(&dst, "")?;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dst)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => {
+                io::Error::new(e.kind(), "同名のファイルが既に存在します")
+            }
+            _ => e,
+        })?;
     Ok(dst)
 }
 
@@ -684,7 +877,7 @@ mod tests {
         assert_eq!(pane.sort_mode, SortMode::ModifiedAsc);
 
         // Copy to right_dir
-        let copied = copy_entry(&f1, &right_dir).unwrap();
+        let copied = copy_entry(&f1, &right_dir, false).unwrap();
         assert!(copied.exists());
         assert_eq!(fs::read_to_string(&copied).unwrap(), "hello");
 
@@ -694,7 +887,7 @@ mod tests {
         assert!(!copied.exists());
 
         // Move `sub` directory to right_dir
-        let moved_sub = move_entry(&sub, &right_dir).unwrap();
+        let moved_sub = move_entry(&sub, &right_dir, false).unwrap();
         assert!(moved_sub.join("nested.txt").exists());
         assert!(!sub.exists());
 
@@ -703,6 +896,183 @@ mod tests {
         assert!(!moved_sub.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 左右のフォルダを作り、正規化したパスを返す。
+    fn two_dirs(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = fs::canonicalize(make_temp_dir(tag)).unwrap();
+        let (left, right) = (root.join("l"), root.join("r"));
+        fs::create_dir(&left).unwrap();
+        fs::create_dir(&right).unwrap();
+        (root, left, right)
+    }
+
+    fn read(path: PathBuf) -> String {
+        fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn same_names_are_overwritten_only_when_allowed() {
+        for is_move in [false, true] {
+            let (root, left, right) = two_dirs(&format!("overwrite_{is_move}"));
+            let run = if is_move { move_entry } else { copy_entry };
+            fs::write(left.join("f"), "new").unwrap();
+            fs::write(right.join("f"), "old").unwrap();
+            for side in [&left, &right] {
+                fs::create_dir_all(side.join("s/in")).unwrap();
+            }
+            fs::write(left.join("s/in/a"), "new a").unwrap();
+            fs::write(left.join("s/b"), "new b").unwrap();
+            fs::write(right.join("s/in/a"), "old a").unwrap();
+            fs::write(right.join("s/keep"), "keep").unwrap();
+
+            for name in ["f", "s"] {
+                let error = run(&left.join(name), &right, false).unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            }
+            assert_eq!(read(right.join("f")), "old");
+            assert_eq!(read(right.join("s/in/a")), "old a");
+            assert!(!right.join("s/b").exists() && left.join("s/b").exists());
+            let nested = Path::new("s").join("in").join("a").display().to_string();
+            assert_eq!(
+                transfer_conflicts(&left.join("s"), &right, is_move).unwrap(),
+                ["s（フォルダを統合）".to_string(), nested]
+            );
+
+            for name in ["f", "s"] {
+                run(&left.join(name), &right, true).unwrap();
+                assert_eq!(left.join(name).exists(), !is_move);
+            }
+            assert_eq!(read(right.join("f")), "new");
+            assert_eq!(read(right.join("s/in/a")), "new a");
+            assert_eq!(read(right.join("s/b")), "new b");
+            assert_eq!(read(right.join("s/keep")), "keep");
+            assert_eq!(fs::read_dir(&right).unwrap().count(), 2);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn mismatched_kinds_and_missing_destinations_are_refused() {
+        let (root, left, right) = two_dirs("refuse");
+        fs::create_dir(left.join("x")).unwrap();
+        fs::write(left.join("x/a"), "a").unwrap();
+        fs::write(right.join("x"), "file").unwrap();
+        for run in [copy_entry, move_entry] {
+            assert!(run(&left.join("x"), &right, true).is_err());
+            assert!(run(&right.join("x"), &left, true).is_err());
+            assert!(run(&left.join("x"), &right.join("gone"), true).is_err());
+        }
+        assert_eq!(read(right.join("x")), "file");
+        assert_eq!(read(left.join("x/a")), "a");
+        assert!(!right.join("gone").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 使用中のファイルがあって移動できないとき、元も宛先も変えない
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_file_keeps_the_whole_folder_in_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (root, left, right) = two_dirs("locked");
+        fs::create_dir(left.join("s")).unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(left.join("s").join(name), name).unwrap();
+        }
+        let mut options = fs::OpenOptions::new();
+        // 1 = 読み取りだけ共有、0 = 共有しない（コピーもできない）
+        let lock = options.read(true).share_mode(1).open(left.join("s/b"));
+        assert!(move_entry(&left.join("s"), &right, false).is_err());
+        drop(lock.unwrap());
+        let lock = options.share_mode(0).open(left.join("s/b"));
+        assert!(copy_entry(&left.join("s"), &right, false).is_err());
+        drop(lock.unwrap());
+        assert_eq!(fs::read_dir(left.join("s")).unwrap().count(), 3);
+        assert!(!right.join("s").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 宛先が元と同じ実体を指すリンクでも、中身を失わない
+    #[cfg(unix)]
+    #[test]
+    fn links_to_the_source_do_not_destroy_it() {
+        use std::os::unix::fs::symlink;
+        let (root, left, right) = two_dirs("links");
+        fs::create_dir(left.join("s")).unwrap();
+        fs::write(left.join("s/a"), "a").unwrap();
+        symlink(left.join("s"), right.join("s")).unwrap();
+        for run in [copy_entry, move_entry] {
+            assert!(run(&left.join("s"), &right, true).is_err());
+            assert_eq!(read(left.join("s/a")), "a");
+        }
+        for name in ["hard", "soft"] {
+            fs::write(left.join(name), name).unwrap();
+        }
+        fs::hard_link(left.join("hard"), right.join("hard")).unwrap();
+        symlink(left.join("soft"), right.join("soft")).unwrap();
+        for name in ["hard", "soft"] {
+            copy_entry(&left.join(name), &right, true).unwrap();
+            assert_eq!(read(left.join(name)), name);
+            assert_eq!(read(right.join(name)), name);
+        }
+        fs::remove_file(right.join("hard")).unwrap();
+        fs::hard_link(left.join("hard"), right.join("hard")).unwrap();
+        move_entry(&left.join("hard"), &right, true).unwrap();
+        assert!(!left.join("hard").exists());
+        assert_eq!(read(right.join("hard")), "hard");
+        // 大文字小文字だけが違う別のファイルには変えられない
+        fs::write(left.join("abc"), "1").unwrap();
+        fs::write(left.join("ABC"), "2").unwrap();
+        if fs::read_dir(&left).unwrap().count() == 4 {
+            assert!(rename_entry(&left.join("abc"), "ABC").is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn names_change_only_in_case_and_invalid_names_are_refused() {
+        let (root, left, _) = two_dirs("names");
+        let file = create_file(&left, "abc.txt").unwrap();
+        create_file(&left, "other.txt").unwrap();
+        assert!(create_file(&left, "abc.txt").is_err());
+        assert!(rename_entry(&file, "other.txt").is_err());
+        rename_entry(&file, "ABC.txt").unwrap();
+        let names: Vec<_> = fs::read_dir(&left)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(names.iter().any(|n| n == "ABC.txt"), "{names:?}");
+        assert_eq!(names.len(), 2);
+        for name in [
+            "note:1.txt",
+            "C:zz.txt",
+            "a?",
+            "dot.",
+            "nul",
+            "com1.txt",
+            "a\tb",
+        ] {
+            assert!(!is_valid_windows_name(name), "{name}");
+            assert_eq!(create_file(&left, name).is_err(), cfg!(windows), "{name}");
+        }
+        for name in ["comet.txt", "com10", ".gitignore", "日本語 (1).txt"] {
+            assert!(is_valid_windows_name(name), "{name}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_pane_leaves_a_folder_that_no_longer_exists() {
+        let (root, left, right) = two_dirs("gone");
+        let mut filer = FilerState::new(right.join("."));
+        let sub = left.join("a/b");
+        fs::create_dir_all(&sub).unwrap();
+        filer.left.enter_dir(sub).unwrap();
+        fs::remove_dir_all(left.join("a")).unwrap();
+        filer.refresh_both();
+        assert_eq!(filer.left.current_dir, left);
+        assert_eq!(filer.right.current_dir, right);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

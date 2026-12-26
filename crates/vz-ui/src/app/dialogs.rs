@@ -481,9 +481,10 @@ impl VzEditorApp {
 
                 if do_submit {
                     keep_modal = false;
+                    let open = self.buffers_under(src);
                     match rename_entry(src, input) {
                         Ok(new_path) => {
-                            self.update_open_buffer_path(src, &new_path);
+                            self.relocate_buffers(open, src, &new_path, true);
                             self.filer.refresh_both();
                             self.status_message =
                                 format!("リネームしました: {}", new_path.display());
@@ -666,6 +667,7 @@ impl VzEditorApp {
                 is_move,
                 targets,
                 dst_dir,
+                conflicts,
             } => {
                 let op_name = if *is_move { "移動" } else { "コピー" };
                 let mut do_exec = false;
@@ -696,27 +698,55 @@ impl VzEditorApp {
                         );
                     }
                     more_items_label(ui, targets.len());
+                    let names: Vec<&String> = conflicts.iter().flatten().collect();
+                    if !names.is_empty() {
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "宛先に同名の項目が {}件 あります。上書きすると元に戻せません。",
+                                names.len()
+                            ))
+                            .font(FontId::monospace(14.0))
+                            .color(TEXT_AMBER),
+                        );
+                        for name in names.iter().take(6) {
+                            ui.label(
+                                egui::RichText::new(format!("  ! {name}"))
+                                    .font(FontId::monospace(12.5))
+                                    .color(TEXT_WHITE),
+                            );
+                        }
+                        more_items_label(ui, names.len());
+                    }
                     ui.add_space(10.0);
-                    (do_exec, do_cancel) = yes_no_row(ui, "実行 (Enter / Y)");
+                    let yes = if names.is_empty() {
+                        "実行 (Enter / Y)"
+                    } else {
+                        "上書きして実行 (Enter / Y)"
+                    };
+                    (do_exec, do_cancel) = yes_no_row(ui, yes);
                 });
 
                 if do_exec {
                     keep_modal = false;
                     let mut ok_count = 0usize;
                     let mut last_err: Option<String> = None;
-                    for entry in targets.iter() {
+                    for (entry, conflicts) in targets.iter().zip(conflicts.iter()) {
+                        // 確認画面に出した項目だけを上書きする（その後にできた同名はエラーにする）
+                        let overwrite = !conflicts.is_empty();
                         let res = if *is_move {
-                            move_entry(&entry.path, dst_dir)
+                            let open = self.buffers_under(&entry.path);
+                            let res = move_entry(&entry.path, dst_dir, overwrite);
+                            if let Some(name) = entry.path.file_name() {
+                                let dst = dst_dir.join(name);
+                                self.relocate_buffers(open, &entry.path, &dst, res.is_ok());
+                            }
+                            res
                         } else {
-                            copy_entry(&entry.path, dst_dir)
+                            copy_entry(&entry.path, dst_dir, overwrite)
                         };
                         match res {
-                            Ok(new_path) => {
-                                if *is_move {
-                                    self.update_open_buffer_path(&entry.path, &new_path);
-                                }
-                                ok_count += 1;
-                            }
+                            Ok(_) => ok_count += 1,
                             Err(e) => {
                                 last_err = Some(format!("{}: {e}", entry.name));
                             }

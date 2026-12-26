@@ -985,6 +985,11 @@ impl HugeDoc {
         )
     }
 
+    /// ディスク上のファイルの名前・場所が変わった（中身は同じ）。
+    pub fn set_disk_path(&mut self, path: &Path) {
+        self.disk.path = path.to_path_buf();
+    }
+
     /// path に保存できたら呼ぶ。Undo の履歴は残す。`snapshot_rev` は保存を始めたときの
     /// `current_rev()`。保存を始めてから呼ぶまで、文書を変えてはいけない（`set_busy`）。
     /// 本文のバイト列が変わる文字コードで保存したときは、ピースを保存したファイルに付け替える。

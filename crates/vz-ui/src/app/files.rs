@@ -446,16 +446,48 @@ impl VzEditorApp {
         }
     }
 
-    pub(super) fn update_open_buffer_path(&mut self, old_path: &Path, new_path: &Path) {
-        let canon_old = canonical_or_self(old_path);
-        for slot in &mut self.buffers {
-            if slot
-                .buffer
-                .file_path
-                .as_deref()
-                .is_some_and(|p| same_file(p, old_path, &canon_old))
-            {
-                slot.buffer.file_path = Some(new_path.to_path_buf());
+    /// `src` そのものか、その中のファイルを開いているバッファ（位置, `src` からの相対パス）。
+    /// 名前変更・移動の後は元のパスを正規化できないので、前に調べておく。
+    pub(super) fn buffers_under(&self, src: &Path) -> Vec<(usize, PathBuf)> {
+        // リンクの名前変更・移動では、リンク先を直接開いているバッファのパスは変わらない
+        let is_link = fs::symlink_metadata(src).is_ok_and(|m| m.is_symlink());
+        let canon_src = canonical_or_self(src);
+        let relative = |path: &Path| {
+            if let Ok(rest) = path.strip_prefix(src) {
+                return Some(rest.to_path_buf());
+            }
+            let canon = canonical_or_self(path);
+            let rest = canon.strip_prefix(&canon_src).ok().filter(|_| !is_link)?;
+            Some(rest.to_path_buf())
+        };
+        self.buffers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| Some((i, relative(slot.buffer.file_path.as_deref()?)?)))
+            .collect()
+    }
+
+    /// `src` を `dst` へ名前変更・移動した後、開いているバッファのパスを付け替える。
+    /// `done` が偽（途中で失敗した）なら、移っていたファイルだけを付け替える。
+    pub(super) fn relocate_buffers(
+        &mut self,
+        open: Vec<(usize, PathBuf)>,
+        src: &Path,
+        dst: &Path,
+        done: bool,
+    ) {
+        for (i, rest) in open {
+            // 空の相対パスをつなぐと、末尾に区切りが付く
+            let at = |base: &Path| {
+                if rest.as_os_str().is_empty() {
+                    base.to_path_buf()
+                } else {
+                    base.join(&rest)
+                }
+            };
+            let new = at(dst);
+            if done || (new.exists() && !at(src).exists()) {
+                self.buffers[i].buffer.relocate(&new);
             }
         }
     }
