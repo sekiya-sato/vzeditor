@@ -771,7 +771,7 @@ impl TextBuffer {
             return Ok(());
         }
         let content = encode_document(&self.lines, &self.breaks, self.line_ending, encoding)?;
-        fs::write(path, content)?;
+        crate::save::overwrite(path, &content)?;
         self.encoding = encoding;
         self.disk_stamp = file_stamp(path);
         self.file_path = Some(path.to_path_buf());

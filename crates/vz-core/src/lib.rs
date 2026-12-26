@@ -9,4 +9,5 @@ pub mod highlight;
 pub mod huge;
 pub mod launch;
 pub mod project;
+mod save;
 pub mod search;
