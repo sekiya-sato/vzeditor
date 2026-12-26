@@ -1250,3 +1250,28 @@ fn test_markdown_html_export_writes_current_text() {
     assert!(app.status_message.contains("書き出せません"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn launch_targets_open_at_the_requested_position() {
+    let dir = fresh_test_dir("vz_launch_goto");
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+    fs::write(&a, "one\ntwo\nthree").unwrap();
+    fs::write(&b, "あいう\nえお").unwrap();
+    let target = |path: &Path, pos| OpenTarget {
+        path: path.to_path_buf(),
+        pos,
+    };
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::new())];
+    app.open_targets(vec![
+        target(&a, Some((1, 2))),
+        target(&b, Some((99, 99))),
+        target(&dir.join("new.txt"), Some((5, 0))),
+    ]);
+    // 最初のファイルを表示し、範囲外の位置は文書の中へ収める
+    assert_eq!(app.cur_buf().file_path.as_deref(), Some(a.as_path()));
+    let cursors: Vec<_> = app.buffers.iter().map(|s| s.buffer.cursor_pos()).collect();
+    assert_eq!(cursors, [(1, 2), (1, 2), (0, 0)]);
+    assert!(app.need_scroll_to_cursor);
+    fs::remove_dir_all(&dir).unwrap();
+}

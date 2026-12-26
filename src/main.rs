@@ -8,9 +8,9 @@ mod release;
 mod terminal_mode;
 
 use eframe::egui;
-use std::path::PathBuf;
 use std::sync::Arc;
 use vz_config::settings::Settings;
+use vz_core::launch::{open_targets, OpenTarget};
 use vz_ui::{StartupRestore, VzEditorApp};
 
 fn main() -> eframe::Result<()> {
@@ -52,7 +52,7 @@ fn main() -> eframe::Result<()> {
         [flag, id] if flag == "--tab-transfer" => Some(id.to_string_lossy().into_owned()),
         _ => None,
     };
-    let (restore, initial_paths) = if let Some(state) = release_state {
+    let (restore, initial_files) = if let Some(state) = release_state {
         (StartupRestore::Release(state), Vec::new())
     } else if let Some(id) = tab_transfer {
         (StartupRestore::TabTransfer(id), Vec::new())
@@ -98,7 +98,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             Ok(Box::new(VzEditorApp::new(
                 cc,
-                initial_paths,
+                initial_files,
                 settings,
                 restore,
             )))
@@ -117,8 +117,8 @@ fn main() -> eframe::Result<()> {
 
 /// 端末モードで編集し、失敗したら終了コード 1 で終わる。
 #[cfg(target_os = "linux")]
-fn run_terminal(paths: Vec<PathBuf>) {
-    if let Err(err) = terminal_mode::run(paths) {
+fn run_terminal(files: Vec<OpenTarget>) {
+    if let Err(err) = terminal_mode::run(files) {
         eprintln!("端末モード: {err}");
         std::process::exit(1);
     }
@@ -138,12 +138,12 @@ fn event_loop_builder() -> Option<eframe::EventLoopBuilderHook> {
     None
 }
 
-fn regular_startup(args: Vec<std::ffi::OsString>) -> (StartupRestore, Vec<PathBuf>) {
+fn regular_startup(args: Vec<std::ffi::OsString>) -> (StartupRestore, Vec<OpenTarget>) {
     // Shift を押して起動したら、Alt+Shift+F4 で記録した状態を戻す。
     let restore = match vz_platform::keyboard::shift_held() {
         Some(true) => StartupRestore::Saved,
         Some(false) => StartupRestore::None,
         None => StartupRestore::SavedIfShift,
     };
-    (restore, args.into_iter().map(PathBuf::from).collect())
+    (restore, open_targets(args))
 }

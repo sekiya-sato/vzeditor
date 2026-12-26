@@ -17,7 +17,7 @@ pub(super) struct HugeBufferState {
     /// 巨大ファイルのすべて置換（裏のスレッド）
     replace: Option<HugeReplaceJob>,
     /// 巨大ファイルの行ジャンプで、索引が届くのを待っている行
-    pending_jump: Option<usize>,
+    pub(super) pending_jump: Option<TextPos>,
     /// 巨大ファイルの横スクロール位置（各行の何文字目から表示するか）
     pub(super) horizontal_col: usize,
     /// 巨大ファイルの折り返し表示で、先頭に表示している (論理行, 行内の表示行)
@@ -430,7 +430,7 @@ impl VzEditorApp {
             return Ok(false);
         }
         if h.is_indexing() {
-            self.cur_slot_mut().huge.pending_jump = Some(row);
+            self.cur_slot_mut().huge.pending_jump = Some((row, 0));
             self.status_message = format!("索引作成中: {}行に届いたら移動します", row + 1);
             return Ok(true);
         }
@@ -441,10 +441,10 @@ impl VzEditorApp {
     pub(super) fn poll_huge_tasks(&mut self) {
         let idx = self.active_buf;
         // 行ジャンプ
-        if let Some(row) = self.buffers[idx].huge.pending_jump {
+        if let Some((row, col)) = self.buffers[idx].huge.pending_jump {
             if row < self.buffers[idx].buffer.line_count() {
                 self.buffers[idx].huge.pending_jump = None;
-                self.move_to_search_position(row, 0);
+                self.move_to_search_position(row, col);
                 self.status_message = format!("{}行へ移動しました", row + 1);
             }
         }

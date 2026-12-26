@@ -263,6 +263,31 @@ impl VzEditorApp {
         }
     }
 
+    /// 起動引数のファイルを開き、`-g` で指定された行・桁へカーソルを移す。
+    pub(super) fn open_targets(&mut self, targets: Vec<OpenTarget>) {
+        let jumps: Vec<_> = targets
+            .iter()
+            .filter_map(|t| Some((t.path.clone(), t.pos?)))
+            .collect();
+        self.open_paths(targets.into_iter().map(|t| t.path).collect(), true);
+        for (path, pos) in jumps {
+            let Some(idx) = self.find_buffer_by_path(&path) else {
+                continue;
+            };
+            let slot = &mut self.buffers[idx];
+            slot.buffer.clear_selection();
+            // 巨大ファイルの索引がまだ届いていない行は、届いたときに移る
+            if pos.0 >= slot.buffer.line_count()
+                && slot.buffer.huge().is_some_and(|h| h.is_indexing())
+            {
+                slot.huge.pending_jump = Some(pos);
+            } else {
+                slot.buffer.set_cursor(pos.0, pos.1);
+            }
+        }
+        self.need_scroll_to_cursor = true;
+    }
+
     /// ドロップされたファイルを開く。
     pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let paths: Vec<PathBuf> = ctx.input(|i| {

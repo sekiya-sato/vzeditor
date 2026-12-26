@@ -8,6 +8,7 @@ use std::time::Duration;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use vz_core::buffer::{file_stamp, TextBuffer};
 use vz_core::huge::search::{self, Matcher};
+use vz_core::launch::OpenTarget;
 use vz_core::search::{SearchOptions, SearchPattern, TextRange};
 use vz_macro::api::{self, Value};
 use vz_macro::record::{self, Step};
@@ -87,7 +88,7 @@ pub(super) struct Editor {
 }
 
 impl Editor {
-    pub fn new(paths: Vec<PathBuf>) -> Self {
+    pub fn new(files: Vec<OpenTarget>) -> Self {
         let mut editor = Self {
             documents: Vec::new(),
             current: 0,
@@ -105,9 +106,11 @@ impl Editor {
             escape_pressed: || false,
         };
         let mut errors = Vec::new();
-        for path in paths {
-            if let Err(err) = editor.open(&path) {
-                errors.push(format!("{}: {err}", path.display()));
+        for OpenTarget { path, pos } in files {
+            match (editor.open(&path), pos) {
+                (Err(err), _) => errors.push(format!("{}: {err}", path.display())),
+                (Ok(()), Some((line, col))) => editor.buffer_mut().set_cursor(line, col),
+                (Ok(()), None) => {}
             }
         }
         if editor.documents.is_empty() {

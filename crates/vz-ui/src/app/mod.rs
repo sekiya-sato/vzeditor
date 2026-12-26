@@ -58,6 +58,7 @@ use vz_core::filer::{
     resolve_dir_input, ActivePane, FileEntry, FilerState,
 };
 use vz_core::huge::HugeDoc;
+use vz_core::launch::OpenTarget;
 use vz_platform::dialog::{spawn_open_dialog, spawn_save_dialog, DialogResult};
 use vz_platform::print::PrintResult;
 use vz_platform::send_to_app::{
@@ -689,7 +690,7 @@ pub enum StartupRestore {
 impl VzEditorApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        initial_paths: Vec<PathBuf>,
+        initial_files: Vec<OpenTarget>,
         settings: Settings,
         restore: StartupRestore,
     ) -> Self {
@@ -704,7 +705,7 @@ impl VzEditorApp {
         let status_message =
             String::from("^S保存  Shift+移動で選択  ^Tabバッファ切替  Escファイラー  F1ヘルプ");
         let mut initial_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        if let Some(first) = initial_paths.first() {
+        if let Some(first) = initial_files.first().map(|f| &f.path) {
             let dir = if first.is_dir() {
                 Some(first.as_path())
             } else {
@@ -836,9 +837,9 @@ impl VzEditorApp {
             }
             StartupRestore::SavedIfShift => {}
         }
-        if !initial_paths.is_empty() {
+        if !initial_files.is_empty() {
             // 存在しないパスは新規ファイルとして開く（従来の `vz 新規.txt` と同じ）
-            app.open_paths(initial_paths, true);
+            app.open_targets(initial_files);
         }
         if let Some(dir) = session_dir {
             let ctx = cc.egui_ctx.clone();

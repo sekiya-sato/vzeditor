@@ -4,9 +4,8 @@ mod screen;
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
-use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossterm::cursor::{Hide, Show};
@@ -18,33 +17,31 @@ use crossterm::execute;
 use crossterm::style::ResetColor;
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use signal_hook::{consts::signal, flag};
+use vz_core::launch::{open_targets, OpenTarget};
 
 use editor::Editor;
 
-pub(super) fn paths(args: &[OsString]) -> Option<Vec<PathBuf>> {
+pub(super) fn paths(args: &[OsString]) -> Option<Vec<OpenTarget>> {
     let (enabled, paths) = split_args(args);
     enabled.then_some(paths)
 }
 
 /// 引数を `--tm` / `--terminal` の有無とファイル名に分ける（`--` より後はすべてファイル名）。
-fn split_args(args: &[OsString]) -> (bool, Vec<PathBuf>) {
+fn split_args(args: &[OsString]) -> (bool, Vec<OpenTarget>) {
     let mut enabled = false;
     let mut options = true;
-    let mut paths = Vec::new();
-    for arg in args {
-        if options && arg == "--" {
-            options = false;
-        } else if options && (arg == "--tm" || arg == "--terminal") {
-            enabled = true;
-        } else {
-            paths.push(PathBuf::from(arg));
-        }
-    }
-    (enabled, paths)
+    let files = args.iter().filter(|arg| {
+        options &= *arg != "--";
+        let terminal = options && (*arg == "--tm" || *arg == "--terminal");
+        enabled |= terminal;
+        !terminal
+    });
+    let files = open_targets(files.cloned());
+    (enabled, files)
 }
 
 /// GUI を開けないときに端末モードで開くファイル。リリースの復元とタブの切り離しは GUI 専用なので None。
-pub(super) fn fallback_paths(args: &[OsString]) -> Option<Vec<PathBuf>> {
+pub(super) fn fallback_paths(args: &[OsString]) -> Option<Vec<OpenTarget>> {
     let gui_only = args
         .first()
         .and_then(|arg| arg.to_str())
@@ -65,7 +62,7 @@ pub(super) fn has_tty() -> bool {
 }
 
 /// 表示先が無く対話端末から起動したら、GUI を試さずに端末モードで開くファイル。
-pub(super) fn auto_paths(args: &[OsString]) -> Option<Vec<PathBuf>> {
+pub(super) fn auto_paths(args: &[OsString]) -> Option<Vec<OpenTarget>> {
     let headless = no_display(
         std::env::var_os("DISPLAY"),
         std::env::var_os("WAYLAND_DISPLAY"),
@@ -129,7 +126,7 @@ fn escape_pressed() -> bool {
     escape
 }
 
-pub(super) fn run(paths: Vec<PathBuf>) -> io::Result<()> {
+pub(super) fn run(files: Vec<OpenTarget>) -> io::Result<()> {
     if !has_tty() {
         return Err(io::Error::other("標準入力と標準出力に対話端末が必要です"));
     }
@@ -139,7 +136,7 @@ pub(super) fn run(paths: Vec<PathBuf>) -> io::Result<()> {
         flag::register(sig, Arc::clone(&stop))?;
     }
     let _terminal = Terminal::enter()?;
-    let mut editor = Editor::new(paths);
+    let mut editor = Editor::new(files);
     editor.use_macro_file(vz_macro::store::macros_path(), escape_pressed);
     let mut redraw = true;
     while !stop.load(Ordering::Relaxed) {
@@ -179,12 +176,16 @@ pub(super) fn run(paths: Vec<PathBuf>) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    fn files(paths: &[&str]) -> Vec<OpenTarget> {
+        open_targets(["--"].iter().chain(paths).map(OsString::from))
+    }
+
     #[test]
     fn fallback_paths_skip_gui_only_startups() {
         let args = |v: &[&str]| v.iter().map(OsString::from).collect::<Vec<_>>();
         assert_eq!(
             fallback_paths(&args(&["a", "--", "--tm"])),
-            Some(["a", "--tm"].map(PathBuf::from).to_vec())
+            Some(files(&["a", "--tm"]))
         );
         assert_eq!(fallback_paths(&args(&[])), Some(Vec::new()));
         assert_eq!(fallback_paths(&args(&["--tab-transfer", "1"])), None);
@@ -204,10 +205,7 @@ mod tests {
     fn terminal_option_can_follow_paths_and_stops_at_separator() {
         for flag in ["--tm", "--terminal"] {
             let args = ["a", flag, "--", "--tm", "--terminal", "b"].map(OsString::from);
-            assert_eq!(
-                paths(&args),
-                Some(["a", "--tm", "--terminal", "b"].map(PathBuf::from).to_vec())
-            );
+            assert_eq!(paths(&args), Some(files(&["a", "--tm", "--terminal", "b"])));
             assert_eq!(paths(&args[2..]), None);
             assert_eq!(paths(&args[1..2]), Some(Vec::new()));
         }
