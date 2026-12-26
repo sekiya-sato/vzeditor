@@ -851,3 +851,30 @@ fn unreadable_bytes_are_counted() {
         "ok\nあ \u{FFFD}\u{FFFD}\n"
     );
 }
+
+/// 読めないバイトを含む行は、行の編集で書き直さない
+#[test]
+fn line_edits_refuse_unreadable_lines() {
+    let dir = TempDir::new("unreadable_edit");
+    let path = dir.0.join("a.txt");
+    let body = b"\xE3\x81\x82 ok\nbad \xFF\n";
+    std::fs::write(&path, body).unwrap();
+    let mut buf = crate::buffer::TextBuffer::open_huge(&path).unwrap();
+    buf.huge_mut().unwrap().wait_index();
+    let content = |buf: &crate::buffer::TextBuffer| {
+        let h = buf.huge().unwrap();
+        h.read(0, h.len()).into_owned()
+    };
+    buf.set_cursor(1, 0);
+    buf.duplicate_line();
+    assert_eq!(content(&buf), body);
+    assert!(buf.take_error().is_some());
+    buf.select_all();
+    buf.indent_selection(false);
+    assert_eq!(content(&buf), body);
+    assert!(buf.take_error().is_some());
+    buf.clear_selection();
+    buf.set_cursor(0, 0);
+    buf.duplicate_line();
+    assert!(content(&buf).starts_with("あ ok\nあ ok\n".as_bytes()));
+}

@@ -525,6 +525,9 @@ impl TextBuffer {
         };
         let range_end = (last, self.line_char_len(last));
         if self.huge.is_some() {
+            if !self.check_huge_lines_readable(first, last) {
+                return true;
+            }
             let text = self.text_in_range((first, 0), range_end);
             if (last > first || range_end.1 > 0) && text.is_empty() {
                 self.error = Some("選択範囲が大きすぎます".to_string());
@@ -556,6 +559,26 @@ impl TextBuffer {
             self.select_range((first, 0), new_end);
         }
         true
+    }
+
+    /// 巨大ファイルの行 first..=last を文字列にして書き直しても、文字が失われないか。
+    /// 失われるなら理由を `error` に入れて false（大きすぎる・索引が届いていない範囲は後の処理で断る）。
+    fn check_huge_lines_readable(&mut self, first: usize, last: usize) -> bool {
+        let end = (last, self.line_char_len(last));
+        if self.check_copy((first, 0), end).is_err() {
+            return true;
+        }
+        let Some(h) = &self.huge else {
+            return true;
+        };
+        let range = h.pos_to_offset(first, 0).zip(h.pos_to_offset(end.0, end.1));
+        match range.map_or(Ok(()), |(a, b)| h.check_readable(a, b)) {
+            Ok(()) => true,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                false
+            }
+        }
     }
 
     /// 指定範囲をコピー・切り取りできるか。巨大ファイルで上限を超えるか、索引が届いていなければ理由を返す。
@@ -686,6 +709,9 @@ impl TextBuffer {
     pub fn duplicate_line(&mut self) {
         if self.huge.is_some() {
             let (line, col) = self.cursor_pos();
+            if !self.check_huge_lines_readable(line, line) {
+                return;
+            }
             let text = format!("\n{}", self.line(line));
             let end = (line, self.line_char_len(line));
             if self.huge_replace(end, end, &text, false) {
