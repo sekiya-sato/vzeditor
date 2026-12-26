@@ -948,6 +948,9 @@ impl VzEditorApp {
 
             // 窓で切れた長い行には改行記号を付けない
             let cut = huge && !huge_wrap && line_len >= window_cols;
+            // 変換中の文字列より後ろの印は、その幅だけ右へずらす
+            let preedit_shift = preedit.as_ref().map(|(byte, _, g)| (*byte, g.size().x));
+            let mark_whitespace = self.show_whitespace && line.contains(['\t', '\u{3000}']);
             let has_newline = last_seg && line_idx + 1 < total_lines && !cut;
             let end_x = if let Some((byte_pos, _, g_pre)) = preedit {
                 let mut cur_x = text_origin_x;
@@ -985,6 +988,10 @@ impl VzEditorApp {
                 cur_x
             } else {
                 let galley = layout_text(0..line.len());
+                if mark_whitespace {
+                    // 印の位置は描いた文字の配置から求める（幅を測るためのレイアウトを増やさない）
+                    let _ = line_galley.set(galley.clone());
+                }
                 let end_x = text_origin_x + galley.size().x;
                 // 折り返しなしの長い行は、見えている文字（前後に少し余裕）の頂点だけを描く。
                 // 頂点は行全体のレイアウトのものをそのまま使うので、表示は変わらない
@@ -1003,6 +1010,53 @@ impl VzEditorApp {
                 );
                 end_x
             };
+
+            if mark_whitespace {
+                let mut glyphs = 0;
+                for (byte, c) in line.char_indices() {
+                    let cells = if c == '\t' { 4 } else { 1 };
+                    if matches!(c, '\t' | '\u{3000}') {
+                        let shift = preedit_shift
+                            .filter(|&(from, _)| byte >= from)
+                            .map_or(0.0, |(_, w)| w);
+                        let left = text_origin_x + x_of_glyphs(glyphs) + shift;
+                        if left > editor_rect.max.x {
+                            break;
+                        }
+                        let right = text_origin_x + x_of_glyphs(glyphs + cells) + shift;
+                        if right >= editor_rect.min.x {
+                            let center_y = y + self.line_height * 0.5;
+                            // 選択の背景は印の色に近いので、明るい色にする
+                            let color = if selection.contains(&byte) {
+                                TEXT_CYAN
+                            } else {
+                                TEXT_CR_MARK
+                            };
+                            if c == '\t' {
+                                editor_painter.text(
+                                    Pos2::new(left + 1.0, center_y),
+                                    Align2::LEFT_CENTER,
+                                    "›",
+                                    FontId::monospace(marker_font_size),
+                                    color,
+                                );
+                            } else {
+                                let side = (right - left) * 0.7;
+                                editor_painter.rect_stroke(
+                                    Rect::from_center_size(
+                                        Pos2::new((left + right) * 0.5, center_y),
+                                        Vec2::splat(side),
+                                    ),
+                                    CornerRadius::ZERO,
+                                    Stroke::new(1.0_f32, color),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        }
+                    }
+                    glyphs += cells;
+                }
+            }
 
             if has_newline {
                 editor_painter.text(

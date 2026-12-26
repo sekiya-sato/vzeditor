@@ -37,6 +37,8 @@ pub struct Settings {
     pub auto_indent: bool,
     /// 行番号を表示する（既定オン）
     pub line_numbers: bool,
+    /// 全角スペース・タブの印を表示する（既定オン）
+    pub show_whitespace: bool,
     pub syntax_highlight: bool,
     /// Markdown ビューの目次を表示する
     pub markdown_toc: bool,
@@ -66,6 +68,7 @@ impl Default for Settings {
             word_wrap: false,
             auto_indent: true,
             line_numbers: true,
+            show_whitespace: true,
             syntax_highlight: true,
             markdown_toc: false,
             print_landscape: false,
@@ -98,6 +101,7 @@ impl Settings {
                 "word_wrap" => s.word_wrap = value == "true",
                 "auto_indent" => s.auto_indent = value != "false",
                 "line_numbers" => s.line_numbers = value != "false",
+                "show_whitespace" => s.show_whitespace = value != "false",
                 "syntax_highlight" => s.syntax_highlight = value != "false",
                 "markdown_toc" => s.markdown_toc = value == "true",
                 "font_size" => s.font_size = finite(value).unwrap_or(s.font_size),
@@ -135,7 +139,7 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nword_wrap={}\nauto_indent={}\nline_numbers={}\nsyntax_highlight={}\nmarkdown_toc={}\n",
+            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nword_wrap={}\nauto_indent={}\nline_numbers={}\nshow_whitespace={}\nsyntax_highlight={}\nmarkdown_toc={}\n",
             self.opacity,
             self.text_opacity,
             self.always_on_top,
@@ -143,6 +147,7 @@ impl Settings {
             self.word_wrap,
             self.auto_indent,
             self.line_numbers,
+            self.show_whitespace,
             self.syntax_highlight,
             self.markdown_toc
         );
@@ -236,6 +241,7 @@ mod tests {
             word_wrap: true,
             auto_indent: false,
             line_numbers: false,
+            show_whitespace: false,
             syntax_highlight: false,
             markdown_toc: true,
             print_landscape: true,
@@ -255,6 +261,7 @@ mod tests {
         };
         assert_eq!(Settings::parse(&s.serialize()), s);
         assert!(Settings::parse("line_numbers=false").syntax_highlight);
+        assert!(Settings::parse("line_numbers=false").show_whitespace);
         assert!(!Settings::parse("line_numbers=false").markdown_toc);
         let no_window = Settings {
             window: None,

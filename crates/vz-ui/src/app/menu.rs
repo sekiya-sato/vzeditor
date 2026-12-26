@@ -167,6 +167,16 @@ impl VzEditorApp {
             }
             MenuAction::ToggleAutoIndent => self.toggle_auto_indent(),
             MenuAction::ToggleLineNumbers => self.toggle_line_numbers(),
+            MenuAction::ToggleWhitespace => {
+                self.show_whitespace = !self.show_whitespace;
+                self.status_message = if self.show_whitespace {
+                    "全角スペース・タブの印: 表示"
+                } else {
+                    "全角スペース・タブの印: 非表示"
+                }
+                .into();
+                self.save_settings();
+            }
             MenuAction::ToggleOverwrite => self.toggle_overwrite_mode(),
             MenuAction::OpenSearch(dialog) => self.open_search_dialog(dialog),
             MenuAction::RepeatSearch(up) => self.repeat_search(up),

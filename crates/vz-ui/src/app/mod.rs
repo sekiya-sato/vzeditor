@@ -270,6 +270,8 @@ enum MenuAction {
     ToggleAutoIndent,
     /// 行番号の表示 / 非表示（Alt+Shift+L。設定に保存）
     ToggleLineNumbers,
+    /// 全角スペース・タブの印の表示 / 非表示（設定に保存）
+    ToggleWhitespace,
     ToggleOverwrite,
     // Search
     OpenSearch(SearchDialog),
@@ -604,6 +606,8 @@ pub struct VzEditorApp {
     show_line_numbers: bool,
     /// プロジェクトタブの行番号（タブを作るときは非表示。保存しない）
     project_line_numbers: bool,
+    /// 全角スペース・タブの印を表示する（編集メニューで切替、既定オン。設定に保存）
+    show_whitespace: bool,
     /// フレームの最後にクリップボードへ書き出す文字列（ctx を持たない処理から使う）
     clipboard_out: Option<String>,
 
@@ -770,6 +774,7 @@ impl VzEditorApp {
             overwrite_mode: false,
             auto_indent: settings.auto_indent,
             show_line_numbers: settings.line_numbers,
+            show_whitespace: settings.show_whitespace,
             project_line_numbers: false,
             clipboard_out: None,
             release_watcher: None,

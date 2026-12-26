@@ -263,6 +263,26 @@ fn file_tab_list_switches_between_editor_terminal_and_browser() {
     assert!(app.terminal.is_none());
 }
 
+/// 全角スペース・タブの印は、表示をオンにした分だけ描く図形が増える
+#[test]
+fn edit_menu_switches_whitespace_marks() {
+    let mut app = make_sakura_app("\ta　b　c");
+    let ctx = egui::Context::default();
+    let shapes = |app: &mut VzEditorApp| {
+        ctx.run(egui::RawInput::default(), |ctx| {
+            app.render_editor_canvas(ctx);
+        })
+        .shapes
+        .len()
+    };
+    shapes(&mut app);
+    let shown = shapes(&mut app);
+    assert!(app.show_whitespace);
+    app.execute_menu_action(&ctx, MenuAction::ToggleWhitespace);
+    assert!(!app.show_whitespace);
+    assert_eq!(shown - shapes(&mut app), 3);
+}
+
 #[test]
 fn edit_menu_and_common_shortcut_switch_syntax_highlight() {
     let mut app = make_test_app();

@@ -53,6 +53,7 @@ impl VzEditorApp {
             markdown_toc: self.markdown_toc,
             auto_indent: self.auto_indent,
             line_numbers: self.show_line_numbers,
+            show_whitespace: self.show_whitespace,
             print_landscape: self.print_setup.orientation == Orientation::Landscape,
             print_font_size: self.print_setup.font_pt,
             print_page_numbers: self.print_setup.page_numbers,

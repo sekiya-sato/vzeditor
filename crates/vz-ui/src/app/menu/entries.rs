@@ -265,6 +265,16 @@ impl VzEditorApp {
                     enabled: true,
                 },
                 MenuEntry::Item {
+                    label: if self.show_whitespace {
+                        "全角スペース・タブの印を非表示"
+                    } else {
+                        "全角スペース・タブの印を表示"
+                    },
+                    shortcut: "",
+                    action: MenuAction::ToggleWhitespace,
+                    enabled: true,
+                },
+                MenuEntry::Item {
                     label: if self.overwrite_mode {
                         "挿入モードに戻す"
                     } else {
