@@ -456,6 +456,11 @@ impl SearchState {
             .map(|job| job.counter.index())
     }
 
+    /// 一致がある行（スクロールバーの目印）。
+    pub(super) fn match_rows(&self, slot: &BufferSlot) -> Option<&[usize]> {
+        self.match_index(slot).map(MatchIndex::rows)
+    }
+
     /// 「一致 3/12件」のような表示。検索していない・表示がオフなら None。
     pub(super) fn match_count_text(&self, slot: &BufferSlot) -> Option<String> {
         self.highlight()?;
@@ -1664,6 +1669,8 @@ mod tests {
             app.repeat_search(false);
             app.repeat_search(false);
             assert_eq!(count_text(&mut app).as_deref(), Some("一致 3/3件"));
+            let slot = app.cur_slot();
+            assert_eq!(app.search.match_rows(slot), Some(&[0, 2][..]));
             // 一致でない選択では何件目かを出さない
             app.cur_buf_mut().select_range((0, 0), (0, 2));
             assert_eq!(count_text(&mut app).as_deref(), Some("一致 3件"));
@@ -1671,6 +1678,7 @@ mod tests {
             assert_eq!(count_text(&mut app).as_deref(), Some("一致 5件"));
             app.toggle_search_highlight();
             assert_eq!(count_text(&mut app), None);
+            assert_eq!(app.search.match_rows(app.cur_slot()), None);
             app.toggle_search_highlight();
             app.search.query = "無い語".into();
             app.repeat_search(false);

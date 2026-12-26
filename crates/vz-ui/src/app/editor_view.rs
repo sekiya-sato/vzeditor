@@ -1207,6 +1207,25 @@ impl VzEditorApp {
             }
         }
 
+        // 検索の一致がある行の目印（つまみの上に重ねる）
+        if let Some(rows) = self.search.match_rows(self.cur_slot()) {
+            let y_of = |line: usize| {
+                let row = wrap.as_ref().map_or(line, |w| w.row_of(line, 0));
+                let ratio = (row as f64 + 0.5) / total_rows.max(1) as f64;
+                sb_rect.min.y + ratio as f32 * sb_rect.height()
+            };
+            for (top, bottom) in scrollbar_ticks(rows, y_of) {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(sb_rect.min.x + 1.0, top),
+                        Pos2::new(sb_rect.max.x - 1.0, bottom),
+                    ),
+                    CornerRadius::ZERO,
+                    SEARCH_HIT_BG,
+                );
+            }
+        }
+
         let slot = self.cur_slot_mut();
         slot.scroll_x = scroll_x;
         slot.huge.horizontal_col = hcol;
@@ -1253,6 +1272,27 @@ fn clip_hits_to_segment(
                 end.min(seg_end) - seg_start,
             )
         })
+}
+
+/// スクロールバーの検索の目印の高さ。
+const TICK_HEIGHT: f32 = 2.0;
+
+/// 一致がある行（昇順）から、目印を描く縦の範囲を求める。続く目印は 1 つにまとめ、
+/// 一致が何行あっても、調べる数と描く数はスクロールバーの高さで決まる。
+fn scrollbar_ticks(rows: &[usize], y_of: impl Fn(usize) -> f32) -> Vec<(f32, f32)> {
+    let mut ticks: Vec<(f32, f32)> = Vec::new();
+    let mut rest = rows;
+    while let Some((&row, after)) = rest.split_first() {
+        let y = y_of(row);
+        let (top, bottom) = (y - TICK_HEIGHT * 0.5, y + TICK_HEIGHT * 0.5);
+        match ticks.last_mut() {
+            // 1px 未満のすき間は見分けられないのでつなぐ
+            Some(last) if top < last.1 + 1.0 => last.1 = bottom,
+            _ => ticks.push((top, bottom)),
+        }
+        rest = &after[after.partition_point(|&row| y_of(row) < y + TICK_HEIGHT)..];
+    }
+    ticks
 }
 
 fn display_glyph_count(text: &str) -> usize {
@@ -1360,6 +1400,20 @@ fn caret_repaint_delay(t: f64, preedit: bool) -> std::time::Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrollbar_ticks_merge_overlapping_rows() {
+        // 1 行 0.5px で続く一致は 1 つの帯になる
+        let rows: Vec<usize> = (0..=1000).collect();
+        let ticks = scrollbar_ticks(&rows, |row| row as f32 * 0.5);
+        assert_eq!(ticks, [(-1.0, 501.0)]);
+        // 離れた行は別々に残る
+        assert_eq!(
+            scrollbar_ticks(&[1, 9], |row| row as f32),
+            [(0.0, 2.0), (8.0, 10.0)]
+        );
+        assert!(scrollbar_ticks(&[], |row| row as f32).is_empty());
+    }
 
     /// 長い行の見えている部分だけを描くとき、残す頂点は行全体のものと同じで、範囲にかかる
     /// 文字はすべて残る
