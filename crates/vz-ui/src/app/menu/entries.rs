@@ -42,6 +42,12 @@ impl VzEditorApp {
                     enabled: true,
                 },
                 MenuEntry::Item {
+                    label: "再読み込み",
+                    shortcut: "",
+                    action: MenuAction::ReloadFile,
+                    enabled: in_editor && self.cur_buf().file_path.is_some(),
+                },
+                MenuEntry::Item {
                     label: "上書き保存",
                     shortcut: "Ctrl+S",
                     action: MenuAction::SaveFile,

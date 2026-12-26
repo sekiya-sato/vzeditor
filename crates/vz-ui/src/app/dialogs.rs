@@ -1122,50 +1122,51 @@ impl VzEditorApp {
                         )
                     })
                     .unwrap_or_default();
-                modal_window(ctx, "外部での変更", TEXT_AMBER)
-                    .show(ctx, |ui| {
-                        ui.set_min_width(420.0);
+                modal_window(ctx, "外部での変更", TEXT_AMBER).show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "「{name}」が外部で変更されました。再読み込みしますか？"
+                        ))
+                        .font(FontId::monospace(13.5))
+                        .color(TEXT_AMBER),
+                    );
+                    ui.label(
+                        egui::RichText::new(path)
+                            .font(FontId::monospace(12.5))
+                            .color(TEXT_DIM_CYAN),
+                    );
+                    if dirty {
+                        ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new(format!("「{name}」が外部で変更されました。再読み込みしますか？"))
-                                .font(FontId::monospace(13.5))
-                                .color(TEXT_AMBER),
-                        );
-                        ui.label(
-                            egui::RichText::new(path)
-                                .font(FontId::monospace(12.5))
-                                .color(TEXT_DIM_CYAN),
-                        );
-                        if dirty {
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(
-                                    "vz での未保存の変更は破棄されます（再読み込み後に「元に戻す」で戻せます）",
-                                )
+                            egui::RichText::new(self.discard_on_reload_text(idx))
                                 .font(FontId::monospace(13.0))
                                 .color(TEXT_WHITE),
-                            );
-                            ui.label(
-                                egui::RichText::new(
-                                    "「このまま」の後に保存すると、外部の変更を上書きします",
-                                )
-                                .font(FontId::monospace(13.0))
-                                .color(TEXT_WHITE),
-                            );
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "「このまま」の後に保存すると、外部の変更を上書きします",
+                            )
+                            .font(FontId::monospace(13.0))
+                            .color(TEXT_WHITE),
+                        );
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("再読み込み (Y)").clicked()
+                            || (keys_ok && ui.input(|i| i.key_pressed(Key::Y)))
+                        {
+                            do_reload = true;
                         }
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("再読み込み (Y)").clicked()
-                                || (keys_ok && ui.input(|i| i.key_pressed(Key::Y)))
-                            {
-                                do_reload = true;
-                            }
-                            if ui.button("このまま (ESC / N)").clicked()
-                                || (keys_ok && ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::N)))
-                            {
-                                do_keep = true;
-                            }
-                        });
+                        if ui.button("このまま (ESC / N)").clicked()
+                            || (keys_ok
+                                && ui
+                                    .input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::N)))
+                        {
+                            do_keep = true;
+                        }
                     });
+                });
 
                 if do_reload {
                     keep_modal = false;
@@ -1178,6 +1179,53 @@ impl VzEditorApp {
                     self.status_message = format!("外部での変更を読み込みませんでした: {name}");
                 } else if idx >= self.buffers.len() {
                     keep_modal = false;
+                }
+            }
+
+            FilerModal::ConfirmDiscardReload { buf_idx } => {
+                let idx = *buf_idx;
+                if self.mode != AppMode::Editor || idx != self.active_buf {
+                    return;
+                }
+                let name = self.cur_buf().display_name();
+                let warning = self.discard_on_reload_text(idx);
+                let mut answer = None;
+                modal_window(ctx, "再読み込み", TEXT_AMBER).show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "「{name}」をディスク上の内容で読み直しますか？"
+                        ))
+                        .font(FontId::monospace(13.5))
+                        .color(TEXT_AMBER),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(warning)
+                            .font(FontId::monospace(13.0))
+                            .color(TEXT_WHITE),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("再読み込み (Y)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Y))
+                        {
+                            answer = Some(true);
+                        }
+                        if ui.button("キャンセル (ESC / N)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::N))
+                        {
+                            answer = Some(false);
+                        }
+                    });
+                });
+                if let Some(reload) = answer {
+                    keep_modal = false;
+                    if reload {
+                        self.reload_buffer(idx);
+                    } else {
+                        self.status_message = "再読み込みをキャンセルしました".into();
+                    }
                 }
             }
 

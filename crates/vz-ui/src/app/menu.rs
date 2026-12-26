@@ -127,6 +127,7 @@ impl VzEditorApp {
         match action {
             MenuAction::NewBuffer => self.new_empty_buffer(),
             MenuAction::OpenFile => self.trigger_open(),
+            MenuAction::ReloadFile => self.trigger_reload(),
             MenuAction::SaveFile => self.trigger_save(),
             MenuAction::SaveAs => self.trigger_save_as(),
             MenuAction::SaveWithEncoding => self.open_encoding_dialog(),

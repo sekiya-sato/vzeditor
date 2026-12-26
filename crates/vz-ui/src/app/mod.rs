@@ -229,6 +229,8 @@ enum MenuAction {
     // File
     NewBuffer,
     OpenFile,
+    /// ディスク上のファイルを読み直す（キーの割り当てなし）
+    ReloadFile,
     SaveFile,
     SaveAs,
     /// 文字コードを選んで保存する（キーの割り当てなし）
@@ -437,6 +439,10 @@ enum FilerModal {
         stamp: FileStamp,
         /// 表示した時刻（直後の打鍵で答えてしまわないようにする）
         shown: std::time::Instant,
+    },
+    /// メニューの「再読み込み」で、未保存の変更を破棄してよいか確認する
+    ConfirmDiscardReload {
+        buf_idx: usize,
     },
     /// 印刷の確認（プリンター・向き・文字サイズ・ページ番号・ヘッダーを変えられる）。pages は今の設定でのページ数（None = 大きすぎる）
     ConfirmPrint {

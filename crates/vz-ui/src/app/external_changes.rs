@@ -79,21 +79,53 @@ impl VzEditorApp {
         }
     }
 
+    /// メニューの「再読み込み」。未保存の変更があれば、破棄してよいか確認する。
+    pub(super) fn trigger_reload(&mut self) {
+        let slot = self.cur_slot();
+        if slot.buffer.file_path.is_none() {
+            self.status_message = "ファイル名がないため再読み込みできません".into();
+        } else if slot.huge.is_saving() || slot.huge.is_replacing() {
+            self.status_message = "保存・置換が終わってから再読み込みしてください".into();
+        } else if slot.buffer.dirty {
+            self.filer_modal = Some(FilerModal::ConfirmDiscardReload {
+                buf_idx: self.active_buf,
+            });
+        } else {
+            self.reload_buffer(self.active_buf);
+        }
+    }
+
+    /// 再読み込みで未保存の変更がどうなるかの説明。巨大ファイルは Undo の履歴も捨てる。
+    pub(super) fn discard_on_reload_text(&self, idx: usize) -> &'static str {
+        if self.buffers.get(idx).is_some_and(|s| s.buffer.is_huge()) {
+            "vz での未保存の変更は破棄されます（巨大ファイルは「元に戻す」で戻せません）"
+        } else {
+            "vz での未保存の変更は破棄されます（再読み込み後に「元に戻す」で戻せます）"
+        }
+    }
+
     /// バッファをファイルから読み直す。
     pub(super) fn reload_buffer(&mut self, idx: usize) {
         let Some(slot) = self.buffers.get_mut(idx) else {
             return;
         };
         let name = slot.buffer.display_name();
+        let huge = slot.buffer.is_huge();
         match slot.buffer.reload_from_disk() {
             Ok(()) => {
                 slot.ignored_stamp = None;
                 slot.wrap = None;
+                if huge {
+                    // 読み込み前の内容に対する検索や折り返しの結果を使わない
+                    slot.huge = Default::default();
+                }
                 slot.markdown.scroll_dirty = true;
                 self.need_scroll_to_cursor = true;
-                self.status_message = format!(
-                    "外部での変更を読み込みました: {name}（元に戻すで読み込み前に戻せます）"
-                );
+                self.status_message = if huge {
+                    format!("再読み込みしました: {name}")
+                } else {
+                    format!("再読み込みしました: {name}（元に戻すで読み込み前に戻せます）")
+                };
             }
             Err(e) => self.status_message = format!("再読み込みできません: {name}: {e}"),
         }

@@ -1275,3 +1275,89 @@ fn launch_targets_open_at_the_requested_position() {
     assert!(app.need_scroll_to_cursor);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn test_menu_reload_warns_only_when_changes_would_be_lost() {
+    let dir = fresh_test_dir("vz_menu_reload");
+    let path = dir.join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let ctx = egui::Context::default();
+    let reload_item = |app: &VzEditorApp| {
+        let items = app.build_menu_entries(TopMenu::File);
+        let at = |want: MenuAction| {
+            items
+                .iter()
+                .position(|item| matches!(item, MenuEntry::Item { action, .. } if *action == want))
+        };
+        let (open, reload) = (at(MenuAction::OpenFile), at(MenuAction::ReloadFile));
+        assert_eq!(reload, open.map(|i| i + 1));
+        matches!(items[reload.unwrap()], MenuEntry::Item { enabled, .. } if enabled)
+    };
+    let press = |app: &mut VzEditorApp, key: Key| {
+        let events = vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render_filer_modal(ctx));
+    };
+
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::new())];
+    app.active_buf = 0;
+    assert!(!reload_item(&app));
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_file(&path).unwrap())];
+    assert!(reload_item(&app));
+
+    // 未保存の変更が無ければ、尋ねずに読み直す
+    fs::write(&path, "two").unwrap();
+    app.execute_menu_action(&ctx, MenuAction::ReloadFile);
+    assert!(app.filer_modal.is_none());
+    assert_eq!(app.cur_buf().text_lines(), vec!["two"]);
+
+    // 未保存の変更があれば警告し、キャンセルでは何も変えない
+    app.cur_buf_mut().insert_text("x");
+    app.execute_menu_action(&ctx, MenuAction::ReloadFile);
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmDiscardReload { buf_idx: 0 })
+    ));
+    press(&mut app, Key::N);
+    assert!(app.filer_modal.is_none());
+    assert_eq!(app.cur_buf().text_lines(), vec!["xtwo"]);
+    assert!(app.cur_buf().dirty);
+
+    // 「再読み込み」で破棄し、元に戻すで取り戻せる
+    app.execute_menu_action(&ctx, MenuAction::ReloadFile);
+    press(&mut app, Key::Y);
+    assert!(app.filer_modal.is_none());
+    assert_eq!(app.cur_buf().text_lines(), vec!["two"]);
+    assert!(!app.cur_buf().dirty);
+    assert!(app.cur_buf_mut().undo());
+    assert_eq!(app.cur_buf().text_lines(), vec!["xtwo"]);
+
+    // 読めないときは内容を残す
+    fs::remove_file(&path).unwrap();
+    app.reload_buffer(0);
+    assert_eq!(app.cur_buf().text_lines(), vec!["xtwo"]);
+    assert!(app.status_message.starts_with("再読み込みできません"));
+
+    // 巨大ファイルは「元に戻す」で戻せないことを伝える
+    fs::write(&path, "abc\n").unwrap();
+    app.buffers = vec![BufferSlot::new(TextBuffer::open_huge(&path).unwrap())];
+    app.cur_buf_mut().huge_mut().unwrap().wait_index();
+    app.cur_buf_mut().insert_text("x");
+    app.execute_menu_action(&ctx, MenuAction::ReloadFile);
+    assert!(app.discard_on_reload_text(0).contains("戻せません"));
+    press(&mut app, Key::Y);
+    assert!(app.cur_buf().is_huge() && !app.cur_buf().dirty);
+    app.buffers.clear();
+    app.buffers.push(BufferSlot::new(TextBuffer::new()));
+    fs::remove_dir_all(&dir).unwrap();
+}
