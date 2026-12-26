@@ -879,3 +879,31 @@ fn line_edits_refuse_unreadable_lines() {
     buf.duplicate_line();
     assert!(content(&buf).starts_with("あ ok\nあ ok\n".as_bytes()));
 }
+
+/// 入力した直後（まとめる前）にすべて置換の結果を取り込んでも、結果が片付けられない
+#[test]
+fn replace_result_is_kept_right_after_typing() {
+    let dir = TempDir::new("adopt_after_typing");
+    let path = dir.0.join("a.txt");
+    std::fs::write(
+        &path, "cat
+",
+    )
+    .unwrap();
+    let mut doc = HugeDoc::open(&path).unwrap();
+    doc.wait_index();
+    doc.insert(0, "x").unwrap();
+    let work = dir.0.join("work.tmp");
+    std::fs::write(
+        &work, "xdog
+",
+    )
+    .unwrap();
+    doc.adopt_work_file(&work).unwrap();
+    doc.wait_index();
+    assert_eq!(doc.line_text(0), "xdog");
+    doc.undo();
+    assert_eq!(doc.line_text(0), "xcat");
+    doc.undo();
+    assert_eq!(doc.line_text(0), "cat");
+}

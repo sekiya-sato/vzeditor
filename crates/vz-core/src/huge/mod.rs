@@ -1183,6 +1183,8 @@ impl HugeDoc {
 
     /// すべて置換の結果（作業ファイル。本文だけで BOM なし）を文書の中身にする。Undo 1 回で置換前に戻る。
     pub fn adopt_work_file(&mut self, path: &Path) -> io::Result<()> {
+        // 使われていない作業ファイルを片付ける処理が走るので、対応付けを加える前に入力中の変更をまとめる
+        self.snapshot();
         let file = File::open(path)?;
         let len = file.metadata()?.len();
         let mut new = Vec::new();
@@ -1209,7 +1211,6 @@ impl HugeDoc {
         } else {
             let _ = std::fs::remove_file(path);
         }
-        self.snapshot();
         self.col_cache.borrow_mut().clear();
         let old = self.tree.pieces();
         self.replace_run(0, old.len(), &new);
