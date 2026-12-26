@@ -146,6 +146,8 @@ pub(super) struct RunningMacro {
     script: String,
     /// 始めた画面（別の画面へ移ったら止める）
     mode: AppMode,
+    /// 操作しているタブの tab_id（マクロ自身の操作以外で変わったら止める）
+    tab_id: usize,
     /// この回を含めて残りの実行回数
     remaining: usize,
     count: usize,
@@ -298,6 +300,7 @@ impl VzEditorApp {
                 self.status_message = api::str_arg(args, 0).to_owned();
                 Ok(Value::Unit)
             }
+            "search.replace_all" if self.view_mode_guard() => Err(self.status_message.clone()),
             "query.open_files" => Ok(vz_macro::buffer::open_files(
                 self.buffers.iter().map(|slot| &slot.buffer),
             )),
@@ -540,6 +543,7 @@ impl VzEditorApp {
             name,
             script,
             mode: self.mode,
+            tab_id: self.cur_slot().tab_id,
             remaining: count,
             count,
         });
@@ -677,9 +681,14 @@ impl VzEditorApp {
         };
         self.key_macro.playing = true;
         let mode = running.mode;
-        let result = running
-            .run
-            .poll(&mut RunningHost { app: self, mode }, budget);
+        let result = running.run.poll(
+            &mut RunningHost {
+                app: self,
+                mode,
+                tab_id: &mut running.tab_id,
+            },
+            budget,
+        );
         self.key_macro.playing = false;
         match result {
             None => {
@@ -1268,14 +1277,26 @@ impl VzEditorApp {
 struct RunningHost<'a> {
     app: &'a mut VzEditorApp,
     mode: AppMode,
+    tab_id: &'a mut usize,
+}
+
+impl RunningHost<'_> {
+    /// 始めた画面から移った・ダイアログが開いた・利用者がタブを替えたので続けられない。
+    fn interrupted(&self) -> bool {
+        self.app.mode != self.mode
+            || self.app.macro_blocked()
+            || (self.mode == AppMode::Editor && self.app.cur_slot().tab_id != *self.tab_id)
+    }
 }
 
 impl MacroHost for RunningHost<'_> {
     fn execute(&mut self, id: &str, args: &[Value]) -> Result<Value, String> {
-        if self.app.mode != self.mode || self.app.macro_blocked() {
+        if self.interrupted() {
             return Err(MACRO_ABORTED.to_owned());
         }
-        self.app.macro_execute(id, args)
+        let result = self.app.macro_execute(id, args);
+        *self.tab_id = self.app.cur_slot().tab_id;
+        result
     }
 
     fn message(&mut self, text: &str) {
@@ -1286,7 +1307,7 @@ impl MacroHost for RunningHost<'_> {
         if !matches!(id, "search.find_clipboard" | "ui.alert" | "ui.confirm") {
             return Ok(None);
         }
-        if self.app.mode != self.mode || self.app.macro_blocked() {
+        if self.interrupted() {
             return Err(MACRO_ABORTED.to_owned());
         }
         if self.mode != AppMode::Editor {

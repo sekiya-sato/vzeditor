@@ -143,6 +143,8 @@ impl VzEditorApp {
             || self.filer_modal.is_some()
             || self.inline_prompt.is_some()
             || self.quit_after_save
+            // 実行中のマクロが、受け取ったタブを操作しないようにする
+            || self.is_running_macro()
         {
             return;
         }

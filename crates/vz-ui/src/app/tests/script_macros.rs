@@ -549,3 +549,26 @@ fn test_macro_dialog_ignores_opening_and_repeated_enter() {
     wait_macro(&mut app);
     assert_eq!(app.cur_buf().text_lines(), ["本文"]);
 }
+
+/// 実行中に利用者がタブを替えたら止め、別の文書を書き換えない。Markdown ビューではすべて置換もしない
+#[test]
+fn test_macro_stops_when_the_user_switches_tabs() {
+    let mut app = make_sakura_app("one");
+    app.add_buffer(TextBuffer::from_text("two"));
+    app.active_buf = 0;
+    save_script(&mut app, "loop", "loop { editor.insert(\"x\"); }");
+    app.load_and_run_macro(0, 1);
+    assert!(app.is_running_macro());
+    app.switch_buffer_to(1);
+    wait_macro(&mut app);
+    assert!(app.status_message.contains("中断"));
+    assert_eq!(app.cur_buf().line(0), "two");
+    assert!(!app.is_running_macro());
+
+    app.cur_buf_mut().file_path = Some(PathBuf::from("a.md"));
+    app.cur_slot_mut().markdown.visible = true;
+    save_script(&mut app, "replace", "editor.replace_all(\"two\", \"2\");");
+    app.load_and_run_macro(0, 1);
+    wait_macro(&mut app);
+    assert_eq!(app.cur_buf().line(0), "two");
+}
