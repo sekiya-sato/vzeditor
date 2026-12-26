@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::mpsc::{self, TryRecvError};
 use vz_core::grep::{self, GrepOptions, GrepOutput, GrepResults};
-use vz_core::search::{MultilineHighlights, SearchOptions, SearchPattern};
+use vz_core::search::{MultilineHighlights, SearchOptions, SearchPattern, TextRange};
 
 pub(super) const HISTORY_HINT: &str = "入力欄を空にして ↑ で履歴を表示し、↓ で空欄まで戻ります";
 
@@ -67,6 +67,69 @@ impl Drop for GrepJob {
     }
 }
 
+/// 置換ダイアログを開いたときの選択範囲。検索や 1 件ずつの置換で選択が動いても、
+/// 「すべて置換」の対象として残す。
+struct ReplaceScope {
+    tab_id: usize,
+    revision: u64,
+    range: TextRange,
+}
+
+impl ReplaceScope {
+    fn is_current(&self, slot: &BufferSlot) -> bool {
+        self.tab_id == slot.tab_id && self.revision == slot.buffer.revision
+    }
+
+    /// `hit` を置き換えて終端が `new_end` になった分だけ、範囲の端を動かす。
+    fn shift(&mut self, hit: TextRange, new_end: TextPos) {
+        let (start, end) = hit;
+        let moved = |pos: TextPos| {
+            if pos < end {
+                new_end
+            } else if pos.0 == end.0 {
+                (new_end.0, new_end.1 + pos.1 - end.1)
+            } else {
+                (pos.0 - end.0 + new_end.0, pos.1)
+            }
+        };
+        if self.range.0 > start {
+            self.range.0 = moved(self.range.0);
+        }
+        if self.range.1 > start || self.range.1 == end {
+            self.range.1 = moved(self.range.1);
+        }
+    }
+
+    /// 「3〜10行」のような表示（行頭で終わる選択は、その行を含めない）。
+    fn label(&self) -> String {
+        let (start, end) = self.range;
+        let last = if end.1 == 0 && end.0 > start.0 {
+            end.0 - 1
+        } else {
+            end.0
+        };
+        if last == start.0 {
+            format!("{}行", start.0 + 1)
+        } else {
+            format!("{}〜{}行", start.0 + 1, last + 1)
+        }
+    }
+}
+
+/// `range` が検索条件にちょうど一致する範囲か。
+fn is_hit(pattern: &SearchPattern, buf: &TextBuffer, (start, end): TextRange) -> bool {
+    if pattern.is_multiline() {
+        pattern
+            .replacement_for_range(buf, (start, end), "")
+            .is_some()
+    } else {
+        start.0 == end.0
+            && pattern
+                .replacement_for(&buf.line(start.0), start.1, end.1, "")
+                .is_some()
+    }
+}
+
 #[derive(Default)]
 struct InputHistory {
     entries: Vec<String>,
@@ -103,6 +166,7 @@ pub(super) struct SearchState {
     replace_history: InputHistory,
     clipboard: bool,
     selection_only: bool,
+    replace_scope: Option<ReplaceScope>,
     root: String,
     root_history: InputHistory,
     recursive: bool,
@@ -138,6 +202,7 @@ impl Default for SearchState {
             replace_history: InputHistory::default(),
             clipboard: false,
             selection_only: false,
+            replace_scope: None,
             root: String::new(),
             root_history: InputHistory::default(),
             recursive: true,
@@ -379,12 +444,18 @@ impl SearchState {
                                         &mut self.clipboard,
                                         "クリップボードの内容で置換",
                                     ));
-                                    ui.add_enabled(
-                                        has_selection || self.selection_only,
-                                        themed_checkbox(
-                                            &mut self.selection_only,
-                                            "すべて置換の対象を現在の選択範囲に限定",
+                                    let label = match &self.replace_scope {
+                                        Some(scope) => format!(
+                                            "すべて置換の対象を選択範囲（{}）に限定",
+                                            scope.label()
                                         ),
+                                        None => "すべて置換の対象を現在の選択範囲に限定".into(),
+                                    };
+                                    ui.add_enabled(
+                                        has_selection
+                                            || self.selection_only
+                                            || self.replace_scope.is_some(),
+                                        themed_checkbox(&mut self.selection_only, label),
                                     );
                                 }
                                 ui.horizontal_wrapped(|ui| {
@@ -739,18 +810,35 @@ impl VzEditorApp {
                 let selected = buf.and_then(|buf| {
                     let (start, end) = buf.selection_range().filter(|(s, e)| s.0 == e.0)?;
                     // 直前の検索結果が選択されたままなら、正規表現などの検索条件を残す。
-                    let is_last_hit = self.search.pattern().is_ok_and(|pattern| {
-                        pattern
-                            .replacement_for(&buf.line(start.0), start.1, end.1, "")
-                            .is_some()
-                    });
+                    let is_last_hit = self
+                        .search
+                        .pattern()
+                        .is_ok_and(|pattern| is_hit(&pattern, buf, (start, end)));
                     (!is_last_hit).then(|| buf.text_in_range(start, end))
                 });
                 if let Some(selected) = selected {
                     self.search.query = selected;
                 }
             }
-            SearchDialog::Replace => self.search.selection_only = false,
+            SearchDialog::Replace => {
+                // 範囲を選んで開いたら、その範囲に限定する。直前の検索結果が選択されたままの
+                // ときと、選択が見えない Markdown ビューでは限定しない
+                let slot = self.cur_slot();
+                let range = slot.buffer.selection_range().filter(|&range| {
+                    !slot.markdown.visible
+                        && !self
+                            .search
+                            .pattern()
+                            .is_ok_and(|pattern| is_hit(&pattern, &slot.buffer, range))
+                });
+                let scope = range.map(|range| ReplaceScope {
+                    tab_id: slot.tab_id,
+                    revision: slot.buffer.revision,
+                    range,
+                });
+                self.search.selection_only = scope.is_some();
+                self.search.replace_scope = scope;
+            }
             SearchDialog::Grep if self.search.root.is_empty() => {
                 self.search.root = self.grep_current_dir().to_string_lossy().into_owned();
             }
@@ -938,16 +1026,24 @@ impl VzEditorApp {
         let selection = self.cur_buf().selection_range();
         if all {
             let scope = if self.search.selection_only {
-                Some(selection.ok_or("置換する範囲を選択してください")?)
+                Some(match &self.search.replace_scope {
+                    Some(scope) if scope.is_current(self.cur_slot()) => scope.range,
+                    Some(_) => return Err("本文が変わりました。範囲を選択し直してください".into()),
+                    None => selection.ok_or("置換する範囲を選択してください")?,
+                })
             } else {
                 None
             };
             if self.cur_buf().is_huge() {
                 self.start_huge_replace_all(pattern, &replacement, scope)?;
+                self.search.replace_scope = None;
                 self.search.message = self.status_message.clone();
                 return Ok(());
             }
             let count = pattern.replace_all(self.cur_buf_mut(), scope, &replacement);
+            if count > 0 {
+                self.search.replace_scope = None;
+            }
             self.status_message = format!("{count}件を置換しました");
         } else {
             let cursor = self.cur_buf().cursor_pos();
@@ -972,10 +1068,19 @@ impl VzEditorApp {
                 self.find_match(pattern, false);
                 return Ok(());
             };
+            let scope = self
+                .search
+                .replace_scope
+                .take_if(|scope| scope.is_current(&self.buffers[self.active_buf]));
             if output.is_empty() && start != end {
                 self.cur_buf_mut().delete_selection();
             } else if start != end || !output.is_empty() {
                 self.cur_buf_mut().insert_text(&output);
+            }
+            if let Some(mut scope) = scope {
+                scope.shift((start, end), self.cur_buf().cursor_pos());
+                scope.revision = self.cur_buf().revision;
+                self.search.replace_scope = Some(scope);
             }
             // サクラと同じく次の一致を選択する。置換後の位置の空一致は飛ばす。
             let wrap = self.search.wrap;
@@ -1365,6 +1470,62 @@ mod tests {
         assert!(app.search.multiline_highlights(&other).is_none());
         app.cur_buf_mut().insert_text("x");
         assert!(app.search.multiline_highlights(app.cur_slot()).is_none());
+    }
+
+    #[test]
+    fn replace_dialog_limits_to_the_selection_it_was_opened_with() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_text("猫\n猫 猫\n猫 終\n猫");
+        app.cur_buf_mut().select_range((1, 0), (2, 1));
+        app.open_search_dialog(SearchDialog::Replace);
+        assert!(app.search.selection_only);
+        app.search.query = "猫".into();
+        app.search.replace = "犬\n犬".into();
+        app.search.options.multiline = true;
+        app.search.auto_close = false;
+        // 検索と 1 件の置換で選択が動いても、残りは開いたときの範囲だけを置き換える
+        app.perform_search_action(&ctx, DialogAction::Find(true))
+            .unwrap();
+        app.perform_search_action(&ctx, DialogAction::Find(false))
+            .unwrap();
+        assert_eq!(app.cur_buf().selection_range(), Some(((1, 0), (1, 1))));
+        app.perform_search_action(&ctx, DialogAction::Replace)
+            .unwrap();
+        app.perform_search_action(&ctx, DialogAction::ReplaceAll)
+            .unwrap();
+        assert_eq!(
+            app.cur_buf().text_lines(),
+            ["猫", "犬", "犬 犬", "犬", "犬", "犬 終", "猫"]
+        );
+
+        // 選択なし・直前の検索結果が選択されたままなら、全体が対象
+        for select_hit in [false, true] {
+            let mut app = app_with_text("猫 猫");
+            app.search.query = "猫".into();
+            if select_hit {
+                app.repeat_search(false);
+            }
+            app.open_search_dialog(SearchDialog::Replace);
+            assert!(!app.search.selection_only);
+            app.search.replace = "犬".into();
+            app.perform_search_action(&ctx, DialogAction::ReplaceAll)
+                .unwrap();
+            assert_eq!(app.cur_buf().text_lines(), ["犬 犬"]);
+        }
+    }
+
+    #[test]
+    fn replace_scope_does_not_apply_to_changed_text() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_text("猫\n猫");
+        app.cur_buf_mut().select_range((0, 0), (1, 0));
+        app.open_search_dialog(SearchDialog::Replace);
+        app.search.query = "猫".into();
+        app.cur_buf_mut().insert_text("x");
+        assert!(app
+            .perform_search_action(&ctx, DialogAction::ReplaceAll)
+            .is_err());
+        assert_eq!(app.cur_buf().text_lines(), ["x猫"]);
     }
 
     fn key_event(key: Key, modifiers: egui::Modifiers) -> Event {
