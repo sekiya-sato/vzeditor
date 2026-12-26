@@ -20,6 +20,20 @@ fn property_size(bytes: u64) -> String {
     format!("{bytes}バイト ({size:.1}{unit})")
 }
 
+/// 起動時に復元するか尋ねる文。`crashed` は記録 `count` 件のうち、異常終了前の自動バックアップの数。
+fn saved_restore_text(count: usize, crashed: usize) -> String {
+    match (count, crashed) {
+        (0 | 1, 0) => "Alt+Shift+F4 で記録した状態が残っています。復元しますか？".into(),
+        (0 | 1, _) => "VZ が正常に終了しなかったため、未保存の編集の\n自動バックアップが残っています。復元しますか？".into(),
+        (_, 0) => format!(
+            "Alt+Shift+F4 で記録した状態が {count} 件残っています。\n古いものから 1 件を復元しますか？"
+        ),
+        _ => format!(
+            "復元できる状態が {count} 件残っています（うち {crashed} 件は\n異常終了前の自動バックアップ）。1 件を復元しますか？"
+        ),
+    }
+}
+
 impl VzEditorApp {
     pub(super) fn render_help_overlay(&mut self, ctx: &egui::Context) {
         if !self.show_help {
@@ -1167,16 +1181,16 @@ impl VzEditorApp {
                 }
             }
 
-            FilerModal::ConfirmSavedRestore { count, shown } => {
+            FilerModal::ConfirmSavedRestore {
+                count,
+                crashed,
+                shown,
+            } => {
                 let keys_ok = shown.elapsed() >= std::time::Duration::from_millis(400);
                 let mut answer = None;
                 modal_window(ctx, "記録した状態の復元", TEXT_CYAN).show(ctx, |ui| {
                     ui.set_min_width(420.0);
-                    let text = if *count > 1 {
-                        format!("Alt+Shift+F4 で記録した状態が {count} 件残っています。\n古いものから 1 件を復元しますか？")
-                    } else {
-                        "Alt+Shift+F4 で記録した状態が残っています。復元しますか？".to_string()
-                    };
+                    let text = saved_restore_text(*count, *crashed);
                     ui.label(
                         egui::RichText::new(text)
                             .font(FontId::monospace(13.5))
@@ -1192,7 +1206,8 @@ impl VzEditorApp {
                         }
                         if ui.button("復元しない (ESC / N)").clicked()
                             || (keys_ok
-                                && ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::N)))
+                                && ui
+                                    .input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::N)))
                         {
                             answer = Some(SavedRestoreAnswer::Keep);
                         }

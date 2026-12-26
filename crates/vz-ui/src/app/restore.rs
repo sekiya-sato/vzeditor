@@ -84,13 +84,15 @@ impl VzEditorApp {
         if std::time::Instant::now() >= until {
             self.shift_restore_until = None;
             if let Some(dir) = session::session_dir() {
-                self.ask_saved_restore(&session::saved_dir(&dir));
+                let crashed = session::backup::collect_crashed(&dir);
+                self.ask_saved_restore(&session::saved_dir(&dir), crashed);
             }
             return;
         }
         if ctx.input(|i| i.modifiers.shift) {
             self.shift_restore_until = None;
             if let Some(dir) = session::session_dir() {
+                session::backup::collect_crashed(&dir);
                 self.restore_saved_state_from(&session::saved_dir(&dir));
                 self.sync_window_title(ctx);
                 // 位置の合わせ直しは次のフレームで行う
@@ -114,11 +116,13 @@ impl VzEditorApp {
     }
 
     /// Shift を押さずに起動したとき: `saved` に記録が残っていれば復元するか尋ねる。
-    pub(super) fn ask_saved_restore(&mut self, saved: &Path) {
+    /// `crashed` はそのうち、異常終了した VZ の自動バックアップの数。
+    pub(super) fn ask_saved_restore(&mut self, saved: &Path, crashed: usize) {
         let count = session::saved_state_count(saved);
         if count > 0 && self.filer_modal.is_none() {
             self.filer_modal = Some(FilerModal::ConfirmSavedRestore {
                 count,
+                crashed,
                 shown: std::time::Instant::now(),
             });
         }
@@ -161,6 +165,9 @@ impl VzEditorApp {
         if let Err(e) = session::finish_saved_state(saved, &state, &failed) {
             self.status_message = format!("記録の後始末に失敗しました: {e}");
         }
+        if let Some(backup) = &mut self.backup {
+            backup.write_soon();
+        }
     }
 
     /// 編集内容を一時保存し、バッファ・画面・ウィンドウの状態を記録する。
@@ -174,6 +181,33 @@ impl VzEditorApp {
             ));
         }
         fs::create_dir_all(dir)?;
+        let entries = self.session_entries(&mut |idx| {
+            let buf = &self.buffers[idx].buffer;
+            let temp = if buf.is_huge() {
+                let temp = session::huge_edits_path(dir, idx);
+                buf.write_huge_edits(&temp).map_err(|e| {
+                    std::io::Error::other(format!(
+                        "{}: 編集内容の一時保存: {e}",
+                        buf.display_name()
+                    ))
+                })?;
+                temp
+            } else {
+                let temp = session::temp_path(dir, idx);
+                write_buffer_text(buf, &temp)?;
+                temp
+            };
+            Ok(Some(temp))
+        })?;
+        session::write_session(dir, &entries, &self.capture_session_window())
+    }
+
+    /// バッファ・画面の状態を記録の項目にする。未保存の本文は `store`（バッファの位置を受け取る）が
+    /// 書いてファイルを返す。None なら本文を残さず、ファイルを開き直すだけの項目にする。
+    pub(super) fn session_entries(
+        &self,
+        store: &mut dyn FnMut(usize) -> std::io::Result<Option<PathBuf>>,
+    ) -> std::io::Result<Vec<SessionEntry>> {
         let mut entries = Vec::new();
         for idx in 0..self.buffers.len() {
             if self.buffers[idx].is_untouched_untitled() {
@@ -192,8 +226,7 @@ impl VzEditorApp {
             }
             // 衝突の確認待ちの無題バッファは、次の復元でも確認する
             if let Some(origin) = &slot.conflict_of {
-                let temp = session::temp_path(dir, idx);
-                write_buffer_text(&slot.buffer, &temp)?;
+                let temp = store(idx)?;
                 entries.push(SessionEntry {
                     kind: EntryKind::Conflict,
                     line: slot.buffer.cursor_line,
@@ -204,7 +237,7 @@ impl VzEditorApp {
                     payload_eol: Some(slot.buffer.line_ending),
                     encoding: None,
                     disk_stamp: None,
-                    temp: Some(temp),
+                    temp,
                     path: Some(std::path::absolute(origin)?),
                 });
                 self.push_project_entries(&mut entries, idx, true);
@@ -229,20 +262,13 @@ impl VzEditorApp {
                     .transpose()?,
             };
             if buf.is_huge() && buf.dirty {
-                let temp = session::huge_edits_path(dir, idx);
-                buf.write_huge_edits(&temp).map_err(|e| {
-                    std::io::Error::other(format!(
-                        "{}: 編集内容の一時保存: {e}",
-                        buf.display_name()
-                    ))
-                })?;
-                entry.kind = EntryKind::HugeEdits;
-                entry.temp = Some(temp);
+                entry.temp = store(idx)?;
+                if entry.temp.is_some() {
+                    entry.kind = EntryKind::HugeEdits;
+                }
             } else if buf.dirty || buf.file_path.is_none() {
-                let temp = session::temp_path(dir, idx);
-                write_buffer_text(buf, &temp)?;
                 entry.kind = EntryKind::Unsaved;
-                entry.temp = Some(temp);
+                entry.temp = store(idx)?;
                 entry.payload_eol = Some(buf.line_ending);
                 // 元のファイルの文字コードと、読み込んだ時点の状態（外部変更の検知用）も戻す
                 entry.encoding = Some(buf.encoding.label().to_string());
@@ -280,7 +306,7 @@ impl VzEditorApp {
             false,
             Some(self.filer.right.current_dir.clone()),
         ));
-        session::write_session(dir, &entries, &self.capture_session_window())
+        Ok(entries)
     }
 
     /// プロジェクトタブなら、ルート・行番号・開いていたフォルダの行を足す。

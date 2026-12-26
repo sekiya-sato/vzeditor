@@ -3,8 +3,8 @@
 //! 復元するときは元ファイルを開き直し、開いた時点と同じファイルなら当て直す。
 
 use super::tree::{Piece, Src};
-use super::{Change, HugeDoc, INDEX_CHUNK};
-use crate::buffer::file_stamp;
+use super::{Change, DocSnapshot, HugeDoc, INDEX_CHUNK};
+use crate::buffer::{file_stamp, FileStamp};
 use crate::encoding::TextEncoding;
 use memchr::memchr_iter;
 use std::fs::File;
@@ -37,6 +37,20 @@ impl HugeDoc {
     /// 未保存の編集内容を out に書く。すべて置換の作業ファイルを使っているとき、
     /// または元ファイルが開いた後に変わっているときは書かない（エラー）。
     pub fn write_edits(&self, out: &Path) -> io::Result<()> {
+        let edits = self.edits_snapshot()?;
+        let mut w = BufWriter::new(File::create(out)?);
+        self.put_edits(&mut w, edits)?;
+        w.into_inner().map_err(|e| e.into_error())?.sync_all()
+    }
+
+    /// `write_edits` が書く内容（自動バックアップで裏のスレッドから書くため）。
+    pub fn edits_bytes(&self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.put_edits(&mut bytes, self.edits_snapshot()?)?;
+        Ok(bytes)
+    }
+
+    fn edits_snapshot(&self) -> io::Result<(FileStamp, DocSnapshot)> {
         let path = self.path().ok_or_else(|| bad("ファイル名がありません"))?;
         let stamp = self
             .opened_stamp
@@ -52,7 +66,14 @@ impl HugeDoc {
         {
             return Err(bad("すべて置換の結果を含むため一時保存できません"));
         }
-        let mut w = BufWriter::new(File::create(out)?);
+        Ok((stamp, snap))
+    }
+
+    fn put_edits(
+        &self,
+        mut w: &mut impl Write,
+        (stamp, snap): (FileStamp, DocSnapshot),
+    ) -> io::Result<()> {
         w.write_all(MAGIC)?;
         put(&mut w, nanos(stamp.0))?;
         put(&mut w, stamp.1)?;
@@ -71,8 +92,7 @@ impl HugeDoc {
             put(&mut w, p.len)?;
         }
         put(&mut w, snap.add.len() as u64)?;
-        w.write_all(&snap.add)?;
-        w.into_inner().map_err(|e| e.into_error())?.sync_all()
+        w.write_all(&snap.add)
     }
 
     /// 元ファイルを開き直し、一時保存した編集内容を当て直す（Undo 1 回で元ファイルの内容に戻る）。

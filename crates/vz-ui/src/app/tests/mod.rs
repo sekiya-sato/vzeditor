@@ -81,6 +81,8 @@ pub(super) fn make_test_app() -> VzEditorApp {
         select_mode: false,
         overwrite_mode: false,
         auto_indent: true,
+        auto_backup: true,
+        backup: None,
         show_line_numbers: true,
         show_whitespace: true,
         project_line_numbers: false,

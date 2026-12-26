@@ -35,6 +35,8 @@ pub struct Settings {
     pub word_wrap: bool,
     /// 改行で行頭のタブ・半角スペースを引き継ぐ（既定オン）
     pub auto_indent: bool,
+    /// 未保存の編集内容を定期的にバックアップする（既定オン。settings.ini でだけ変える）
+    pub auto_backup: bool,
     /// 行番号を表示する（既定オン）
     pub line_numbers: bool,
     /// 全角スペース・タブの印を表示する（既定オン）
@@ -67,6 +69,7 @@ impl Default for Settings {
             font_size: 16.0,
             word_wrap: false,
             auto_indent: true,
+            auto_backup: true,
             line_numbers: true,
             show_whitespace: true,
             syntax_highlight: true,
@@ -100,6 +103,7 @@ impl Settings {
                 "always_on_top" => s.always_on_top = value == "true",
                 "word_wrap" => s.word_wrap = value == "true",
                 "auto_indent" => s.auto_indent = value != "false",
+                "auto_backup" => s.auto_backup = value != "false",
                 "line_numbers" => s.line_numbers = value != "false",
                 "show_whitespace" => s.show_whitespace = value != "false",
                 "syntax_highlight" => s.syntax_highlight = value != "false",
@@ -139,13 +143,14 @@ impl Settings {
 
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nword_wrap={}\nauto_indent={}\nline_numbers={}\nshow_whitespace={}\nsyntax_highlight={}\nmarkdown_toc={}\n",
+            "opacity={}\ntext_opacity={}\nalways_on_top={}\nfont_size={}\nword_wrap={}\nauto_indent={}\nauto_backup={}\nline_numbers={}\nshow_whitespace={}\nsyntax_highlight={}\nmarkdown_toc={}\n",
             self.opacity,
             self.text_opacity,
             self.always_on_top,
             self.font_size,
             self.word_wrap,
             self.auto_indent,
+            self.auto_backup,
             self.line_numbers,
             self.show_whitespace,
             self.syntax_highlight,
@@ -240,6 +245,7 @@ mod tests {
             font_size: 20.0,
             word_wrap: true,
             auto_indent: false,
+            auto_backup: false,
             line_numbers: false,
             show_whitespace: false,
             syntax_highlight: false,

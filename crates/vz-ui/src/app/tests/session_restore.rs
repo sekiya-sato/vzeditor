@@ -493,7 +493,7 @@ fn test_startup_asks_to_restore_remaining_saved_state() {
 
     // 記録が無ければ尋ねない
     let mut app = make_test_app();
-    app.ask_saved_restore(&saved);
+    app.ask_saved_restore(&saved, 0);
     assert!(app.filer_modal.is_none());
 
     let mut recorder = make_test_app();
@@ -505,7 +505,7 @@ fn test_startup_asks_to_restore_remaining_saved_state() {
 
     // 復元しないと答えると記録は残る
     let mut app = make_test_app();
-    app.ask_saved_restore(&saved);
+    app.ask_saved_restore(&saved, 0);
     assert!(matches!(
         app.filer_modal,
         Some(FilerModal::ConfirmSavedRestore { count: 1, .. })

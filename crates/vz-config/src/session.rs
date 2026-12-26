@@ -365,6 +365,7 @@ fn parse_in(dir: &Path, text: &str) -> Vec<SessionEntry> {
     entries
 }
 
+pub mod backup;
 pub mod release;
 mod saved_state;
 

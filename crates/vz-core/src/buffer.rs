@@ -450,6 +450,14 @@ impl TextBuffer {
             .write_edits(out)
     }
 
+    /// `write_huge_edits` が書く内容。
+    pub fn huge_edits_bytes(&self) -> io::Result<Vec<u8>> {
+        self.huge
+            .as_ref()
+            .ok_or_else(|| io::Error::other("巨大ファイルではありません"))?
+            .edits_bytes()
+    }
+
     fn from_huge_doc(doc: HugeDoc, path: &Path) -> Self {
         let mut buf = Self::new();
         buf.encoding = doc.encoding;

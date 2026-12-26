@@ -2,6 +2,7 @@
 //! 処理は役割ごとの子モジュールに分ける（docs/基本設計.md の「クレート構成」）。
 
 mod agents_view;
+mod backup;
 mod bars;
 mod browser_view;
 mod dialogs;
@@ -450,6 +451,8 @@ enum FilerModal {
     /// 起動時に Alt+Shift+F4 の記録が残っている。復元するか確認する（count は残っている記録の数）
     ConfirmSavedRestore {
         count: usize,
+        /// そのうち、異常終了した VZ の自動バックアップの数（この起動で見つけた分）
+        crashed: usize,
         shown: std::time::Instant,
     },
     /// マクロの記録終了: 名前を付けて保存するか確認する
@@ -488,6 +491,8 @@ struct BufferSlot {
     syntax: vz_core::highlight::HighlightCache,
     /// 同名のタブや、ドラッグ中に位置が変わったタブも識別する。
     tab_id: usize,
+    /// 中身の識別。タブを残してファイルを差し替えると変わる（自動バックアップ用）
+    content_id: usize,
     buffer: TextBuffer,
     scroll_x: f32,
     /// 縦スクロール位置（ピクセル。巨大ファイルの行数でも精度が足りるよう f64）
@@ -513,8 +518,10 @@ struct BufferSlot {
 impl BufferSlot {
     fn new(buffer: TextBuffer) -> Self {
         static NEXT_TAB_ID: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed);
         Self {
-            tab_id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed),
+            tab_id: id,
+            content_id: id,
             syntax: vz_core::highlight::HighlightCache::default(),
             wrap: None,
             search_marks: None,
@@ -634,6 +641,10 @@ pub struct VzEditorApp {
     overwrite_mode: bool,
     /// 改行で行頭のタブ・半角スペースを引き継ぐ（編集メニューで切替、既定オン）
     auto_indent: bool,
+    /// 設定の auto_backup（保存し直すために持つ）
+    auto_backup: bool,
+    /// 異常終了に備えた自動バックアップ（無効なら None）
+    backup: Option<backup::AutoBackup>,
     /// 行番号を表示する（編集メニュー / Alt+Shift+L で切替、既定オン。設定に保存）
     show_line_numbers: bool,
     /// プロジェクトタブの行番号（タブを作るときは非表示。保存しない）
@@ -805,6 +816,8 @@ impl VzEditorApp {
             select_mode: false,
             overwrite_mode: false,
             auto_indent: settings.auto_indent,
+            auto_backup: settings.auto_backup,
+            backup: None,
             show_line_numbers: settings.line_numbers,
             show_whitespace: settings.show_whitespace,
             project_line_numbers: false,
@@ -852,18 +865,23 @@ impl VzEditorApp {
         let session_dir = session::session_dir();
         if let Some(dir) = &session_dir {
             app.start_tab_inbox(dir, &cc.egui_ctx);
+            if app.auto_backup {
+                app.backup = Some(backup::AutoBackup::new(dir.clone()));
+            }
         }
         match restore {
             StartupRestore::TabTransfer(id) => app.restore_transferred_tab(&cc.egui_ctx, &id),
             StartupRestore::Release(state) => app.restore_release_state(state),
             StartupRestore::Saved => {
                 if let Some(dir) = &session_dir {
+                    session::backup::collect_crashed(dir);
                     app.restore_saved_state_from(&session::saved_dir(dir));
                 }
             }
             StartupRestore::None => {
                 if let Some(dir) = &session_dir {
-                    app.ask_saved_restore(&session::saved_dir(dir));
+                    let crashed = session::backup::collect_crashed(dir);
+                    app.ask_saved_restore(&session::saved_dir(dir), crashed);
                 }
             }
             StartupRestore::SavedIfShift => {}
@@ -1219,6 +1237,7 @@ impl eframe::App for VzEditorApp {
         self.poll_running_macro(ctx);
         self.handle_events(ctx);
         self.poll_huge_buffers(ctx);
+        self.poll_backup(ctx);
         if let Some(slot) = self.buffers.get(self.active_buf) {
             self.search.poll_multiline_highlight(ctx, slot);
             if self.mode == AppMode::Editor && !slot.markdown.visible {
@@ -1279,6 +1298,7 @@ impl eframe::App for VzEditorApp {
     /// 終了時にウィンドウの位置とサイズを settings.ini へ保存する。
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_settings();
+        self.close_backup();
     }
 }
 

@@ -52,6 +52,7 @@ impl VzEditorApp {
             syntax_highlight: self.syntax_highlight,
             markdown_toc: self.markdown_toc,
             auto_indent: self.auto_indent,
+            auto_backup: self.auto_backup,
             line_numbers: self.show_line_numbers,
             show_whitespace: self.show_whitespace,
             print_landscape: self.print_setup.orientation == Orientation::Landscape,
