@@ -181,7 +181,10 @@ impl Editor {
         let buffer = self.buffer_mut();
         let same_file = buffer.file_path.as_ref() == Some(&path);
         if same_file && buffer.disk_stamp.is_some() {
-            if file_stamp(&path) != buffer.disk_stamp {
+            // 外部で削除されていれば、同じ名前で書き直せる
+            let deleted = matches!(fs::symlink_metadata(&path),
+                Err(err) if err.kind() == io::ErrorKind::NotFound);
+            if !deleted && file_stamp(&path) != buffer.disk_stamp {
                 return Err(io::Error::other(
                     "外部でファイルが変更されました。F8 で別名を指定してください",
                 ));
@@ -1049,6 +1052,47 @@ mod tests {
         let undo = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
         editor.key(undo, &stop);
         assert_eq!(editor.buffer_mut().line(0), "bあb");
+    }
+
+    #[test]
+    fn save_recreates_deleted_file_but_keeps_external_changes() {
+        let dir = std::env::temp_dir().join(format!("vz_tui_deleted_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = normalized_path(&dir.join("a.txt")).unwrap();
+        fs::write(
+            &path, "abc
+",
+        )
+        .unwrap();
+        let mut editor = Editor::new(Vec::new());
+        editor.documents = vec![Document {
+            buffer: TextBuffer::from_file(&path).unwrap(),
+            ..Document::default()
+        }];
+        editor.current = 0;
+        editor.buffer_mut().insert_text("x");
+
+        fs::write(
+            &path,
+            "changed outside
+",
+        )
+        .unwrap();
+        assert!(editor.save(&path).is_err());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "changed outside
+"
+        );
+
+        fs::remove_file(&path).unwrap();
+        editor.save(&path).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "xabc
+"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
