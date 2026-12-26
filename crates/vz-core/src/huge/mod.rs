@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tree::{Piece, Src, Tree};
 
-pub use snapshot::{save_by_rename, DocSnapshot, SavedFile};
+pub use snapshot::{save_by_rename, DocSnapshot, MixedEncoding, OnMixed, SavedFile};
 
 /// これ以上の大きさのファイルは巨大ファイルモードで開く
 pub const HUGE_FILE_THRESHOLD: u64 = 128 << 20;
@@ -51,6 +51,10 @@ pub enum EditError {
     Unencodable(char),
     /// 保存中・すべて置換の書き出し中
     Busy,
+    /// 文字コードがまだ決まっていない（ASCII 以外は入力できない）
+    EncodingUnknown,
+    /// 今の文字コードで読めないバイトを含む行は、書き直すと壊れる
+    Unreadable,
 }
 
 impl std::fmt::Display for EditError {
@@ -62,6 +66,12 @@ impl std::fmt::Display for EditError {
                 "「{c}」はこのファイルの文字コードで表せません（ファイル→文字コードを指定して保存で UTF-8 などに変えてください）"
             ),
             Self::Busy => f.write_str("保存中のため編集できません"),
+            Self::EncodingUnknown => f.write_str(
+                "文字コードを確認中のため、まだ日本語などを入力できません（索引ができると入力できます）",
+            ),
+            Self::Unreadable => f.write_str(
+                "文字コードが違うか、読めないバイトを含む行は変更できません（ファイル→文字コードを指定して保存でそろえてください）",
+            ),
         }
     }
 }
@@ -211,6 +221,8 @@ pub struct HugeDoc {
     /// ピースが指すバイト列の文字コード。文字コードを変えて保存した後、保存前まで Undo すると元に戻る
     /// （保存する文字コードは `TextBuffer::encoding`）
     pub encoding: TextEncoding,
+    /// 索引を作った範囲が ASCII だけで、`encoding`（UTF-8）が仮のもの
+    encoding_undecided: bool,
     pub line_ending: &'static str,
     current: Vec<Change>,
     /// 閉じた変更のまとまり（番号付き。番号で保存した時点を覚える）
@@ -257,8 +269,18 @@ impl HugeDoc {
     fn from_backing(path: &Path, map: Arc<Backing>, chunk: Option<u64>) -> io::Result<Self> {
         let stamp = file_stamp(path);
         let (encoding, line_ending, base) = detect_layout(&map);
+        // 先頭が ASCII だけなら、続きを読む索引スレッドで判定する
+        let encoding_undecided = chunk.is_some()
+            && encoding == TextEncoding::Utf8
+            && map.len() > DETECT_SAMPLE
+            && map[..DETECT_SAMPLE].is_ascii();
         let job = match chunk {
-            Some(chunk) => Some(IndexJob::spawn(Arc::clone(&map), base, chunk)?),
+            Some(chunk) => Some(IndexJob::spawn(
+                Arc::clone(&map),
+                base,
+                chunk,
+                encoding_undecided,
+            )?),
             None => None,
         };
         let mut tree = Tree::new(NODE_MAX);
@@ -278,6 +300,7 @@ impl HugeDoc {
             blocks: Vec::new(),
             tree,
             encoding,
+            encoding_undecided,
             line_ending,
             current: Vec::new(),
             undo: VecDeque::new(),
@@ -306,10 +329,38 @@ impl HugeDoc {
                 }
             }
         }
+        self.decide_encoding();
         if grew {
             self.resolve_pending();
         }
         grew
+    }
+
+    /// 索引スレッドの判定を取り込む。それまでの編集は ASCII だけなので、文字コードを変えても同じ内容。
+    fn decide_encoding(&mut self) {
+        let Some(index) = self.sources[0].as_ref().map(|s| &s.index) else {
+            return;
+        };
+        if !self.encoding_undecided || (index.encoding().is_none() && !index.is_complete()) {
+            return;
+        }
+        self.encoding_undecided = false;
+        if let Some(encoding) = index.encoding() {
+            self.encoding = encoding;
+            self.disk.encoding = encoding;
+            self.col_cache.borrow_mut().clear();
+        }
+    }
+
+    /// 文字コードを確認中か（索引がまだ ASCII 以外の文字に届いていない）。
+    pub fn is_encoding_undecided(&self) -> bool {
+        self.encoding_undecided
+    }
+
+    /// 文書のバイト列の文字コードを、判定によらず決める（別のウィンドウから受け取ったとき）。
+    pub fn set_encoding(&mut self, encoding: TextEncoding) {
+        self.encoding = encoding;
+        self.encoding_undecided = false;
     }
 
     /// 索引が完成するまで待つ（保存して終了・テスト用）。
@@ -319,6 +370,7 @@ impl HugeDoc {
                 job.wait(&mut src.index);
             }
         }
+        self.decide_encoding();
         self.resolve_pending();
     }
 
@@ -669,6 +721,9 @@ impl HugeDoc {
 
     /// 文字列をファイルの文字コードと改行コードのバイト列にする。
     fn encode_text(&self, text: &str) -> Result<Vec<u8>, EditError> {
+        if self.encoding_undecided && !text.is_ascii() {
+            return Err(EditError::EncodingUnknown);
+        }
         let text = if self.line_ending == "\r\n" && text.contains('\n') {
             Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r\n"))
         } else {
@@ -729,6 +784,18 @@ impl HugeDoc {
             return Err(EditError::Busy);
         }
         self.encode_text(text).map(|_| ())
+    }
+
+    /// [start, end) を文字列にして書き直しても、元の文字が失われないか。
+    pub fn check_readable(&self, start: u64, end: u64) -> Result<(), EditError> {
+        if self
+            .encoding
+            .can_decode(&self.read(start, end.saturating_sub(start)))
+        {
+            Ok(())
+        } else {
+            Err(EditError::Unreadable)
+        }
     }
 
     fn insert_bytes(&mut self, off: u64, bytes: &[u8]) {
@@ -987,6 +1054,7 @@ impl HugeDoc {
             add,
             pieces,
             self.encoding,
+            self.encoding_undecided,
             self.line_ending,
         )
     }
@@ -998,7 +1066,7 @@ impl HugeDoc {
 
     /// path に保存できたら呼ぶ。Undo の履歴は残す。`snapshot_rev` は保存を始めたときの
     /// `current_rev()`。保存を始めてから呼ぶまで、文書を変えてはいけない（`set_busy`）。
-    /// 本文のバイト列が変わる文字コードで保存したときは、ピースを保存したファイルに付け替える。
+    /// 本文のバイト列を変えて保存したとき（文字コードの変更・混在の統一）は、ピースを保存したファイルに付け替える。
     pub fn saved_as(
         &mut self,
         path: &Path,
@@ -1006,7 +1074,12 @@ impl HugeDoc {
         snapshot_rev: u64,
         saved: SavedFile,
     ) {
-        if !self.encoding.same_body(encoding) {
+        let encoding = if saved.encoding_undecided {
+            self.encoding
+        } else {
+            encoding
+        };
+        if saved.converted {
             self.reencode(path, encoding, saved.reencoded);
         }
         self.encoding = encoding;
@@ -1115,7 +1188,7 @@ impl HugeDoc {
         let mut new = Vec::new();
         if len > 0 {
             let map = Arc::new(Backing::open(&file, path)?);
-            let job = IndexJob::spawn(Arc::clone(&map), 0, INDEX_CHUNK)?;
+            let job = IndexJob::spawn(Arc::clone(&map), 0, INDEX_CHUNK, false)?;
             let id = u16::try_from(self.sources.len())
                 .map_err(|_| io::Error::other("すべて置換の回数が多すぎます"))?;
             self.sources.push(Some(Source {
@@ -1221,7 +1294,16 @@ impl Drop for HugeDoc {
 /// ファイルの先頭から文字コード・改行コード・本文の開始位置（BOM の分）を判定する。
 fn detect_layout(map: &[u8]) -> (TextEncoding, &'static str, u64) {
     let head = &map[..map.len().min(DETECT_SAMPLE)];
-    let encoding = TextEncoding::detect(head, map.len() > DETECT_SAMPLE);
+    let mut encoding = TextEncoding::detect(head, map.len() > DETECT_SAMPLE);
+    if encoding == TextEncoding::ShiftJis {
+        // UTF-8 に少しだけ壊れたバイトが混ざったファイルを、Shift_JIS と取り違えない
+        let lines = if map.len() > DETECT_SAMPLE {
+            memchr::memrchr(b'\n', head).map_or(head, |i| &head[..i])
+        } else {
+            head
+        };
+        encoding = TextEncoding::detect_by_lines(lines).unwrap_or(encoding);
+    }
     let line_ending = if memchr::memmem::find(head, b"\r\n").is_some() {
         "\r\n"
     } else {

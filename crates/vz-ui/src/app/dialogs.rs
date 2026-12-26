@@ -34,6 +34,28 @@ fn saved_restore_text(count: usize, crashed: usize) -> String {
     }
 }
 
+/// 文字コードの選択肢。クリックか ↑↓ で選ぶ。
+fn encoding_choices(ui: &mut egui::Ui, selected: &mut TextEncoding) {
+    for enc in TextEncoding::ALL {
+        ui.radio_value(
+            selected,
+            enc,
+            egui::RichText::new(enc.label()).font(FontId::monospace(14.0)),
+        );
+    }
+    let pos = TextEncoding::ALL
+        .iter()
+        .position(|e| e == selected)
+        .unwrap_or(0);
+    let n = TextEncoding::ALL.len();
+    if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
+        *selected = TextEncoding::ALL[(pos + 1) % n];
+    }
+    if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
+        *selected = TextEncoding::ALL[(pos + n - 1) % n];
+    }
+}
+
 impl VzEditorApp {
     pub(super) fn render_help_overlay(&mut self, ctx: &egui::Context) {
         if !self.show_help {
@@ -892,25 +914,7 @@ impl VzEditorApp {
                             .color(TEXT_DIM_CYAN),
                     );
                     ui.add_space(4.0);
-                    for enc in TextEncoding::ALL {
-                        ui.radio_value(
-                            selected,
-                            enc,
-                            egui::RichText::new(enc.label()).font(FontId::monospace(14.0)),
-                        );
-                    }
-                    // ↑↓ で選ぶ
-                    let pos = TextEncoding::ALL
-                        .iter()
-                        .position(|e| e == selected)
-                        .unwrap_or(0);
-                    let n = TextEncoding::ALL.len();
-                    if ui.input(|i| i.key_pressed(Key::ArrowDown)) {
-                        *selected = TextEncoding::ALL[(pos + 1) % n];
-                    }
-                    if ui.input(|i| i.key_pressed(Key::ArrowUp)) {
-                        *selected = TextEncoding::ALL[(pos + n - 1) % n];
-                    }
+                    encoding_choices(ui, selected);
                     if !message.is_empty() {
                         ui.add_space(4.0);
                         ui.label(
@@ -977,7 +981,7 @@ impl VzEditorApp {
                     Some(true) => {
                         keep_modal = false;
                         let (path, encoding) = (path.clone(), *encoding);
-                        self.start_huge_save(path, encoding);
+                        self.start_huge_save(self.active_buf, path, encoding, OnMixed::Refuse);
                     }
                     Some(false) => {
                         keep_modal = false;
@@ -985,6 +989,80 @@ impl VzEditorApp {
                         self.status_message = "保存をキャンセルしました".into();
                     }
                     None => {}
+                }
+            }
+            FilerModal::ConfirmMixedSave {
+                tab_id,
+                path,
+                encoding,
+                selected,
+                mixed,
+            } => {
+                let mut answer = None;
+                // 本文のバイト列を変えない保存のときだけ、そのまま保存できる
+                let can_keep = mixed.encoding.same_body(*encoding);
+                modal_window(ctx, "保存の確認 - 文字コード", TEXT_AMBER).show(ctx, |ui| {
+                    ui.set_min_width(460.0);
+                    let text = |text: String, color| {
+                        egui::RichText::new(text)
+                            .font(FontId::monospace(13.0))
+                            .color(color)
+                    };
+                    ui.label(text(path.display().to_string(), TEXT_DIM_CYAN));
+                    ui.add_space(4.0);
+                    ui.label(text(
+                        format!(
+                            "{mixed}。\n文字コードの判定が違うか、複数の文字コードが混在しています。"
+                        ),
+                        TEXT_AMBER,
+                    ));
+                    if mixed.unreadable > 0 {
+                        ui.label(text(
+                            format!(
+                                "UTF-8 と Shift_JIS のどちらでも読めないバイトが {} 個あります。そろえると「�」に変わります。",
+                                mixed.unreadable
+                            ),
+                            TEXT_AMBER,
+                        ));
+                    }
+                    ui.add_space(6.0);
+                    ui.label(text(
+                        "そろえる文字コード（行ごとに UTF-8 と Shift_JIS を判別します）:".into(),
+                        TEXT_CYAN,
+                    ));
+                    encoding_choices(ui, selected);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if can_keep
+                            && (ui.add(primary_button("そのまま保存 (Enter)")).clicked()
+                                || ui.input(|i| i.key_pressed(Key::Enter)))
+                        {
+                            answer = Some(Some((*encoding, OnMixed::Keep)));
+                        }
+                        if ui.button("そろえて保存 (C)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::C))
+                        {
+                            answer = Some(Some((*selected, OnMixed::Convert)));
+                        }
+                        if ui.button("キャンセル (ESC)").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape))
+                        {
+                            answer = Some(None);
+                        }
+                    });
+                });
+                if let Some(answer) = answer {
+                    keep_modal = false;
+                    let idx = self.buffers.iter().position(|s| s.tab_id == *tab_id);
+                    match idx.zip(answer) {
+                        Some((idx, (encoding, on_mixed))) => {
+                            self.start_huge_save(idx, path.clone(), encoding, on_mixed);
+                        }
+                        None => {
+                            self.quit_after_save = false;
+                            self.status_message = "保存をキャンセルしました".into();
+                        }
+                    }
                 }
             }
             FilerModal::ConfirmSendBuffer {

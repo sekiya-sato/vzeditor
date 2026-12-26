@@ -231,6 +231,8 @@ impl HugeDoc {
             };
             pieces.push(piece);
         }
+        // 記録した時点で ASCII 以外を入力していれば、文字コードは決まっていた
+        doc.encoding_undecided &= encoding == TextEncoding::Utf8 && add.is_ascii();
         doc.encoding = encoding;
         doc.line_ending = if eol[0] == b'C' { "\r\n" } else { "\n" };
         // 追加した文字は 1 つのブロックにまとめる（容量ちょうどなので、以後の入力は新しいブロックへ）

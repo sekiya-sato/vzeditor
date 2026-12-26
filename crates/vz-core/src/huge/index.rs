@@ -1,5 +1,6 @@
 //! ファイルの疎な行索引。裏のスレッドがチャンクごとに並列で作り、束ごとに送る。
 
+use crate::encoding::TextEncoding;
 use memchr::memchr_iter;
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,6 +26,8 @@ pub struct ChunkIndex {
 pub struct LineIndex {
     chunks: Vec<ChunkIndex>,
     complete: bool,
+    /// 先頭が ASCII だけのファイルで、索引を作りながら判定した文字コード
+    encoding: Option<TextEncoding>,
 }
 
 impl LineIndex {
@@ -33,7 +36,7 @@ impl LineIndex {
         let mut index = Self::default();
         let mut builder = Builder::new(data.len() as u64, chunk);
         while let Some(ranges) = builder.next_batch(data, usize::MAX) {
-            index.extend(build_batch(data, base, &ranges, index.total_nl()));
+            index.extend(build_batch(data, base, &ranges, index.total_nl(), false).0);
         }
         index.complete = true;
         index
@@ -45,7 +48,7 @@ impl LineIndex {
         let mut index = Self::default();
         let mut builder = Builder::new(data.len() as u64, chunk);
         if let Some(ranges) = builder.next_batch(data, max_chunks) {
-            index.extend(build_batch(data, base, &ranges, 0));
+            index.extend(build_batch(data, base, &ranges, 0, false).0);
         }
         index.complete = builder.next_start >= data.len() as u64;
         index
@@ -53,6 +56,10 @@ impl LineIndex {
 
     pub fn is_complete(&self) -> bool {
         self.complete
+    }
+
+    pub fn encoding(&self) -> Option<TextEncoding> {
+        self.encoding
     }
 
     /// 索引ができた範囲の終わり（ファイル内のバイト位置）。
@@ -159,27 +166,47 @@ impl Builder {
 }
 
 /// チャンクを並列に処理する。first_nl は束の先頭より前の改行数。
-fn build_batch(data: &[u8], base: u64, ranges: &[(u64, u64)], first_nl: u64) -> Vec<ChunkIndex> {
-    let parts: Vec<(u64, Vec<u64>)> = ranges
+/// `detect` なら、ASCII 以外を含む最初のチャンクで文字コードも判定する。
+fn build_batch(
+    data: &[u8],
+    base: u64,
+    ranges: &[(u64, u64)],
+    first_nl: u64,
+    detect: bool,
+) -> (Vec<ChunkIndex>, Option<TextEncoding>) {
+    let parts: Vec<(u64, Vec<u64>, bool)> = ranges
         .par_iter()
         .map(|&(s, e)| {
             let mut marks = vec![s.max(base)];
             let mut count = 0u64;
             let from = s.max(base);
-            for i in memchr_iter(b'\n', &data[from as usize..e as usize]) {
-                count += 1;
-                if count.is_multiple_of(LINE_STRIDE) {
-                    marks.push(from + i as u64 + 1);
+            let mut ascii = true;
+            let mut block_start = from;
+            // ASCII の判定と改行の検索で 2 度読むので、CPU のキャッシュに収まる大きさに分ける
+            for block in data[from as usize..e as usize].chunks(DETECT_BLOCK) {
+                ascii = ascii && (!detect || block.is_ascii());
+                for i in memchr_iter(b'\n', block) {
+                    count += 1;
+                    if count.is_multiple_of(LINE_STRIDE) {
+                        marks.push(block_start + i as u64 + 1);
+                    }
                 }
+                block_start += block.len() as u64;
             }
-            (count, marks)
+            (count, marks, ascii)
         })
         .collect();
+    let encoding = parts.iter().position(|(_, _, ascii)| !ascii).map(|i| {
+        let (s, e) = ranges[i];
+        // 判定できない（読めないバイトだけの）ときは、開いたときの判定のまま
+        TextEncoding::detect_by_lines(&data[s.max(base) as usize..e as usize])
+            .unwrap_or(TextEncoding::Utf8)
+    });
     let mut nl_acc = first_nl;
-    ranges
+    let chunks = ranges
         .iter()
         .zip(parts)
-        .map(|(&(_, end), (nl, marks))| {
+        .map(|(&(_, end), (nl, marks, _))| {
             let c = ChunkIndex {
                 end,
                 first_nl: nl_acc,
@@ -189,13 +216,17 @@ fn build_batch(data: &[u8], base: u64, ranges: &[(u64, u64)], first_nl: u64) -> 
             nl_acc += nl;
             c
         })
-        .collect()
+        .collect();
+    (chunks, encoding)
 }
 
 enum Msg {
     Batch(Vec<ChunkIndex>),
+    Encoding(TextEncoding),
     Done,
 }
+
+const DETECT_BLOCK: usize = 64 << 10;
 
 /// 裏のスレッドで作る索引。`poll` で受け取って伸ばす。
 pub struct IndexJob {
@@ -204,8 +235,13 @@ pub struct IndexJob {
 }
 
 impl IndexJob {
-    /// 索引スレッドを起動する。base は本文の開始位置（BOM の分）。
-    pub fn spawn(map: Arc<super::Backing>, base: u64, chunk: u64) -> std::io::Result<Self> {
+    /// 索引スレッドを起動する。base は本文の開始位置（BOM の分）。`detect` なら文字コードも判定する。
+    pub fn spawn(
+        map: Arc<super::Backing>,
+        base: u64,
+        chunk: u64,
+        mut detect: bool,
+    ) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&cancel);
@@ -230,8 +266,15 @@ impl IndexJob {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
-                    let batch = build_batch(data, base, &ranges, first_nl);
+                    let (batch, encoding) = build_batch(data, base, &ranges, first_nl, detect);
                     first_nl = batch.last().map_or(first_nl, |c| c.first_nl + c.nl);
+                    // 行が表示・編集できるようになる前に、文字コードを伝える
+                    if let Some(encoding) = encoding {
+                        detect = false;
+                        if tx.send(Msg::Encoding(encoding)).is_err() {
+                            return;
+                        }
+                    }
                     if tx.send(Msg::Batch(batch)).is_err() {
                         return;
                     }
@@ -254,6 +297,7 @@ impl IndexJob {
                     index.extend(batch);
                     grew = true;
                 }
+                Ok(Msg::Encoding(encoding)) => index.encoding = Some(encoding),
                 Ok(Msg::Done) => {
                     index.complete = true;
                     return true;
@@ -268,6 +312,7 @@ impl IndexJob {
         while !index.complete {
             match self.rx.recv() {
                 Ok(Msg::Batch(batch)) => index.extend(batch),
+                Ok(Msg::Encoding(encoding)) => index.encoding = Some(encoding),
                 Ok(Msg::Done) => index.complete = true,
                 Err(_) => return,
             }

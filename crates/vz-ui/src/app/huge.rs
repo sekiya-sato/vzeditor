@@ -13,6 +13,8 @@ use vz_macro::api::{DeferredReply, Value};
 pub(super) struct HugeBufferState {
     /// 巨大ファイルを裏のスレッドで保存中
     save: Option<HugeSaveJob>,
+    /// 文字コードが合わない行があって保存を止めた。確認ダイアログを出すのを待っている
+    mixed: Option<(PathBuf, TextEncoding, MixedEncoding)>,
     /// 巨大ファイルの検索（裏のスレッド）
     find: Option<HugeFindJob>,
     /// 巨大ファイルのすべて置換（裏のスレッド）
@@ -31,7 +33,7 @@ pub(super) struct HugeBufferState {
 
 impl HugeBufferState {
     pub(super) fn is_saving(&self) -> bool {
-        self.save.is_some()
+        self.save.is_some() || self.mixed.is_some()
     }
 
     pub(super) fn is_replacing(&self) -> bool {
@@ -92,22 +94,28 @@ impl VzEditorApp {
                     if let (Some(work), Some(h)) = (&job.renamed_work, slot.buffer.huge_mut()) {
                         h.promote_work_file(work, &job.path);
                     }
-                    let encoding = slot.buffer.huge().map(|h| h.encoding);
+                    let converted = saved.converted;
                     slot.buffer
                         .finish_huge_save(&job.path, job.encoding, job.rev, saved);
                     // バイト位置が変わるので、保存前の内容で探した検索結果は使えない
-                    if encoding.is_some_and(|e| !e.same_body(job.encoding)) {
+                    if converted {
                         slot.huge.find = None;
                     }
                     messages.push(format!(
                         "保存しました（{}）: {}",
-                        job.encoding,
+                        slot.buffer.encoding,
                         job.path.display()
                     ));
                 }
                 Err(e) => {
-                    messages.push(format!("保存エラー: {e}"));
-                    self.quit_after_save = false;
+                    let mixed = e.get_ref().and_then(|e| e.downcast_ref::<MixedEncoding>());
+                    if let Some(mixed) = mixed {
+                        slot.huge.mixed = Some((job.path.clone(), job.encoding, *mixed));
+                        messages.push(format!("保存の確認: {mixed}"));
+                    } else {
+                        messages.push(format!("保存エラー: {e}"));
+                        self.quit_after_save = false;
+                    }
                 }
             }
             // 保存後の閉じる・終了・開く処理は、次のフレームで完了を確認する。
@@ -121,6 +129,7 @@ impl VzEditorApp {
         if let Some(m) = messages.pop() {
             self.status_message = m;
         }
+        self.show_mixed_save_confirm();
         self.poll_huge_tasks();
         busy |= self.huge_task_running();
         // 編集できなかった理由（索引作成中・保存中・表せない文字）
@@ -139,16 +148,42 @@ impl VzEditorApp {
             self.filer_modal = Some(FilerModal::ConfirmHardLinkSave { path, encoding });
             return;
         }
-        self.start_huge_save(path, encoding);
+        self.start_huge_save(self.active_buf, path, encoding, OnMixed::Refuse);
+    }
+
+    /// 文字コードが合わない行があって止めた保存を、ほかのダイアログが無いときに確認する。
+    fn show_mixed_save_confirm(&mut self) {
+        if self.filer_modal.is_some() {
+            return;
+        }
+        let waiting = self
+            .buffers
+            .iter_mut()
+            .find_map(|slot| slot.huge.mixed.take().map(|mixed| (slot.tab_id, mixed)));
+        if let Some((tab_id, (path, encoding, mixed))) = waiting {
+            self.filer_modal = Some(FilerModal::ConfirmMixedSave {
+                tab_id,
+                path,
+                encoding,
+                selected: encoding,
+                mixed,
+            });
+        }
     }
 
     /// 巨大ファイルを裏のスレッドで保存する。保存中は編集できない。
-    pub(super) fn start_huge_save(&mut self, path: PathBuf, encoding: TextEncoding) {
-        let idx = self.active_buf;
+    pub(super) fn start_huge_save(
+        &mut self,
+        idx: usize,
+        path: PathBuf,
+        encoding: TextEncoding,
+        on_mixed: OnMixed,
+    ) {
         if self.buffers[idx].huge.save.is_some() {
             self.status_message = "保存中です".into();
             return;
         }
+        self.buffers[idx].huge.mixed = None;
         if self.buffers[idx].huge.is_replacing() {
             self.status_message = "すべて置換中のため保存できません".into();
             self.quit_after_save = false;
@@ -162,7 +197,8 @@ impl VzEditorApp {
         // （BOM を付けたり文字コードを変えたりするときは全体を書き出す）
         let renamed_work = h
             .whole_work_file()
-            .filter(|_| encoding == h.encoding && encoding.bom().is_empty());
+            .filter(|_| encoding == h.encoding && encoding.bom().is_empty())
+            .filter(|_| on_mixed != OnMixed::Convert);
         let snapshot = h.doc_snapshot();
         h.set_busy(true);
         let total = snapshot.len();
@@ -176,8 +212,15 @@ impl VzEditorApp {
             .name("vz-huge-save".into())
             .spawn(move || {
                 let result = match work {
-                    Some(work) => vz_core::huge::save_by_rename(&work, &target),
-                    None => snapshot.save(&target, encoding, &p, &c),
+                    Some(work) => match on_mixed {
+                        OnMixed::Refuse => snapshot.find_mixed(&c),
+                        _ => Ok(None),
+                    }
+                    .and_then(|mixed| match mixed {
+                        Some(mixed) => Err(std::io::Error::other(mixed)),
+                        None => vz_core::huge::save_by_rename(&work, &target),
+                    }),
+                    None => snapshot.save(&target, encoding, on_mixed, &p, &c),
                 };
                 drop(snapshot);
                 if sender.send(result).is_ok() {

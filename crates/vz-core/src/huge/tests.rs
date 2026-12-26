@@ -257,7 +257,13 @@ fn test_save_keeps_undo_and_converts_encoding() {
 
     let (progress, cancel) = (AtomicU64::new(0), AtomicBool::new(false));
     doc.doc_snapshot()
-        .save(&path, TextEncoding::ShiftJis, &progress, &cancel)
+        .save(
+            &path,
+            TextEncoding::ShiftJis,
+            OnMixed::Refuse,
+            &progress,
+            &cancel,
+        )
         .unwrap();
     let (expected, _, _) = encoding_rs::SHIFT_JIS.encode("一般書籍\r\n二行漢\r\n目\r\n");
     assert_eq!(std::fs::read(&path).unwrap(), expected.as_ref());
@@ -267,7 +273,13 @@ fn test_save_keeps_undo_and_converts_encoding() {
     // UTF-8 BOM に変えて保存
     let out = dir.0.join("b.txt");
     doc.doc_snapshot()
-        .save(&out, TextEncoding::Utf8Bom, &progress, &cancel)
+        .save(
+            &out,
+            TextEncoding::Utf8Bom,
+            OnMixed::Refuse,
+            &progress,
+            &cancel,
+        )
         .unwrap();
     let mut want = b"\xEF\xBB\xBF".to_vec();
     want.extend("一般書籍\r\n二行目\r\n".as_bytes());
@@ -322,7 +334,7 @@ fn test_heap_backing_when_mmap_fails() {
     doc.snapshot();
     let (p, c) = (AtomicU64::new(0), AtomicBool::new(false));
     doc.doc_snapshot()
-        .save(&path, TextEncoding::Utf8, &p, &c)
+        .save(&path, TextEncoding::Utf8, OnMixed::Refuse, &p, &c)
         .unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo!\nthree");
     doc.undo();
@@ -680,4 +692,162 @@ fn edits_after_saving_inside_a_group_are_modified() {
     assert!(buf.dirty);
     buf.end_undo_group();
     assert!(buf.dirty && buf.huge().unwrap().is_modified());
+}
+
+fn save_doc(doc: &mut HugeDoc, path: &Path, to: TextEncoding, on_mixed: OnMixed) -> io::Result<()> {
+    let rev = doc.current_rev();
+    let (p, c) = (AtomicU64::new(0), AtomicBool::new(false));
+    let saved = doc.doc_snapshot().save(path, to, on_mixed, &p, &c)?;
+    doc.saved_as(path, to, rev, saved);
+    Ok(())
+}
+
+fn mixed_error(error: &io::Error) -> MixedEncoding {
+    *error.get_ref().unwrap().downcast_ref().unwrap()
+}
+
+/// 先頭 1MB が ASCII だけのファイルは、索引を作りながら文字コードを決める
+#[test]
+fn encoding_after_an_ascii_head_is_decided_by_the_index() {
+    let dir = TempDir::new("late_encoding");
+    let path = dir.0.join("a.txt");
+    let head = b"ascii line\r\n".repeat(DETECT_SAMPLE / 12 + 100);
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("日本語の行\r\n");
+    for (tail, expected) in [
+        (&sjis[..], TextEncoding::ShiftJis),
+        ("日本語の行\r\n".as_bytes(), TextEncoding::Utf8),
+        (b"only ascii\r\n", TextEncoding::Utf8),
+        (b"\xFF\xFF\r\n", TextEncoding::Utf8),
+    ] {
+        std::fs::write(&path, [&head[..], tail].concat()).unwrap();
+        let mut buf = crate::buffer::TextBuffer::open_huge(&path).unwrap();
+        // 決まるまでは ASCII だけ入力でき、文字コードも変えられない
+        let doc = buf.huge_mut().unwrap();
+        assert!(doc.is_encoding_undecided());
+        assert_eq!(doc.insert(0, "あ"), Err(EditError::EncodingUnknown));
+        doc.insert(0, "x").unwrap();
+        let out = dir.0.join("out.txt");
+        let _ = std::fs::remove_file(&out);
+        assert!(save_doc(doc, &out, TextEncoding::ShiftJis, OnMixed::Refuse).is_err());
+        assert!(!out.exists());
+        // 確認中に保存しても元のバイトのまま書き、後で決まった文字コードを使う
+        save_doc(doc, &out, TextEncoding::Utf8, OnMixed::Refuse).unwrap();
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            [b"x", &head[..], tail].concat()
+        );
+        doc.wait_index();
+        assert!(!doc.is_encoding_undecided());
+        assert_eq!(doc.encoding, expected);
+        buf.poll();
+        assert_eq!(buf.encoding, expected);
+        let doc = buf.huge_mut().unwrap();
+        doc.insert(0, "あ").unwrap();
+        save_doc(doc, &out, expected, OnMixed::Keep).unwrap();
+        let want = [&expected.encode("あx").unwrap(), &head[..], tail].concat();
+        assert_eq!(std::fs::read(&out).unwrap(), want);
+        // Grep も同じ文字コードで読む
+        let map = Arc::new(Backing::Heap([&head[..], tail].concat()));
+        assert_eq!(DocSnapshot::from_map(map).encoding, expected);
+    }
+}
+
+/// UTF-8 に少しだけ壊れたバイトがあっても、Shift_JIS と取り違えない
+#[test]
+fn a_few_broken_bytes_do_not_change_the_detected_encoding() {
+    let dir = TempDir::new("broken_utf8");
+    let path = dir.0.join("a.txt");
+    let body = [
+        "正しい行\n".as_bytes(),
+        b"broken \xFF\n",
+        "正しい行\n".as_bytes(),
+    ]
+    .concat();
+    std::fs::write(&path, body).unwrap();
+    let doc = HugeDoc::open(&path).unwrap();
+    assert_eq!(doc.encoding, TextEncoding::Utf8);
+}
+
+/// 文字コードが混ざった文書は書く前に知らせ、元のままか、そろえて保存できる
+#[test]
+fn mixed_encodings_are_reported_kept_or_converted() {
+    let dir = TempDir::new("mixed");
+    let path = dir.0.join("a.txt");
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("漢字ｶﾅ\n");
+    let utf8 = "日本語\n".as_bytes();
+    let text = "日本語\n漢字ｶﾅ\n日本語\n";
+    let body = [utf8, &sjis, utf8].concat();
+    // どちらの文字コードと判定していても、合わない行を見つける
+    for doc_encoding in [TextEncoding::Utf8, TextEncoding::ShiftJis] {
+        for to in TextEncoding::ALL {
+            std::fs::write(&path, &body).unwrap();
+            let mut doc = HugeDoc::open(&path).unwrap();
+            doc.wait_index();
+            assert_eq!(doc.encoding, TextEncoding::Utf8);
+            doc.set_encoding(doc_encoding);
+            doc.insert(0, "x").unwrap();
+            let edited = [b"x", &body[..]].concat();
+            let error = save_doc(&mut doc, &path, to, OnMixed::Refuse).unwrap_err();
+            let bad = if doc_encoding == TextEncoding::Utf8 {
+                1
+            } else {
+                2
+            };
+            assert_eq!(
+                mixed_error(&error),
+                MixedEncoding {
+                    encoding: doc_encoding,
+                    lines: bad,
+                    unreadable: 0
+                }
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), body);
+
+            let kept = dir.0.join("kept.txt");
+            if doc_encoding.same_body(to) {
+                save_doc(&mut doc, &kept, to, OnMixed::Keep).unwrap();
+                assert_eq!(std::fs::read(&kept).unwrap(), [to.bom(), &edited].concat());
+            } else if doc_encoding == TextEncoding::Utf8 {
+                assert!(save_doc(&mut doc, &kept, to, OnMixed::Keep).is_err());
+            }
+            let _ = std::fs::remove_file(&kept);
+
+            save_doc(&mut doc, &path, to, OnMixed::Convert).unwrap();
+            let want = to.encode(&format!("x{text}")).unwrap().into_owned();
+            assert_eq!(std::fs::read(&path).unwrap(), [to.bom(), &want].concat());
+            // 保存後の文書はそろえた内容を指し、保存前へも戻せる
+            assert_eq!(doc.read(0, doc.len()).as_ref(), want);
+            assert_eq!(doc.line_text(1), "漢字ｶﾅ");
+            assert!(!doc.is_modified());
+            doc.undo();
+            assert_eq!(doc.read(0, doc.len()).as_ref(), body);
+            assert!(doc.is_modified());
+            doc.redo();
+            assert!(!doc.is_modified());
+            assert_eq!(doc.read(0, doc.len()).as_ref(), want);
+        }
+    }
+}
+
+/// どちらの文字コードでも読めないバイトは数を知らせ、そろえると U+FFFD になる
+#[test]
+fn unreadable_bytes_are_counted() {
+    let dir = TempDir::new("unreadable");
+    let path = dir.0.join("a.txt");
+    std::fs::write(&path, b"ok\n\xE3\x81\x82 \xFF\xFF\n").unwrap();
+    let mut doc = HugeDoc::open(&path).unwrap();
+    doc.wait_index();
+    let error = save_doc(&mut doc, &path, TextEncoding::Utf8, OnMixed::Refuse).unwrap_err();
+    assert_eq!(
+        (mixed_error(&error).lines, mixed_error(&error).unreadable),
+        (1, 2)
+    );
+    // Shift_JIS では U+FFFD を表せないので、元のファイルを変えずにエラーにする
+    assert!(save_doc(&mut doc, &path, TextEncoding::ShiftJis, OnMixed::Convert).is_err());
+    assert!(std::fs::read(&path).unwrap().ends_with(b"\xFF\xFF\n"));
+    save_doc(&mut doc, &path, TextEncoding::Utf8, OnMixed::Convert).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "ok\nあ \u{FFFD}\u{FFFD}\n"
+    );
 }

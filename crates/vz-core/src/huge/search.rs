@@ -226,7 +226,7 @@ fn decoded_byte_len(enc: TextEncoding, s: &str, bytes: &[u8], from: usize) -> us
 }
 
 /// [start, end) を、行の境界にそろえた約 SEARCH_CHUNK のチャンクに分ける。
-fn chunk_bounds(snap: &DocSnapshot, start: u64, end: u64) -> Vec<(u64, u64)> {
+pub(super) fn chunk_bounds(snap: &DocSnapshot, start: u64, end: u64) -> Vec<(u64, u64)> {
     let mut out = Vec::new();
     let mut s = start;
     while s < end {
@@ -399,6 +399,11 @@ pub fn replace_all_to_file(
     progress: &AtomicU64,
     cancel: &AtomicBool,
 ) -> io::Result<u64> {
+    if snap.encoding_undecided {
+        return Err(io::Error::other(
+            "索引作成中のため、まだすべて置換はできません",
+        ));
+    }
     let len = snap.len();
     let (a, b) = scope.unwrap_or((0, len));
     // 置換後の文字列の改行は文書の改行コードにそろえる

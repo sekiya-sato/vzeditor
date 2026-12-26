@@ -4,7 +4,7 @@ mod history;
 mod movement;
 
 use crate::encoding::TextEncoding;
-use crate::huge::{HugeDoc, SavedFile, HUGE_FILE_THRESHOLD};
+use crate::huge::{HugeDoc, OnMixed, SavedFile, HUGE_FILE_THRESHOLD};
 use crate::search::JoinedText;
 use history::{LineUndo, UndoEntry};
 use std::borrow::Cow;
@@ -327,6 +327,8 @@ pub struct TextBuffer {
     /// 版の範囲ごとの変更行（先頭の変更行, 末尾から数えて変わっていない行数）。
     line_changes: VecDeque<(Range<u64>, usize, usize)>,
     pub encoding: TextEncoding,
+    /// 巨大ファイルで `encoding` が仮のもの（索引ができると決まる）
+    encoding_undecided: bool,
     pub line_ending: &'static str,
     undo_stack: VecDeque<UndoEntry>,
     redo_stack: Vec<UndoEntry>,
@@ -366,6 +368,7 @@ impl TextBuffer {
             revision: 0,
             line_changes: VecDeque::new(),
             encoding: TextEncoding::Utf8,
+            encoding_undecided: false,
             line_ending: "\n",
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
@@ -461,6 +464,7 @@ impl TextBuffer {
     fn from_huge_doc(doc: HugeDoc, path: &Path) -> Self {
         let mut buf = Self::new();
         buf.encoding = doc.encoding;
+        buf.encoding_undecided = doc.is_encoding_undecided();
         buf.line_ending = doc.line_ending;
         buf.huge = Some(doc);
         buf.file_path = Some(path.to_path_buf());
@@ -499,10 +503,22 @@ impl TextBuffer {
     /// 巨大ファイルの索引を取り込む（毎フレーム呼ぶ）。行が増えたら true。
     pub fn poll(&mut self) -> bool {
         let grew = self.huge.as_mut().is_some_and(HugeDoc::poll_index);
+        self.sync_undecided_encoding();
         if grew {
             self.revision = self.revision.wrapping_add(1);
         }
         grew
+    }
+
+    /// 索引を作りながら判定した文字コードを、保存する文字コードにも使う。
+    fn sync_undecided_encoding(&mut self) {
+        let Some(h) = &self.huge else {
+            return;
+        };
+        if self.encoding_undecided && !h.is_encoding_undecided() {
+            self.encoding = h.encoding;
+        }
+        self.encoding_undecided = h.is_encoding_undecided();
     }
 
     /// 編集できなかった理由を取り出す（巨大ファイル）。
@@ -727,6 +743,7 @@ impl TextBuffer {
     }
 
     pub fn save_to_path(&mut self, path: &Path) -> io::Result<()> {
+        self.sync_undecided_encoding();
         self.save_to_path_as(path, self.encoding)
     }
 
@@ -741,7 +758,15 @@ impl TextBuffer {
                 std::sync::atomic::AtomicU64::new(0),
                 std::sync::atomic::AtomicBool::new(false),
             );
-            let saved = snap.save(path, encoding, &progress, &cancel)?;
+            let saved = {
+                // 確認を出せないので、同じ文字コードなら元のバイトのまま書く
+                let on_mixed = if snap.encoding.same_body(encoding) {
+                    OnMixed::Keep
+                } else {
+                    OnMixed::Refuse
+                };
+                snap.save(path, encoding, on_mixed, &progress, &cancel)?
+            };
             self.finish_huge_save(path, encoding, rev, saved);
             return Ok(());
         }
@@ -782,8 +807,8 @@ impl TextBuffer {
         if let Some(h) = self.huge.as_mut() {
             h.saved_as(path, encoding, rev, saved);
             self.dirty = h.is_modified();
+            self.encoding = h.encoding;
         }
-        self.encoding = encoding;
         self.file_path = Some(path.to_path_buf());
     }
 

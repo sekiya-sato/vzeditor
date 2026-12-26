@@ -537,3 +537,72 @@ fn test_startup_asks_to_restore_remaining_saved_state() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// 文字コードが混ざった巨大ファイルは、保存する前に確認し、元のままかそろえて保存できる
+#[test]
+fn test_mixed_encoding_is_confirmed_before_saving() {
+    let dir = fresh_test_dir("vz_mixed_encoding_save");
+    let path = dir.join("mixed.txt");
+    let sjis = TextEncoding::ShiftJis.encode("漢字\n").unwrap();
+    let body = ["日本語\n".as_bytes(), &sjis].concat();
+    fs::write(&path, &body).unwrap();
+    let mut app = make_test_app();
+    let mut buf = TextBuffer::open_huge(&path).unwrap();
+    buf.huge_mut().unwrap().wait_index();
+    buf.insert_text("x");
+    app.buffers = vec![BufferSlot::new(buf)];
+    let ctx = egui::Context::default();
+    let wait = |app: &mut VzEditorApp| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.cur_slot().huge.is_saving() && app.filer_modal.is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            app.poll_huge_buffers(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let press = |app: &mut VzEditorApp, key| {
+        let input = egui::RawInput {
+            events: vec![key_event(key, false)],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render_filer_modal(ctx));
+    };
+    let is_asking =
+        |app: &VzEditorApp| matches!(app.filer_modal, Some(FilerModal::ConfirmMixedSave { .. }));
+
+    // 取り消すと何も書かず、終了も取りやめる
+    app.quit_after_save = true;
+    app.continue_save_and_quit(&ctx);
+    wait(&mut app);
+    assert!(is_asking(&app) && app.quit_after_save);
+    assert_eq!(fs::read(&path).unwrap(), body);
+    press(&mut app, Key::Escape);
+    assert!(app.filer_modal.is_none() && !app.quit_after_save && !app.allow_close);
+    assert!(app.cur_buf().dirty && !app.cur_slot().huge.is_saving());
+
+    // そのまま保存すると、編集した所のほかは元のバイトのまま
+    app.trigger_save();
+    wait(&mut app);
+    assert!(is_asking(&app));
+    press(&mut app, Key::Enter);
+    wait(&mut app);
+    assert!(app.filer_modal.is_none() && !app.cur_buf().dirty);
+    assert_eq!(fs::read(&path).unwrap(), [b"x", &body[..]].concat());
+
+    // 選んだ文字コードにそろえて保存する（↓ で UTF-8 BOM、もう一度で Shift_JIS）
+    app.trigger_save();
+    wait(&mut app);
+    press(&mut app, Key::ArrowDown);
+    press(&mut app, Key::ArrowDown);
+    press(&mut app, Key::C);
+    wait(&mut app);
+    assert_eq!(app.cur_buf().encoding, TextEncoding::ShiftJis);
+    let want = TextEncoding::ShiftJis.encode("x日本語\n漢字\n").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), &want[..]);
+    // そろえた後は確認しない
+    app.trigger_save();
+    wait(&mut app);
+    assert!(app.filer_modal.is_none());
+    drop(app);
+    fs::remove_dir_all(dir).unwrap();
+}

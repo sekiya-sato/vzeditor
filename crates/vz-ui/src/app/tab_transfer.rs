@@ -371,7 +371,7 @@ impl BufferSlot {
                         .ok_or_else(invalid)?;
                     buf.encoding = encoding;
                     if let Some(huge) = buf.huge_mut() {
-                        huge.encoding = encoding;
+                        huge.set_encoding(encoding);
                     }
                 }
                 buf

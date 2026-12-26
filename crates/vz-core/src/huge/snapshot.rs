@@ -1,7 +1,9 @@
 use super::index::{LineIndex, INDEX_CHUNK};
+use super::search::chunk_bounds;
 use super::{body_piece, detect_layout, Backing, Piece, Src};
 use crate::buffer::{file_stamp, FileStamp};
-use crate::encoding::{TextEncoding, Transcoder};
+use crate::encoding::{decode_mixed_line, EncodeError, TextEncoding, TranscodeError, Transcoder};
+use rayon::prelude::*;
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -15,6 +17,51 @@ pub struct SavedFile {
     pub stamp: Option<FileStamp>,
     /// 本文のバイト列が変わる文字コードで保存したときの、保存したファイルの中身と行索引（本文が空なら None）
     pub(super) reencoded: Option<(Arc<Backing>, LineIndex)>,
+    /// 本文のバイト列を変えて保存した（文字コードを変えたか、混在をそろえた）
+    pub converted: bool,
+    /// 文字コードを確認中のまま、元のバイトを変えずに保存した（保存の間に決まることがある）
+    pub(super) encoding_undecided: bool,
+}
+
+/// 文書の文字コードと合わない行があるときの保存のしかた。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnMixed {
+    /// 書き込む前に調べ、あれば `MixedEncoding` のエラーにする
+    Refuse,
+    /// 元のバイトのまま書く（文字コードの系統を変える保存ではエラー）
+    Keep,
+    /// 行ごとに UTF-8 と Shift_JIS を判別し、保存する文字コードにそろえる
+    Convert,
+}
+
+/// 文書の文字コードと合わない行がある（文字コードの混在か、判定の間違い）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MixedEncoding {
+    /// 文書の文字コード
+    pub encoding: TextEncoding,
+    /// 合わない行の数
+    pub lines: u64,
+    /// UTF-8 と Shift_JIS のどちらでも読めないバイトの数
+    pub unreadable: u64,
+}
+
+impl std::fmt::Display for MixedEncoding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} と合わない行が {} 行あります",
+            self.encoding, self.lines
+        )
+    }
+}
+
+impl std::error::Error for MixedEncoding {}
+
+fn encode_error(to: TextEncoding, e: EncodeError) -> io::Error {
+    io::Error::other(format!(
+        "「{}」は {to} で保存できません（文字コードを指定して保存で UTF-8 などに変えてください）",
+        e.ch
+    ))
 }
 
 /// 裏のスレッドで読む文書の写し。
@@ -25,6 +72,8 @@ pub struct DocSnapshot {
     /// starts[i] = ピース i の文書内の開始位置
     starts: Vec<u64>,
     pub encoding: TextEncoding,
+    /// `encoding` が仮のもの（`HugeDoc::is_encoding_undecided`）
+    pub(super) encoding_undecided: bool,
     pub line_ending: &'static str,
 }
 
@@ -34,6 +83,7 @@ impl DocSnapshot {
         add: Vec<u8>,
         pieces: Vec<Piece>,
         encoding: TextEncoding,
+        encoding_undecided: bool,
         line_ending: &'static str,
     ) -> Self {
         let mut starts = Vec::with_capacity(pieces.len());
@@ -48,15 +98,27 @@ impl DocSnapshot {
             pieces,
             starts,
             encoding,
+            encoding_undecided,
             line_ending,
         }
     }
 
     /// 対応付けたファイル全体（BOM を除く）を 1 つのピースとする写し（Grep 用）。
     pub fn from_map(map: Arc<Backing>) -> Self {
-        let (encoding, line_ending, base) = detect_layout(&map);
+        let (mut encoding, line_ending, base) = detect_layout(&map);
+        if encoding == TextEncoding::Utf8 {
+            // 先頭が ASCII だけなら、ASCII 以外が出てくる所まで調べる
+            encoding = detect_after_ascii(&map).unwrap_or(encoding);
+        }
         let pieces = body_piece(base, map.len() as u64).into_iter().collect();
-        Self::new(vec![Some(map)], Vec::new(), pieces, encoding, line_ending)
+        Self::new(
+            vec![Some(map)],
+            Vec::new(),
+            pieces,
+            encoding,
+            false,
+            line_ending,
+        )
     }
 
     pub fn len(&self) -> u64 {
@@ -119,29 +181,97 @@ impl DocSnapshot {
         let mut done = 0u64;
         let count = self.pieces.len();
         for (i, span) in self.spans().enumerate() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(io::Error::other("保存を中止しました"));
-            }
+            check_cancel(cancel)?;
             // 大きなピースは 4MB ずつ変換する
             let parts = span.chunks(4 << 20);
             let n = span.len().div_ceil(4 << 20).max(1);
             for (j, part) in parts.enumerate() {
                 let last = i + 1 == count && j + 1 == n;
-                let out = transcoder.push(part, last).map_err(|e| {
-                    io::Error::other(format!(
-                        "「{}」は {to} で保存できません（文字コードを指定して保存で UTF-8 などに変えてください）",
-                        e.ch
-                    ))
+                let out = transcoder.push(part, last).map_err(|e| match e {
+                    TranscodeError::Unencodable(e) => encode_error(to, e),
+                    TranscodeError::Malformed => io::Error::other(format!(
+                        "{} として読めないバイトがあります",
+                        self.encoding
+                    )),
                 })?;
                 w.write_all(out)?;
                 done += part.len() as u64;
                 progress.store(done, Ordering::Relaxed);
             }
         }
-        if count == 0 {
-            w.write_all(transcoder.push(&[], true).map_err(io::Error::other)?)?;
+        Ok(())
+    }
+
+    /// 文書の文字コードと合わない行を調べる。無ければ None。
+    pub fn find_mixed(&self, cancel: &AtomicBool) -> io::Result<Option<MixedEncoding>> {
+        let mut mixed = MixedEncoding {
+            encoding: self.encoding,
+            lines: 0,
+            unreadable: 0,
+        };
+        for group in self.line_groups() {
+            check_cancel(cancel)?;
+            let found: Vec<(u64, u64)> = group
+                .par_iter()
+                .map(|&(s, e)| {
+                    let chunk = self.read(s, e - s);
+                    let bad = chunk
+                        .split(|&b| b == b'\n')
+                        .filter(|line| !self.encoding.fits_line(line));
+                    bad.fold((0, 0), |(lines, unreadable), line| {
+                        (
+                            lines + 1,
+                            unreadable + decode_mixed_line(line, self.encoding).1,
+                        )
+                    })
+                })
+                .collect();
+            for (lines, unreadable) in found {
+                mixed.lines += lines;
+                mixed.unreadable += unreadable;
+            }
+        }
+        Ok((mixed.lines > 0).then_some(mixed))
+    }
+
+    /// 行ごとに UTF-8 と Shift_JIS を判別し、文字コード `to` にそろえて書き出す（BOM は付けない）。
+    fn write_converted(
+        &self,
+        w: &mut impl Write,
+        to: TextEncoding,
+        progress: &AtomicU64,
+        cancel: &AtomicBool,
+    ) -> io::Result<()> {
+        for group in self.line_groups() {
+            check_cancel(cancel)?;
+            let outputs: Vec<io::Result<Vec<u8>>> = group
+                .par_iter()
+                .map(|&(s, e)| {
+                    let chunk = self.read(s, e - s);
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for line in chunk.split_inclusive(|&b| b == b'\n') {
+                        let (text, _) = decode_mixed_line(line, self.encoding);
+                        out.extend_from_slice(&to.encode(&text).map_err(|e| encode_error(to, e))?);
+                    }
+                    Ok(out)
+                })
+                .collect();
+            for out in outputs {
+                w.write_all(&out?)?;
+            }
+            if let Some(&(_, end)) = group.last() {
+                progress.store(end, Ordering::Relaxed);
+            }
         }
         Ok(())
+    }
+
+    /// 行の境界にそろえたチャンクを、並列に処理する数ずつ返す。
+    fn line_groups(&self) -> impl Iterator<Item = Vec<(u64, u64)>> {
+        let size = rayon::current_num_threads().max(1) * 2;
+        let chunks = chunk_bounds(self, 0, self.len());
+        let count = chunks.len().div_ceil(size);
+        (0..count).map(move |i| chunks[i * size..chunks.len().min((i + 1) * size)].to_vec())
     }
 
     /// 本文のバイト列が変わる文字コードで書き出したファイルを対応付け、行索引を作る。
@@ -149,8 +279,9 @@ impl DocSnapshot {
         &self,
         path: &Path,
         to: TextEncoding,
+        converted: bool,
     ) -> io::Result<Option<(Arc<Backing>, LineIndex)>> {
-        if self.encoding.same_body(to) || self.is_empty() {
+        if !converted || self.is_empty() {
             return Ok(None);
         }
         let map = Arc::new(Backing::open(&File::open(path)?, path)?);
@@ -165,21 +296,40 @@ impl DocSnapshot {
         &self,
         path: &Path,
         to: TextEncoding,
+        on_mixed: OnMixed,
         progress: &AtomicU64,
         cancel: &AtomicBool,
     ) -> io::Result<SavedFile> {
+        if self.encoding_undecided && to != self.encoding {
+            return Err(io::Error::other(
+                "文字コードを確認中です。索引ができてから文字コードを変えてください",
+            ));
+        }
+        // 確認中は ASCII しか入力できず、元のバイトのまま書けば壊れない
+        if on_mixed == OnMixed::Refuse && !self.encoding_undecided {
+            if let Some(mixed) = self.find_mixed(cancel)? {
+                return Err(io::Error::other(mixed));
+            }
+        }
+        let converted = on_mixed == OnMixed::Convert || !self.encoding.same_body(to);
         let target = save_target(path)?;
         let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("vz");
         let temp = target.with_file_name(format!(".{name}.vzsave.tmp"));
         let result = (|| {
             let mut w = BufWriter::with_capacity(8 << 20, File::create(&temp)?);
             w.write_all(to.bom())?;
-            self.write_body(&mut w, to, progress, cancel)?;
+            if on_mixed == OnMixed::Convert {
+                self.write_converted(&mut w, to, progress, cancel)?;
+            } else {
+                self.write_body(&mut w, to, progress, cancel)?;
+            }
             w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
             // 置き換える前に済ませ、失敗しても元ファイルを残す
             let saved = SavedFile {
                 stamp: file_stamp(&temp),
-                reencoded: self.open_reencoded(&temp, to)?,
+                reencoded: self.open_reencoded(&temp, to, converted)?,
+                converted,
+                encoding_undecided: self.encoding_undecided,
             };
             std::fs::rename(&temp, &target)?;
             Ok(saved)
@@ -189,6 +339,23 @@ impl DocSnapshot {
         }
         result
     }
+}
+
+fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::other("保存を中止しました"));
+    }
+    Ok(())
+}
+
+/// ASCII 以外が最初に出てくる辺り（行の境界にそろえた範囲）で文字コードを判定する。ASCII だけなら None。
+fn detect_after_ascii(map: &[u8]) -> Option<TextEncoding> {
+    const BLOCK: usize = 1 << 20;
+    let block = map.chunks(BLOCK).position(|b| !b.is_ascii())? * BLOCK;
+    let start = memchr::memrchr(b'\n', &map[..block]).map_or(0, |i| i + 1);
+    let end = (block + BLOCK).min(map.len());
+    let end = memchr::memchr(b'\n', &map[end..]).map_or(map.len(), |i| end + i);
+    TextEncoding::detect_by_lines(&map[start..end])
 }
 
 /// 保存先の実体（シンボリックリンクならリンク先）。
@@ -211,5 +378,7 @@ pub fn save_by_rename(work: &Path, path: &Path) -> io::Result<SavedFile> {
     Ok(SavedFile {
         stamp,
         reencoded: None,
+        converted: false,
+        encoding_undecided: false,
     })
 }

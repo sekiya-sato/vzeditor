@@ -60,7 +60,7 @@ use vz_core::filer::{
     create_dir, create_file, format_size, rename_entry, resolve_dir_input, transfer_conflicts,
     ActivePane, FileEntry, FilerState,
 };
-use vz_core::huge::HugeDoc;
+use vz_core::huge::{HugeDoc, MixedEncoding, OnMixed};
 use vz_core::launch::OpenTarget;
 use vz_platform::dialog::{spawn_open_dialog, spawn_save_dialog, DialogResult};
 use vz_platform::print::PrintResult;
@@ -438,6 +438,16 @@ enum FilerModal {
     ConfirmHardLinkSave {
         path: PathBuf,
         encoding: TextEncoding,
+    },
+    /// 巨大ファイルに文書の文字コードと合わない行がある。元のバイトのまま保存するか、そろえるか確認する
+    ConfirmMixedSave {
+        tab_id: usize,
+        path: PathBuf,
+        /// 保存しようとした文字コード
+        encoding: TextEncoding,
+        /// そろえるときの文字コード
+        selected: TextEncoding,
+        mixed: MixedEncoding,
     },
     /// 文字コードを選んで保存する（保存できなかった理由を message に出す）
     ChooseEncoding {
