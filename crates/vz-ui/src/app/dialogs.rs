@@ -946,7 +946,11 @@ impl VzEditorApp {
                     keep_modal = false;
                 }
             }
-            FilerModal::ConfirmHardLinkSave { path, encoding } => {
+            FilerModal::ConfirmHardLinkSave {
+                tab_id,
+                path,
+                encoding,
+            } => {
                 let mut answer = None;
                 modal_window(ctx, "保存の確認 - ハードリンク", TEXT_AMBER).show(ctx, |ui| {
                     ui.set_min_width(420.0);
@@ -981,7 +985,9 @@ impl VzEditorApp {
                     Some(true) => {
                         keep_modal = false;
                         let (path, encoding) = (path.clone(), *encoding);
-                        self.start_huge_save(self.active_buf, path, encoding, OnMixed::Refuse);
+                        if let Some(idx) = self.buffers.iter().position(|s| s.tab_id == *tab_id) {
+                            self.start_huge_save(idx, path, encoding, OnMixed::Refuse);
+                        }
                     }
                     Some(false) => {
                         keep_modal = false;
@@ -1455,7 +1461,7 @@ impl VzEditorApp {
     }
 
     pub(super) fn render_inline_path_prompt(&mut self, ctx: &egui::Context) {
-        let mut submit_path: Option<(bool, Option<usize>, PathBuf)> = None;
+        let mut submit_path: Option<PathBuf> = None;
         let mut cancel = false;
 
         if let Some(prompt) = &mut self.inline_prompt {
@@ -1485,8 +1491,7 @@ impl VzEditorApp {
                     {
                         let trimmed = prompt.path_input.trim();
                         if !trimmed.is_empty() {
-                            submit_path =
-                                Some((prompt.is_save, prompt.html_tab, PathBuf::from(trimmed)));
+                            submit_path = Some(PathBuf::from(trimmed));
                         }
                     }
                     if ui.button("キャンセル (ESC)").clicked()
@@ -1498,12 +1503,14 @@ impl VzEditorApp {
             });
         }
 
-        if let Some((is_save, html_tab, path)) = submit_path {
-            self.inline_prompt = None;
-            if let Some(tab_id) = html_tab {
+        if let Some(path) = submit_path {
+            let Some(prompt) = self.inline_prompt.take() else {
+                return;
+            };
+            if let Some(tab_id) = prompt.html_tab {
                 self.export_html(tab_id, &path);
-            } else if is_save {
-                self.perform_save(path);
+            } else if let Some(target) = prompt.save_target {
+                self.save_to_chosen_path(target, path);
             } else {
                 self.open_file_in_buffer(path);
             }

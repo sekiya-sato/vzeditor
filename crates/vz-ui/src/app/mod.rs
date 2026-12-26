@@ -358,11 +358,21 @@ enum MenuEntry {
     Separator,
 }
 
+/// 保存先を尋ねている間に表示するタブが変わっても、尋ねたときのバッファを保存する。
+#[derive(Debug, Clone, Copy)]
+struct SaveTarget {
+    content_id: usize,
+    /// 保存する文字コード（None ならバッファの今の文字コード）
+    encoding: Option<TextEncoding>,
+}
+
 #[derive(Debug, Clone)]
 struct InlinePathPrompt {
     is_save: bool,
     /// HTML の書き出し先なら、書き出すタブの tab_id
     html_tab: Option<usize>,
+    /// 保存先なら、保存するバッファ
+    save_target: Option<SaveTarget>,
     path_input: String,
     just_opened: bool,
 }
@@ -436,6 +446,7 @@ enum FilerModal {
     },
     /// 巨大ファイルの保存でハードリンクが切れる。保存するか確認する
     ConfirmHardLinkSave {
+        tab_id: usize,
         path: PathBuf,
         encoding: TextEncoding,
     },
@@ -625,6 +636,8 @@ pub struct VzEditorApp {
     pending_dialog: Option<Receiver<DialogResult>>,
     /// pending_dialog が HTML の書き出し先を尋ねているときの、タブの tab_id と最初のパス
     html_export: Option<(usize, PathBuf)>,
+    /// pending_dialog が保存先を尋ねているときの、保存するバッファ
+    save_target: Option<SaveTarget>,
     inline_prompt: Option<InlinePathPrompt>,
     filer_modal: Option<FilerModal>,
     search: SearchState,
@@ -818,6 +831,7 @@ impl VzEditorApp {
             about_click_armed: false,
             pending_dialog: None,
             html_export: None,
+            save_target: None,
             inline_prompt: None,
             filer_modal: None,
             search: SearchState::default(),

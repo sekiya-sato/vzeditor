@@ -1361,3 +1361,69 @@ fn test_menu_reload_warns_only_when_changes_would_be_lost() {
     app.buffers.push(BufferSlot::new(TextBuffer::new()));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 保存先を選んでいる間にタブを切り替えても、尋ねたときのタブを選んだ文字コードで保存する
+#[test]
+fn test_save_dialog_saves_the_tab_that_asked() {
+    let dir = fresh_test_dir("vz_save_target");
+    let mut app = make_test_app();
+    app.buffers = ["first\n", "second\n"]
+        .map(|text| {
+            let mut buf = TextBuffer::from_text(text);
+            buf.dirty = true;
+            BufferSlot::new(buf)
+        })
+        .into();
+    app.active_buf = 0;
+    let answer = |app: &mut VzEditorApp, result| {
+        let (send, receive) = std::sync::mpsc::channel();
+        send.send(result).unwrap();
+        app.pending_dialog = Some(receive);
+        app.poll_dialog();
+    };
+    let target = |app: &VzEditorApp, idx: usize, encoding| {
+        Some(SaveTarget {
+            content_id: app.buffers[idx].content_id,
+            encoding,
+        })
+    };
+
+    // 取り消しても文字コードは変わらない
+    let sjis = Some(TextEncoding::ShiftJis);
+    app.save_target = target(&app, 0, sjis);
+    answer(&mut app, DialogResult::SavePath(None));
+    assert_eq!(app.buffers[0].buffer.encoding, TextEncoding::Utf8);
+
+    app.save_target = target(&app, 0, sjis);
+    app.active_buf = 1;
+    let path = dir.join("a.txt");
+    answer(&mut app, DialogResult::SavePath(Some(path.clone())));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "first\n");
+    assert_eq!(app.buffers[0].buffer.file_path.as_deref(), Some(&*path));
+    assert_eq!(app.buffers[0].buffer.encoding, TextEncoding::ShiftJis);
+    assert!(app.buffers[1].buffer.dirty && app.buffers[1].buffer.file_path.is_none());
+    assert_eq!(app.active_buf, 1);
+
+    // 組み込みの入力欄に切り替わっても覚えている。「保存して閉じる」は入力を待つ
+    app.close_after_save = Some(app.buffers[1].tab_id);
+    app.save_target = target(&app, 1, None);
+    answer(&mut app, DialogResult::Unavailable { is_save: true });
+    app.continue_save_and_close();
+    assert!(app.close_after_save.is_some());
+    let prompt = app.inline_prompt.take().unwrap();
+    app.active_buf = 0;
+    app.save_to_chosen_path(prompt.save_target.unwrap(), dir.join("b.txt"));
+    assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "second\n");
+    app.continue_save_and_close();
+    assert_eq!(app.buffers.len(), 1);
+
+    // 尋ねたタブが閉じられていれば何も書かない
+    let other = dir.join("c.txt");
+    app.save_target = Some(SaveTarget {
+        content_id: usize::MAX,
+        encoding: None,
+    });
+    answer(&mut app, DialogResult::SavePath(Some(other.clone())));
+    assert!(!other.exists());
+    fs::remove_dir_all(dir).unwrap();
+}

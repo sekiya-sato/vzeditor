@@ -143,13 +143,17 @@ impl VzEditorApp {
     }
 
     /// 巨大ファイルを保存する。ハードリンクがあるとリンクが切れるので、先に確認する。
-    pub(super) fn request_huge_save(&mut self, path: PathBuf, encoding: TextEncoding) {
+    pub(super) fn request_huge_save(&mut self, idx: usize, path: PathBuf, encoding: TextEncoding) {
         let links = vz_platform::file_info::hard_link_count(&path).unwrap_or(1);
         if links > 1 && self.filer_modal.is_none() {
-            self.filer_modal = Some(FilerModal::ConfirmHardLinkSave { path, encoding });
+            self.filer_modal = Some(FilerModal::ConfirmHardLinkSave {
+                tab_id: self.buffers[idx].tab_id,
+                path,
+                encoding,
+            });
             return;
         }
-        self.start_huge_save(self.active_buf, path, encoding, OnMixed::Refuse);
+        self.start_huge_save(idx, path, encoding, OnMixed::Refuse);
     }
 
     /// 文字コードが合わない行があって止めた保存を、ほかのダイアログが無いときに確認する。

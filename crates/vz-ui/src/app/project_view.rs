@@ -627,6 +627,7 @@ impl VzEditorApp {
     pub(super) fn continue_project_open(&mut self) {
         if self.project_open_after_save.is_none()
             || self.pending_dialog.is_some()
+            || self.inline_prompt.is_some()
             || self.filer_modal.is_some()
         {
             return;

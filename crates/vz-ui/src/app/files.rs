@@ -20,9 +20,7 @@ impl VzEditorApp {
             return Ok(SaveProgress::ExternalChange);
         }
         if self.buffers[idx].buffer.is_huge() {
-            // ハードリンクの保存確認は表示中のバッファを対象とする。
-            debug_assert_eq!(idx, self.active_buf);
-            self.request_huge_save(path.to_path_buf(), encoding);
+            self.request_huge_save(idx, path.to_path_buf(), encoding);
             self.record_file_history(path, encoding);
             return Ok(SaveProgress::WaitingForHugeSave);
         }
@@ -505,13 +503,18 @@ impl VzEditorApp {
         // 届いた、または送り手が無くなった
         self.pending_dialog = None;
         let html_export = self.html_export.take();
+        let save_target = self.save_target.take();
         let Ok(res) = result else {
             return;
         };
         match res {
             DialogResult::SavePath(Some(path)) => match html_export {
                 Some((tab_id, _)) => self.export_html(tab_id, &path),
-                None => self.perform_save(path),
+                None => {
+                    if let Some(target) = save_target {
+                        self.save_to_chosen_path(target, path);
+                    }
+                }
             },
             DialogResult::SavePath(None) if html_export.is_some() => {
                 self.status_message = "HTML の書き出しをキャンセルしました".into();
@@ -545,7 +548,13 @@ impl VzEditorApp {
                 let initial = html_export
                     .as_ref()
                     .map(|(_, path)| path)
-                    .or(self.cur_buf().file_path.as_ref())
+                    .or_else(|| match save_target {
+                        Some(target) => {
+                            let idx = self.save_target_idx(target)?;
+                            self.buffers[idx].buffer.file_path.as_ref()
+                        }
+                        None => self.cur_buf().file_path.as_ref(),
+                    })
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| {
                         std::env::current_dir()
@@ -555,6 +564,7 @@ impl VzEditorApp {
                 self.inline_prompt = Some(InlinePathPrompt {
                     is_save,
                     html_tab: html_export.map(|(tab_id, _)| tab_id),
+                    save_target,
                     path_input: initial,
                     just_opened: true,
                 });
@@ -601,9 +611,30 @@ impl VzEditorApp {
         }
     }
 
+    fn save_target_idx(&self, target: SaveTarget) -> Option<usize> {
+        self.buffers
+            .iter()
+            .position(|slot| slot.content_id == target.content_id)
+    }
+
+    /// 選んだ保存先に、尋ねたときのバッファを保存する（表示中のタブが変わっていてもよい）。
+    pub(super) fn save_to_chosen_path(&mut self, target: SaveTarget, path: PathBuf) {
+        let Some(idx) = self.save_target_idx(target) else {
+            self.quit_after_save = false;
+            self.status_message = "保存するファイルが閉じられたため、保存を中止しました".into();
+            return;
+        };
+        let encoding = target.encoding.unwrap_or(self.buffers[idx].buffer.encoding);
+        self.save_and_report(idx, path, encoding);
+    }
+
     pub(super) fn perform_save(&mut self, path: PathBuf) {
         let encoding = self.cur_buf().encoding;
-        match self.save_buffer(self.active_buf, &path, encoding) {
+        self.save_and_report(self.active_buf, path, encoding);
+    }
+
+    fn save_and_report(&mut self, idx: usize, path: PathBuf, encoding: TextEncoding) {
+        match self.save_buffer(idx, &path, encoding) {
             Ok(SaveProgress::Saved) => {
                 self.status_message = format!("保存しました: {}", path.display());
             }
@@ -630,8 +661,8 @@ impl VzEditorApp {
     /// 選んだ文字コードで保存する。無題なら文字コードを決めて保存先を尋ねる。失敗したら理由を返す。
     pub(super) fn save_with_encoding(&mut self, encoding: TextEncoding) -> Result<(), String> {
         let Some(path) = self.cur_buf().file_path.clone() else {
-            self.cur_buf_mut().encoding = encoding;
-            self.trigger_save();
+            // 保存先を選ばずにやめたら、文字コードも元のままにする
+            self.ask_save_path(Some(encoding));
             return Ok(());
         };
         let progress = self
@@ -646,18 +677,30 @@ impl VzEditorApp {
     pub(super) fn trigger_save(&mut self) {
         if let Some(path) = self.cur_buf().file_path.clone() {
             self.perform_save(path);
-        } else if self.pending_dialog.is_none() {
-            self.status_message = "保存先を選択中...".to_string();
-            self.pending_dialog = Some(spawn_save_dialog(None));
+        } else {
+            self.ask_save_path(None);
         }
     }
 
-    pub(super) fn trigger_save_as(&mut self) {
-        if self.pending_dialog.is_none() {
-            self.status_message = "名前を付けて保存先を選択中...".to_string();
-            let current = self.cur_buf().file_path.clone();
-            self.pending_dialog = Some(spawn_save_dialog(current.as_deref()));
+    /// 表示中のバッファの保存先を尋ねる。
+    fn ask_save_path(&mut self, encoding: Option<TextEncoding>) {
+        if self.pending_dialog.is_some() {
+            return;
         }
+        self.status_message = if self.cur_buf().file_path.is_some() {
+            "名前を付けて保存先を選択中...".to_string()
+        } else {
+            "保存先を選択中...".to_string()
+        };
+        self.save_target = Some(SaveTarget {
+            content_id: self.cur_slot().content_id,
+            encoding,
+        });
+        self.pending_dialog = Some(spawn_save_dialog(self.cur_buf().file_path.as_deref()));
+    }
+
+    pub(super) fn trigger_save_as(&mut self) {
+        self.ask_save_path(None);
     }
 
     pub(super) fn trigger_open(&mut self) {
@@ -700,7 +743,10 @@ impl VzEditorApp {
         let Some(tab_id) = self.close_after_save else {
             return;
         };
-        if self.pending_dialog.is_some() || self.filer_modal.is_some() {
+        if self.pending_dialog.is_some()
+            || self.inline_prompt.is_some()
+            || self.filer_modal.is_some()
+        {
             return;
         }
         let Some(idx) = self.buffers.iter().position(|s| s.tab_id == tab_id) else {

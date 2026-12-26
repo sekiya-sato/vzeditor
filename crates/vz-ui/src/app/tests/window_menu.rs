@@ -1113,6 +1113,7 @@ fn light_system_theme_keeps_dialog_controls_readable() {
     app.inline_prompt = Some(InlinePathPrompt {
         is_save: false,
         html_tab: None,
+        save_target: None,
         path_input: "sample.txt".into(),
         just_opened: true,
     });

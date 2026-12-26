@@ -60,6 +60,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         about_click_armed: false,
         pending_dialog: None,
         html_export: None,
+        save_target: None,
         inline_prompt: None,
         filer_modal: None,
         search: SearchState::default(),
