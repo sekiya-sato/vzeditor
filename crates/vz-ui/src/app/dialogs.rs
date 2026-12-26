@@ -946,6 +946,52 @@ impl VzEditorApp {
                     keep_modal = false;
                 }
             }
+            FilerModal::ConfirmOverwriteSave {
+                tab_id,
+                path,
+                encoding,
+            } => {
+                let mut answer = None;
+                modal_window(ctx, "上書きの確認", TEXT_AMBER).show(ctx, |ui| {
+                    ui.set_min_width(420.0);
+                    let text = |text: String, color| {
+                        egui::RichText::new(text)
+                            .font(FontId::monospace(13.0))
+                            .color(color)
+                    };
+                    ui.label(text(path.display().to_string(), TEXT_DIM_CYAN));
+                    ui.add_space(4.0);
+                    ui.label(text(
+                        "保存先に既にファイルがあります。今の内容で上書きしますか？".into(),
+                        TEXT_AMBER,
+                    ));
+                    ui.add_space(8.0);
+                    // 直前の Enter（入力欄の確定）で上書きしないよう、Enter は割り当てない
+                    ui.horizontal(|ui| {
+                        if ui.button("上書き (Y)").clicked() || ui.input(|i| i.key_pressed(Key::Y))
+                        {
+                            answer = Some(true);
+                        }
+                        if ui.add(primary_button("キャンセル (ESC / N)")).clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape) || i.key_pressed(Key::N))
+                        {
+                            answer = Some(false);
+                        }
+                    });
+                });
+                match answer {
+                    Some(true) => {
+                        keep_modal = false;
+                        self.overwrite_confirmed(*tab_id, std::mem::take(path), *encoding);
+                    }
+                    Some(false) => {
+                        keep_modal = false;
+                        self.quit_after_save = false;
+                        self.status_message = "保存をキャンセルしました".into();
+                    }
+                    None => {}
+                }
+            }
             FilerModal::ConfirmHardLinkSave {
                 tab_id,
                 path,
@@ -1510,7 +1556,7 @@ impl VzEditorApp {
             if let Some(tab_id) = prompt.html_tab {
                 self.export_html(tab_id, &path);
             } else if let Some(target) = prompt.save_target {
-                self.save_to_chosen_path(target, path);
+                self.save_to_chosen_path(target, path, true);
             } else {
                 self.open_file_in_buffer(path);
             }

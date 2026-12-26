@@ -444,6 +444,12 @@ enum FilerModal {
         opts: SendOptions,
         lines: usize,
     },
+    /// 開いたときに無かった、または入力欄で指定した保存先に、別のファイルがある。上書きするか確認する
+    ConfirmOverwriteSave {
+        tab_id: usize,
+        path: PathBuf,
+        encoding: TextEncoding,
+    },
     /// 巨大ファイルの保存でハードリンクが切れる。保存するか確認する
     ConfirmHardLinkSave {
         tab_id: usize,

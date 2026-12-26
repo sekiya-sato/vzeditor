@@ -7,6 +7,8 @@ enum SaveProgress {
     WaitingForHugeSave,
     /// 外部での変更を確認するため保存しなかった。
     ExternalChange,
+    /// 上書きしてよいか確認している。
+    ConfirmingOverwrite,
 }
 
 impl VzEditorApp {
@@ -19,12 +21,59 @@ impl VzEditorApp {
         if self.confirm_external_change_before_save(idx, path) {
             return Ok(SaveProgress::ExternalChange);
         }
+        let buf = &self.buffers[idx].buffer;
+        let own_path = buf.file_path.as_deref() == Some(path);
+        if !own_path && self.find_buffer_by_path(path).is_some_and(|i| i != idx) {
+            return Err(std::io::Error::other(format!(
+                "別のタブで開いているファイルには保存できません: {}",
+                file_name_or_path(path)
+            )));
+        }
+        // 開いたときに無かったファイルを、その後にほかのプログラムが作っている
+        if own_path && buf.disk_stamp.is_none() && path.is_file() {
+            self.confirm_overwrite(idx, path, encoding);
+            return Ok(SaveProgress::ConfirmingOverwrite);
+        }
+        self.write_buffer(idx, path, encoding)
+    }
+
+    fn confirm_overwrite(&mut self, idx: usize, path: &Path, encoding: TextEncoding) {
+        self.filer_modal = Some(FilerModal::ConfirmOverwriteSave {
+            tab_id: self.buffers[idx].tab_id,
+            path: path.to_path_buf(),
+            encoding,
+        });
+        self.status_message = format!("保存先に既にファイルがあります: {}", path.display());
+    }
+
+    /// 上書きの確認に「はい」と答えたとき。
+    pub(super) fn overwrite_confirmed(
+        &mut self,
+        tab_id: usize,
+        path: PathBuf,
+        encoding: TextEncoding,
+    ) {
+        if let Some(idx) = self.buffers.iter().position(|s| s.tab_id == tab_id) {
+            let result = self.write_buffer(idx, &path, encoding);
+            self.report_save(&path, result);
+        }
+    }
+
+    /// 確認を済ませた保存先に書く。
+    fn write_buffer(
+        &mut self,
+        idx: usize,
+        path: &Path,
+        encoding: TextEncoding,
+    ) -> std::io::Result<SaveProgress> {
         if self.buffers[idx].buffer.is_huge() {
             self.request_huge_save(idx, path.to_path_buf(), encoding);
             self.record_file_history(path, encoding);
             return Ok(SaveProgress::WaitingForHugeSave);
         }
         self.buffers[idx].buffer.save_to_path_as(path, encoding)?;
+        // 保存先が決まったので、元のファイルとの衝突としては扱わない
+        self.buffers[idx].conflict_of = None;
         self.record_file_history(path, encoding);
         Ok(SaveProgress::Saved)
     }
@@ -512,7 +561,7 @@ impl VzEditorApp {
                 Some((tab_id, _)) => self.export_html(tab_id, &path),
                 None => {
                     if let Some(target) = save_target {
-                        self.save_to_chosen_path(target, path);
+                        self.save_to_chosen_path(target, path, false);
                     }
                 }
             },
@@ -618,14 +667,21 @@ impl VzEditorApp {
     }
 
     /// 選んだ保存先に、尋ねたときのバッファを保存する（表示中のタブが変わっていてもよい）。
-    pub(super) fn save_to_chosen_path(&mut self, target: SaveTarget, path: PathBuf) {
+    /// `typed` は入力欄で指定したとき（選択ダイアログと違い、上書きをまだ確認していない）。
+    pub(super) fn save_to_chosen_path(&mut self, target: SaveTarget, path: PathBuf, typed: bool) {
         let Some(idx) = self.save_target_idx(target) else {
             self.quit_after_save = false;
             self.status_message = "保存するファイルが閉じられたため、保存を中止しました".into();
             return;
         };
         let encoding = target.encoding.unwrap_or(self.buffers[idx].buffer.encoding);
-        self.save_and_report(idx, path, encoding);
+        let own_path = self.buffers[idx].buffer.file_path.as_deref() == Some(&*path);
+        let open_elsewhere = self.find_buffer_by_path(&path).is_some_and(|i| i != idx);
+        if typed && !own_path && !open_elsewhere && path.is_file() {
+            self.confirm_overwrite(idx, &path, encoding);
+        } else {
+            self.save_and_report(idx, path, encoding);
+        }
     }
 
     pub(super) fn perform_save(&mut self, path: PathBuf) {
@@ -634,11 +690,16 @@ impl VzEditorApp {
     }
 
     fn save_and_report(&mut self, idx: usize, path: PathBuf, encoding: TextEncoding) {
-        match self.save_buffer(idx, &path, encoding) {
+        let result = self.save_buffer(idx, &path, encoding);
+        self.report_save(&path, result);
+    }
+
+    fn report_save(&mut self, path: &Path, result: std::io::Result<SaveProgress>) {
+        match result {
             Ok(SaveProgress::Saved) => {
                 self.status_message = format!("保存しました: {}", path.display());
             }
-            Ok(SaveProgress::WaitingForHugeSave) => {}
+            Ok(SaveProgress::WaitingForHugeSave | SaveProgress::ConfirmingOverwrite) => {}
             Ok(SaveProgress::ExternalChange) => self.quit_after_save = false,
             Err(e) => {
                 self.status_message = format!("保存エラー: {e}");
@@ -879,7 +940,9 @@ impl VzEditorApp {
             let encoding = self.buffers[idx].buffer.encoding;
             match self.save_buffer(idx, &path, encoding) {
                 Ok(SaveProgress::Saved) => {}
-                Ok(SaveProgress::WaitingForHugeSave) => return QuitSaveStep::WaitingForHugeSave,
+                Ok(SaveProgress::WaitingForHugeSave | SaveProgress::ConfirmingOverwrite) => {
+                    return QuitSaveStep::WaitingForHugeSave
+                }
                 Ok(SaveProgress::ExternalChange) => return QuitSaveStep::Failed,
                 Err(e) => {
                     self.switch_buffer_to(idx);

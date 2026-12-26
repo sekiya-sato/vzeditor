@@ -1412,7 +1412,7 @@ fn test_save_dialog_saves_the_tab_that_asked() {
     assert!(app.close_after_save.is_some());
     let prompt = app.inline_prompt.take().unwrap();
     app.active_buf = 0;
-    app.save_to_chosen_path(prompt.save_target.unwrap(), dir.join("b.txt"));
+    app.save_to_chosen_path(prompt.save_target.unwrap(), dir.join("b.txt"), true);
     assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "second\n");
     app.continue_save_and_close();
     assert_eq!(app.buffers.len(), 1);
@@ -1425,5 +1425,75 @@ fn test_save_dialog_saves_the_tab_that_asked() {
     });
     answer(&mut app, DialogResult::SavePath(Some(other.clone())));
     assert!(!other.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 開いた後にほかのプログラムが作ったファイルや、入力欄で指定した既存のファイルは、確認してから上書きする。
+/// 別のタブで開いているファイルには保存しない
+#[test]
+fn test_save_confirms_before_overwriting_another_file() {
+    let dir = fresh_test_dir("vz_overwrite_confirm");
+    let ctx = egui::Context::default();
+    let press = |app: &mut VzEditorApp, key| {
+        let input = egui::RawInput {
+            events: vec![key_event(key, false)],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render_filer_modal(ctx));
+    };
+    let is_asking = |app: &VzEditorApp| {
+        matches!(
+            app.filer_modal,
+            Some(FilerModal::ConfirmOverwriteSave { .. })
+        )
+    };
+    let new = dir.join("new.txt");
+    let mut app = make_test_app();
+    app.open_paths(vec![new.clone()], true);
+    app.cur_buf_mut().insert_text("mine");
+    fs::write(&new, "theirs").unwrap();
+    app.quit_after_save = true;
+    app.continue_save_and_quit(&ctx);
+    assert!(is_asking(&app) && app.quit_after_save);
+    press(&mut app, Key::Escape);
+    assert!(app.filer_modal.is_none() && !app.quit_after_save && app.cur_buf().dirty);
+    assert_eq!(fs::read_to_string(&new).unwrap(), "theirs");
+    app.trigger_save();
+    // 続けて押した Enter では上書きしない
+    press(&mut app, Key::Enter);
+    assert!(is_asking(&app));
+    press(&mut app, Key::Y);
+    assert_eq!(fs::read_to_string(&new).unwrap(), "mine");
+    assert!(!app.cur_buf().dirty);
+    app.trigger_save();
+    assert!(app.filer_modal.is_none());
+
+    let other = dir.join("other.txt");
+    fs::write(&other, "other").unwrap();
+    let target = SaveTarget {
+        content_id: app.cur_slot().content_id,
+        encoding: None,
+    };
+    app.save_to_chosen_path(target, other.clone(), true);
+    assert!(is_asking(&app));
+    press(&mut app, Key::N);
+
+    app.open_paths(vec![other.clone()], true);
+    let opened = app.active_buf;
+    app.cur_buf_mut().insert_text("edited ");
+    app.save_to_chosen_path(target, other.clone(), true);
+    app.save_to_chosen_path(target, other.clone(), false);
+    assert!(app.filer_modal.is_none());
+    assert!(app.status_message.contains("別のタブ"));
+    assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    assert!(app.buffers[opened].buffer.dirty);
+
+    // 衝突した内容を別の名前で保存したら、衝突として扱うのをやめる
+    let mut buf = TextBuffer::from_text("conflict");
+    buf.dirty = true;
+    app.add_buffer(buf);
+    app.cur_slot_mut().conflict_of = Some(other);
+    app.perform_save(dir.join("resolved.txt"));
+    assert!(app.cur_slot().conflict_of.is_none());
     fs::remove_dir_all(dir).unwrap();
 }
