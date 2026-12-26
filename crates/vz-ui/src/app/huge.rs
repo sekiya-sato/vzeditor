@@ -285,6 +285,8 @@ fn percent(done: u64, total: u64) -> u64 {
 /// 裏のスレッドで実行中の検索（次・前）。
 struct HugeFindJob {
     up: bool,
+    /// 検索を始めたときの文書の版。変わっていれば、結果の位置は使えない
+    revision: u64,
     cancel: Arc<AtomicBool>,
     receiver: Receiver<Option<(u64, u64)>>,
     /// 見つかったが、索引がまだその位置に届いていない
@@ -372,8 +374,10 @@ impl VzEditorApp {
                 }
             })
             .map_err(|e| format!("検索を開始できません: {e}"))?;
+        let revision = self.cur_buf().revision;
         self.cur_slot_mut().huge.find = Some(HugeFindJob {
             up,
+            revision,
             cancel,
             receiver,
             found: None,
@@ -518,6 +522,18 @@ impl VzEditorApp {
                 }
             }
         }
+        let revision = self.buffers[idx].buffer.revision;
+        if let Some(mut job) = self.buffers[idx]
+            .huge
+            .find
+            .take_if(|job| job.revision != revision)
+        {
+            // 続けて入力した文字が、選択した一致箇所を置き換えてしまわないようにする
+            self.status_message = "検索中に編集したため、検索を中止しました".into();
+            if let Some(reply) = job.macro_reply.take() {
+                let _ = reply.send(Err(self.status_message.clone()));
+            }
+        }
         if let Some(job) = &mut self.buffers[idx].huge.find {
             if job.found.is_none() {
                 match job.receiver.try_recv() {
@@ -554,7 +570,13 @@ impl VzEditorApp {
                 self.status_message = "検索結果: 索引作成中（届いたら移動します）".into();
             }
         }
-        // すべて置換
+        // すべて置換は、別のタブを表示していても取り込む
+        for idx in 0..self.buffers.len() {
+            self.poll_huge_replace(idx);
+        }
+    }
+
+    fn poll_huge_replace(&mut self, idx: usize) {
         let result = match &self.buffers[idx].huge.replace {
             Some(job) => match job.receiver.try_recv() {
                 Ok(r) => Some(r),
@@ -591,7 +613,12 @@ impl VzEditorApp {
                 },
                 Err(e) => format!("置換エラー: {e}"),
             };
-            self.need_scroll_to_cursor = true;
+            if idx == self.active_buf {
+                self.need_scroll_to_cursor = true;
+            } else {
+                let name = self.buffers[idx].buffer.display_name();
+                self.status_message = format!("{name}: {}", self.status_message);
+            }
         }
     }
 
@@ -621,7 +648,9 @@ impl VzEditorApp {
     /// 巨大ファイルで、検索・置換が実行中か（実行中は再描画を続ける）。
     fn huge_task_running(&self) -> bool {
         let slot = self.cur_slot();
-        slot.huge.find.is_some() || slot.huge.replace.is_some() || slot.huge.pending_jump.is_some()
+        slot.huge.find.is_some()
+            || slot.huge.pending_jump.is_some()
+            || self.buffers.iter().any(|slot| slot.huge.is_replacing())
     }
 }
 
@@ -677,8 +706,10 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let (reply, macro_result) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
+        let revision = app.cur_buf().revision;
         app.cur_slot_mut().huge.find = Some(HugeFindJob {
             up: true,
+            revision,
             cancel: Arc::clone(&cancel),
             receiver,
             found: None,
@@ -697,8 +728,10 @@ mod tests {
 
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
+        let revision = app.cur_buf().revision;
         app.cur_slot_mut().huge.find = Some(HugeFindJob {
             up: true,
+            revision,
             cancel: Arc::clone(&cancel),
             receiver,
             found: None,
@@ -710,6 +743,45 @@ mod tests {
         app.poll_huge_tasks();
         assert_eq!(app.cur_buf().cursor_pos(), (1, 0));
         assert_eq!(app.status_message, "検索を中止しました");
+
+        drop(app);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 検索中に編集したら結果を使わない。すべて置換は、別のタブを表示していても取り込む
+    #[test]
+    fn huge_results_follow_edits_and_hidden_tabs() {
+        let dir = std::env::temp_dir().join(format!("vz_huge_hidden_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        fs::write(&path, "abc\nabc\n").unwrap();
+        let mut buffer = TextBuffer::open_huge(&path).unwrap();
+        buffer.huge_mut().unwrap().wait_index();
+        let mut app = make_test_app();
+        app.buffers = vec![BufferSlot::new(buffer)];
+        let wait = |app: &mut VzEditorApp| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while app.huge_task_running() {
+                assert!(std::time::Instant::now() < deadline);
+                app.poll_huge_tasks();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let pattern = SearchPattern::new("abc", &Default::default()).unwrap();
+        app.start_huge_find(&pattern, false, true, false);
+        app.type_text("x");
+        wait(&mut app);
+        assert_eq!(app.cur_buf().selection_range(), None);
+        assert!(app.status_message.contains("検索中に編集"));
+
+        app.start_huge_replace_all(&pattern, "Z", None).unwrap();
+        app.add_buffer(TextBuffer::from_text("other"));
+        assert_eq!(app.active_buf, 1);
+        wait(&mut app);
+        assert!(!app.buffers[0].huge.is_replacing());
+        app.buffers[0].buffer.huge_mut().unwrap().wait_index();
+        assert_eq!(app.buffers[0].buffer.line(0), "xZ");
+        assert_eq!(app.cur_buf().line(0), "other");
 
         drop(app);
         fs::remove_dir_all(&dir).unwrap();
