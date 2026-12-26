@@ -601,10 +601,13 @@ impl BufferSlot {
         pair
     }
 
+    /// 未入力の無題か（入力して Undo で空に戻したものは、やり直せるので含めない）。
     fn is_untouched_untitled(&self) -> bool {
         self.buffer.file_path.is_none()
             && self.project.is_none()
             && !self.buffer.dirty
+            && !self.buffer.can_undo()
+            && !self.buffer.can_redo()
             && matches!(self.buffer.text_lines(), [line] if line.is_empty())
     }
 }

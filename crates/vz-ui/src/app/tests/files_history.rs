@@ -1512,4 +1512,20 @@ fn test_closing_a_left_tab_keeps_the_active_tab() {
     assert_eq!(app.cur_buf().line(0), "b");
 }
 
+/// 無題に入力して Undo で空に戻しても、終了せずにやり直せる
+#[test]
+fn test_undoing_to_empty_does_not_quit() {
+    let mut app = make_sakura_app("");
+    let ctx = egui::Context::default();
+    app.buffers = vec![BufferSlot::new(TextBuffer::new())];
+    app.type_text("a");
+    app.close_if_workspace_emptied(&ctx);
+    app.menu_undo();
+    assert!(!app.cur_buf().dirty);
+    app.close_if_workspace_emptied(&ctx);
+    assert!(!app.allow_close);
+    app.menu_redo();
+    assert_eq!(app.cur_buf().line(0), "a");
+}
+
 /
