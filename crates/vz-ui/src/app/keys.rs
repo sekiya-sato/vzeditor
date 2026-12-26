@@ -304,6 +304,18 @@ impl VzEditorApp {
         (self.cur_slot().markdown.viewport_h * 0.85).max(self.line_height * 4.0)
     }
 
+    /// ファイル操作の Ctrl キー（編集画面と Markdown ビューで共通）。処理したら true。
+    fn file_key(&mut self, key: Key, shift: bool) -> bool {
+        match key {
+            Key::N => self.new_empty_buffer(),
+            Key::O => self.trigger_open(),
+            Key::S if shift => self.trigger_save_as(),
+            Key::S => self.trigger_save(),
+            _ => return false,
+        }
+        true
+    }
+
     /// Markdown ビューでのスクロールキー（両方のキー割り当て共通。Ctrl+P の印刷はサクラ互換の経路）。
     pub(super) fn md_view_key(&mut self, key: Key, ctrl: bool) -> bool {
         let page = self.md_page_step();
@@ -392,6 +404,9 @@ impl VzEditorApp {
             return true;
         }
 
+        if ctrl && self.file_key(key, shift) {
+            return true;
+        }
         if in_md_view {
             return self.md_view_key(key, ctrl);
         }
@@ -417,7 +432,15 @@ impl VzEditorApp {
                 } else {
                     self.line_height
                 };
+                let line_height = self.line_height;
+                let huge_wrap = self.word_wrap && self.cur_buf().is_huge();
                 let slot = self.cur_slot_mut();
+                if huge_wrap {
+                    // 巨大ファイルの折り返しは、ホイールと同じく描画のときに先頭位置を動かす
+                    let wheel = &mut slot.huge.wrap_wheel;
+                    *wheel = (*wheel / line_height).trunc() * line_height + dy;
+                    return true;
+                }
                 slot.scroll_y = (slot.scroll_y + f64::from(dy)).max(0.0);
                 return true;
             }
@@ -471,10 +494,6 @@ impl VzEditorApp {
         if ctrl {
             let cur = self.cur_buf().cursor_pos();
             match key {
-                Key::N => self.new_empty_buffer(),
-                Key::O => self.trigger_open(),
-                Key::S if shift => self.trigger_save_as(),
-                Key::S => self.trigger_save(),
                 Key::Z => self.menu_undo(),
                 Key::Y => self.menu_redo(),
                 Key::A => {

@@ -857,3 +857,28 @@ fn test_huge_copy_and_cut_over_the_limit_do_nothing() {
     drop(app);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 巨大ファイルの折り返し表示でも Ctrl+↓ / ↑ で 1 行ずつスクロールする
+#[test]
+fn test_ctrl_arrows_scroll_wrapped_huge_files() {
+    let dir = std::env::temp_dir().join(format!("vz_huge_ctrl_scroll_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.txt");
+    fs::write(&path, "line\n".repeat(300)).unwrap();
+    let mut buf = TextBuffer::open_huge(&path).unwrap();
+    buf.huge_mut().unwrap().wait_index();
+    let mut app = make_test_app();
+    app.word_wrap = true;
+    app.buffers = vec![BufferSlot::new(buf)];
+    for (key, top) in [(Key::ArrowDown, 1), (Key::ArrowDown, 2), (Key::ArrowUp, 1)] {
+        let ctx = egui::Context::default();
+        let ctrl = egui::Modifiers::CTRL;
+        run_editor(&ctx, &mut app, ctrl, vec![key_with(key, ctrl)]);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            app.render_editor_canvas(ctx);
+        });
+        assert_eq!(app.cur_slot().huge.wrap_top, (top, 0));
+    }
+    drop(app);
+    fs::remove_dir_all(dir).unwrap();
+}

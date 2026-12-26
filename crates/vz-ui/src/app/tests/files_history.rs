@@ -1528,4 +1528,18 @@ fn test_undoing_to_empty_does_not_quit() {
     assert_eq!(app.cur_buf().line(0), "a");
 }
 
-/
+/// Markdown ビューの表示中も Ctrl+S で保存できる
+#[test]
+fn test_markdown_view_saves_with_ctrl_s() {
+    let dir = fresh_test_dir("vz_md_view_save");
+    let path = dir.join("a.md");
+    fs::write(&path, "# a\n").unwrap();
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_file(&path).unwrap())];
+    app.type_text("x");
+    app.cur_slot_mut().markdown.visible = true;
+    assert!(app.handle_sakura_key(Key::S, egui::Modifiers::CTRL, true));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "x# a\n");
+    assert!(!app.cur_buf().dirty);
+    fs::remove_dir_all(dir).unwrap();
+}
