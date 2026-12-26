@@ -1497,3 +1497,19 @@ fn test_save_confirms_before_overwriting_another_file() {
     assert!(app.cur_slot().conflict_of.is_none());
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// 左のタブが閉じても表示中のタブは変わらない
+#[test]
+fn test_closing_a_left_tab_keeps_the_active_tab() {
+    let mut app = make_test_app();
+    app.buffers = ["a", "b", "c"]
+        .map(|text| BufferSlot::new(TextBuffer::from_text(text)))
+        .into();
+    app.active_buf = 1;
+    app.force_close_buffer(0);
+    assert_eq!(app.cur_buf().line(0), "b");
+    app.force_close_buffer(1);
+    assert_eq!(app.cur_buf().line(0), "b");
+}
+
+/

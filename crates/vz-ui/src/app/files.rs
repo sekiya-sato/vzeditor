@@ -434,7 +434,7 @@ impl VzEditorApp {
         match TextBuffer::from_file(&path) {
             Ok(buf) => {
                 let hint = if buf.is_markdown() {
-                    " (^PでMDビュー切替)"
+                    " (Alt+PでMDビュー切替)"
                 } else {
                     ""
                 };
@@ -869,6 +869,10 @@ impl VzEditorApp {
             self.status_message = format!("ファイルを閉じました ({closed_name}) -> 新規 [無題]");
         } else {
             self.buffers.remove(idx);
+            // 左のタブを閉じても、表示中のタブを保つ
+            if idx < self.active_buf {
+                self.active_buf -= 1;
+            }
             if self.active_buf >= self.buffers.len() {
                 self.active_buf = self.buffers.len() - 1;
             }

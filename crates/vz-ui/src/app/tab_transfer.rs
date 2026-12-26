@@ -186,10 +186,6 @@ impl VzEditorApp {
             self.status_message = "移動中に変更があったため元のタブも残しました".into();
             return;
         }
-        // 非表示のタブを移動しても、表示中だったタブを維持する。
-        if idx < self.active_buf {
-            self.active_buf -= 1;
-        }
         self.force_close_buffer(idx);
         self.status_message = "タブを移動しました".into();
     }
