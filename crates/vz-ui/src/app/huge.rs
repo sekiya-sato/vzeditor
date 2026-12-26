@@ -91,7 +91,8 @@ impl VzEditorApp {
             }
             match result {
                 Ok(saved) => {
-                    if let (Some(work), Some(h)) = (&job.renamed_work, slot.buffer.huge_mut()) {
+                    let work = job.renamed_work.as_ref().filter(|_| saved.renamed_work);
+                    if let (Some(work), Some(h)) = (work, slot.buffer.huge_mut()) {
                         h.promote_work_file(work, &job.path);
                     }
                     let converted = saved.converted;
@@ -212,14 +213,7 @@ impl VzEditorApp {
             .name("vz-huge-save".into())
             .spawn(move || {
                 let result = match work {
-                    Some(work) => match on_mixed {
-                        OnMixed::Refuse => snapshot.find_mixed(&c),
-                        _ => Ok(None),
-                    }
-                    .and_then(|mixed| match mixed {
-                        Some(mixed) => Err(std::io::Error::other(mixed)),
-                        None => vz_core::huge::save_by_rename(&work, &target),
-                    }),
+                    Some(work) => snapshot.save_work_file(&work, &target, on_mixed, &p, &c),
                     None => snapshot.save(&target, encoding, on_mixed, &p, &c),
                 };
                 drop(snapshot);

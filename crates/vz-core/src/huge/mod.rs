@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tree::{Piece, Src, Tree};
 
-pub use snapshot::{save_by_rename, DocSnapshot, MixedEncoding, OnMixed, SavedFile};
+pub use snapshot::{DocSnapshot, MixedEncoding, OnMixed, SavedFile};
 
 /// これ以上の大きさのファイルは巨大ファイルモードで開く
 pub const HUGE_FILE_THRESHOLD: u64 = 128 << 20;

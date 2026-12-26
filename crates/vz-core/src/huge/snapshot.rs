@@ -3,6 +3,7 @@ use super::search::chunk_bounds;
 use super::{body_piece, detect_layout, Backing, Piece, Src};
 use crate::buffer::{file_stamp, FileStamp};
 use crate::encoding::{decode_mixed_line, EncodeError, TextEncoding, TranscodeError, Transcoder};
+use crate::save::{check_writable, copy_permissions, create_temp};
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::fs::File;
@@ -21,6 +22,8 @@ pub struct SavedFile {
     pub converted: bool,
     /// 文字コードを確認中のまま、元のバイトを変えずに保存した（保存の間に決まることがある）
     pub(super) encoding_undecided: bool,
+    /// すべて置換の作業ファイルを rename して保存した
+    pub renamed_work: bool,
 }
 
 /// 文書の文字コードと合わない行があるときの保存のしかた。
@@ -313,10 +316,10 @@ impl DocSnapshot {
         }
         let converted = on_mixed == OnMixed::Convert || !self.encoding.same_body(to);
         let target = save_target(path)?;
-        let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("vz");
-        let temp = target.with_file_name(format!(".{name}.vzsave.tmp"));
+        check_writable(&target)?;
+        let (file, temp) = create_temp(&target)?;
         let result = (|| {
-            let mut w = BufWriter::with_capacity(8 << 20, File::create(&temp)?);
+            let mut w = BufWriter::with_capacity(8 << 20, file);
             w.write_all(to.bom())?;
             if on_mixed == OnMixed::Convert {
                 self.write_converted(&mut w, to, progress, cancel)?;
@@ -330,7 +333,9 @@ impl DocSnapshot {
                 reencoded: self.open_reencoded(&temp, to, converted)?,
                 converted,
                 encoding_undecided: self.encoding_undecided,
+                renamed_work: false,
             };
+            copy_permissions(&target, &temp)?;
             std::fs::rename(&temp, &target)?;
             Ok(saved)
         })();
@@ -338,6 +343,29 @@ impl DocSnapshot {
             let _ = std::fs::remove_file(&temp);
         }
         result
+    }
+
+    /// 本文全体が作業ファイル work にあるとき、それを rename するだけで保存する。
+    /// 保存先が別のドライブなら rename できないので、全体を書き出す。
+    pub fn save_work_file(
+        &self,
+        work: &Path,
+        path: &Path,
+        on_mixed: OnMixed,
+        progress: &AtomicU64,
+        cancel: &AtomicBool,
+    ) -> io::Result<SavedFile> {
+        if on_mixed == OnMixed::Refuse {
+            if let Some(mixed) = self.find_mixed(cancel)? {
+                return Err(io::Error::other(mixed));
+            }
+        }
+        match save_by_rename(work, path) {
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                self.save(path, self.encoding, OnMixed::Keep, progress, cancel)
+            }
+            result => result,
+        }
     }
 }
 
@@ -367,18 +395,22 @@ fn save_target(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// すべて置換の作業ファイルを、ディスクへ書き切ってから保存先へ rename する（全体を書き出さない保存）。
-pub fn save_by_rename(work: &Path, path: &Path) -> io::Result<SavedFile> {
+pub(super) fn save_by_rename(work: &Path, path: &Path) -> io::Result<SavedFile> {
     // Windows はディスクへの書き切り（FlushFileBuffers）に書き込みの権限が要る
     std::fs::OpenOptions::new()
         .write(true)
         .open(work)?
         .sync_all()?;
+    let target = save_target(path)?;
+    check_writable(&target)?;
+    copy_permissions(&target, work)?;
     let stamp = file_stamp(work);
-    std::fs::rename(work, save_target(path)?)?;
+    std::fs::rename(work, target)?;
     Ok(SavedFile {
         stamp,
         reencoded: None,
         converted: false,
         encoding_undecided: false,
+        renamed_work: true,
     })
 }

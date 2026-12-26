@@ -1,3 +1,4 @@
+use super::snapshot::save_by_rename;
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
