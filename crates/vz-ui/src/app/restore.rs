@@ -358,7 +358,27 @@ impl VzEditorApp {
         Some(idx)
     }
 
-    /// 記録した項目を開き直す。戻せなかった項目（巨大ファイルの未保存の編集）を返す。
+    /// 未保存の編集を戻したバッファを加える。同じファイルを変更なしで開いていれば、それと入れ替える。
+    fn add_restored_buffer(&mut self, buf: TextBuffer) {
+        let clean = buf
+            .file_path
+            .as_deref()
+            .and_then(|path| self.find_buffer_by_path(path))
+            .filter(|&i| {
+                let slot = &self.buffers[i];
+                !slot.buffer.dirty && slot.project.is_none()
+            });
+        match clean {
+            Some(idx) => {
+                self.buffers[idx] = BufferSlot::new(buf);
+                self.active_buf = idx;
+            }
+            None => self.add_buffer(buf),
+        }
+    }
+
+    /// 記録した項目を開き直す。戻せなかった項目（未保存の編集）を返す。
+    /// 一時保存の本文は消さない（呼び出し側が復元を終えてから、記録ごと消す）。
     pub(super) fn restore_entries(&mut self, entries: &[SessionEntry]) -> Vec<SessionEntry> {
         self.restore_entries_with(entries, false)
     }
@@ -380,8 +400,8 @@ impl VzEditorApp {
         let mut right_dir = None;
         // 表示していた画面（無ければエディター）
         let mut tool_mode: Option<AppMode> = None;
-        // 戻せなかった巨大ファイルの未保存の編集（理由）
-        let mut huge_errors: Vec<String> = Vec::new();
+        // 戻せなかった未保存の編集（理由）
+        let mut errors: Vec<String> = Vec::new();
         // 直前に戻したバッファ（プロジェクトの行が続けばそのタブにする）と、戻したプロジェクトタブ
         let mut last_buffer: Option<usize> = None;
         let mut project: Option<usize> = None;
@@ -467,13 +487,19 @@ impl VzEditorApp {
                                 buf.encoding = enc;
                             }
                             buf.disk_stamp = stamp_from_record(e.disk_stamp);
-                            self.add_buffer(buf);
-                            if !defer_cleanup {
-                                let _ = fs::remove_file(&temp);
-                            }
+                            self.add_restored_buffer(buf);
                             true
                         }
-                        Err(_) => false,
+                        Err(err) => {
+                            let name = e.path.as_deref().map(file_name_or_path);
+                            errors
+                                .push(format!("{}: {err}", name.unwrap_or_else(|| "無題".into())));
+                            // 一時的に読めないだけかもしれないので、本文があれば記録に残す
+                            if err.kind() != std::io::ErrorKind::NotFound && !defer_cleanup {
+                                failed.push(e.clone());
+                            }
+                            false
+                        }
                     }
                 }
                 EntryKind::HugeEdits => {
@@ -481,15 +507,12 @@ impl VzEditorApp {
                     let path = e.path.clone().unwrap_or_default();
                     match TextBuffer::open_huge_with_edits(&path, &temp) {
                         Ok(buf) => {
-                            self.add_buffer(buf);
-                            if !defer_cleanup {
-                                let _ = fs::remove_file(&temp);
-                            }
+                            self.add_restored_buffer(buf);
                             true
                         }
                         Err(err) => {
                             // 戻せなければファイルだけを開き、一時保存はセッションのフォルダに残す
-                            huge_errors.push(format!("{}: {err}", path.display()));
+                            errors.push(format!("{}: {err}", path.display()));
                             failed.push(e.clone());
                             let before = self.buffers.len();
                             self.open_paths(vec![path.clone()], true);
@@ -508,12 +531,18 @@ impl VzEditorApp {
                             self.add_buffer(buf);
                             self.cur_slot_mut().conflict_of = Some(origin.clone());
                             self.conflict_queue.push(origin);
-                            if !defer_cleanup {
-                                let _ = fs::remove_file(&temp);
-                            }
                             true
                         }
-                        Err(_) => false,
+                        Err(err) => {
+                            let name = e.path.as_deref().map(file_name_or_path);
+                            errors
+                                .push(format!("{}: {err}", name.unwrap_or_else(|| "無題".into())));
+                            // 一時的に読めないだけかもしれないので、本文があれば記録に残す
+                            if err.kind() != std::io::ErrorKind::NotFound && !defer_cleanup {
+                                failed.push(e.clone());
+                            }
+                            false
+                        }
                     }
                 }
             };
@@ -568,10 +597,10 @@ impl VzEditorApp {
             .count();
         self.status_message =
             format!("前回の状態を復元しました: {restored} / {buffer_entries} 個のバッファ");
-        if !huge_errors.is_empty() {
+        if !errors.is_empty() {
             self.status_message = format!(
                 "未保存の編集を戻せませんでした（一時保存は設定フォルダに残しました）: {}",
-                huge_errors.join(" / ")
+                errors.join(" / ")
             );
         }
         self.history_paused = false;

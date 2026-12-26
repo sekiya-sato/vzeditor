@@ -4,6 +4,7 @@
 //! `<pid>-<時刻>.lock` は VZ が動いている間だけロックされるので、ロックを取れたものは持ち主が
 //! 終了している。正常に終了するときは両方を消す。
 
+use super::saved_state::recover_interrupted;
 use super::{
     publish_saved_state, saved_dir, serialize, serialize_window, unix_nanos, SessionEntry,
     SessionWindow, SESSION_FILE,
@@ -118,14 +119,17 @@ pub fn write(
 
 /// 異常終了した VZ のバックアップを、記録した状態（`session/saved`）へ移す。移した数を返す。
 /// 動いている VZ のものと、移せなかったものには触らない。
+/// 復元の途中で異常終了した分も、もう一度復元できるようにして数に含める。
 pub fn collect_crashed(session_dir: &Path) -> usize {
+    let interrupted = recover_interrupted(&saved_dir(session_dir));
     let Ok(entries) = fs::read_dir(backup_root(session_dir)) else {
-        return 0;
+        return interrupted;
     };
-    entries
+    let crashed = entries
         .flatten()
         .filter(|entry| collect_one(session_dir, &entry.path()).unwrap_or(false))
-        .count()
+        .count();
+    interrupted + crashed
 }
 
 fn collect_one(session_dir: &Path, lock_path: &Path) -> io::Result<bool> {

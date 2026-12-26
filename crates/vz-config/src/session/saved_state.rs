@@ -1,7 +1,7 @@
 use super::{
     parse_in, parse_window, serialize, unix_nanos, SessionEntry, SessionWindow, SESSION_FILE,
 };
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,13 +20,15 @@ pub fn saved_dir(session_dir: &Path) -> PathBuf {
 /// 記録したフォルダ（復元中）。
 #[derive(Debug)]
 pub struct SavedState {
-    /// 復元中のフォルダ（`restoring-<自分の pid>-<時刻>`）
+    /// 復元中のフォルダ（`restoring-<記録した pid>-<時刻>`）
     pub dir: PathBuf,
     /// 記録した vz のプロセス ID（戻せなかった分の再公開に使う）
     pub pid: u32,
     pub entries: Vec<SessionEntry>,
     /// 記録したウィンドウの位置と仮想デスクトップ
     pub window: SessionWindow,
+    /// `restoring-….lock` のロック。復元の途中で終わった VZ の記録を、次の VZ が見分けるために持つ
+    _lock: File,
 }
 
 /// 公開済みの記録の名前（`<pid>` / `<pid>-<k>`）を (pid, k) にする。
@@ -122,11 +124,29 @@ pub fn take_saved_state(saved: &Path) -> Option<SavedState> {
     candidates.sort();
     let stamp = unix_nanos();
     for ((pid, _), path) in candidates {
-        let dir = saved.join(format!("{RESTORING_PREFIX}{}-{stamp}", std::process::id()));
-        if rename_retry(&path, &dir).is_err() {
+        let dir = saved.join(format!("{RESTORING_PREFIX}{pid}-{stamp}"));
+        // フォルダより先にロックし、復元中の記録を別の VZ が拾わないようにする
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.with_extension("lock"))
+            .ok()?;
+        if lock.try_lock().is_err() {
             continue;
         }
-        let text = fs::read_to_string(dir.join(SESSION_FILE)).unwrap_or_default();
+        if rename_retry(&path, &dir).is_err() {
+            drop(lock);
+            let _ = fs::remove_file(dir.with_extension("lock"));
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(dir.join(SESSION_FILE)) else {
+            // 読めない記録は消さずに戻す
+            let _ = rename_retry(&dir, &path);
+            drop(lock);
+            let _ = fs::remove_file(dir.with_extension("lock"));
+            continue;
+        };
         let entries = parse_in(&dir, &text);
         let window = parse_window(&text);
         return Some(SavedState {
@@ -134,9 +154,43 @@ pub fn take_saved_state(saved: &Path) -> Option<SavedState> {
             pid,
             entries,
             window,
+            _lock: lock,
         });
     }
     None
+}
+
+/// 復元の途中で終わった VZ の記録を、もう一度復元できるよう元の名前に戻す。戻した数を返す。
+pub(super) fn recover_interrupted(saved: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(saved) else {
+        return 0;
+    };
+    let mut recovered = 0;
+    for dir in entries.flatten().map(|entry| entry.path()) {
+        let pid = dir
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_prefix(RESTORING_PREFIX))
+            .and_then(|name| name.split_once('-')?.0.parse().ok());
+        let Some(pid) = pid.filter(|_| dir.is_dir()) else {
+            continue;
+        };
+        let lock_path = dir.with_extension("lock");
+        // ロックを取れなければ、別の VZ が復元している
+        let lock = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path);
+        let Some(lock) = lock.ok().filter(|lock| lock.try_lock().is_ok()) else {
+            continue;
+        };
+        if dir.join(SESSION_FILE).is_file() && publish_saved_state(saved, &dir, pid).is_ok() {
+            recovered += 1;
+        }
+        drop(lock);
+        let _ = fs::remove_file(lock_path);
+    }
+    recovered
 }
 
 /// 復元を終える。`failed`（戻せなかった項目）が無ければフォルダを消し、
@@ -147,16 +201,63 @@ pub fn finish_saved_state(
     state: &SavedState,
     failed: &[SessionEntry],
 ) -> io::Result<()> {
-    if failed.is_empty() {
-        return fs::remove_dir_all(&state.dir);
+    let result = if failed.is_empty() {
+        fs::remove_dir_all(&state.dir)
+    } else {
+        fs::write(state.dir.join(SESSION_FILE), serialize(failed)).and_then(|()| {
+            // 戻せた分の本文は、残す項目を書き終えてから消す
+            for temp in state.entries.iter().filter_map(|e| e.temp.as_ref()) {
+                if !failed.iter().any(|e| e.temp.as_ref() == Some(temp)) {
+                    let _ = fs::remove_file(temp);
+                }
+            }
+            publish_saved_state(saved, &state.dir, state.pid).map(|_| ())
+        })
+    };
+    if result.is_ok() {
+        // ロックしたまま消す（消す前に外すと、別の VZ が拾おうとする）
+        let _ = fs::remove_file(state.dir.with_extension("lock"));
     }
-    fs::write(state.dir.join(SESSION_FILE), serialize(failed))?;
-    publish_saved_state(saved, &state.dir, state.pid).map(|_| ())
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn record(saved: &Path, pid: u32, ini: &[u8]) {
+        let dir = begin_saved_state(saved).unwrap();
+        fs::write(dir.join(SESSION_FILE), ini).unwrap();
+        publish_saved_state(saved, &dir, pid).unwrap();
+    }
+
+    /// 復元の途中で終わった記録は戻し、復元中の記録には触らない
+    #[test]
+    fn interrupted_restores_are_published_again() {
+        let root = tempfile::tempdir().unwrap();
+        let saved = root.path();
+        record(saved, 12, b"");
+        let state = take_saved_state(saved).unwrap();
+        assert_eq!(recover_interrupted(saved), 0);
+        assert_eq!(saved_state_count(saved), 0);
+        drop(state);
+        assert_eq!(recover_interrupted(saved), 1);
+        let state = take_saved_state(saved).unwrap();
+        assert_eq!(state.pid, 12);
+        finish_saved_state(saved, &state, &[]).unwrap();
+        assert_eq!(fs::read_dir(saved).unwrap().count(), 0);
+    }
+
+    /// `session.ini` を読めない記録は消さない
+    #[test]
+    fn unreadable_records_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let saved = root.path();
+        record(saved, 12, b"\xFF\xFF");
+        assert!(take_saved_state(saved).is_none());
+        assert_eq!(saved_state_count(saved), 1);
+        assert_eq!(fs::read_dir(saved).unwrap().count(), 1);
+    }
 
     #[test]
     fn test_parse_saved_name() {

@@ -26,6 +26,10 @@ impl VzEditorApp {
     fn restore_test_session(&mut self, dir: &Path) {
         let (entries, window) = session::read_session(dir).unwrap();
         self.restore_entries(&entries);
+        // 本文は、復元を終えてから記録ごと消す（`finish_saved_state`）
+        for temp in entries.iter().filter_map(|e| e.temp.as_ref()) {
+            fs::remove_file(temp).unwrap();
+        }
         self.apply_session_window(window);
         fs::remove_file(dir.join("session.ini")).unwrap();
     }

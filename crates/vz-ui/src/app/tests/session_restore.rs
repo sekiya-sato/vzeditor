@@ -146,6 +146,8 @@ fn test_huge_hard_links_in_both_quit_paths() {
     drop(app);
 
     let mut app = make_test_app();
+    // 既定のバッファ（notes.md）を「保存して終了」で作業フォルダに書かない
+    app.buffers = vec![BufferSlot::new(TextBuffer::new())];
     app.restore_test_session(&session_dir);
     app.cur_buf_mut().huge_mut().unwrap().wait_index();
     assert_eq!(app.cur_buf().line(0), "edit original");
@@ -604,5 +606,36 @@ fn test_mixed_encoding_is_confirmed_before_saving() {
     wait(&mut app);
     assert!(app.filer_modal.is_none());
     drop(app);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// 未保存の本文を読めなければ、記録を消さずに残して次に試し直す。戻せたら、開いていた変更なしのタブと入れ替える
+#[test]
+fn test_unreadable_unsaved_text_stays_in_the_record() {
+    let dir = fresh_test_dir("vz_unreadable_restore");
+    let path = dir.join("a.txt");
+    fs::write(&path, "disk\n").unwrap();
+    let saved = session::saved_dir(&dir);
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_file(&path).unwrap())];
+    app.cur_buf_mut().insert_text("edited ");
+    let record = app.save_state_to(&saved).unwrap();
+    let temp = session::temp_path(&record, 0);
+    let text = fs::read(&temp).unwrap();
+    fs::write(&temp, b"\xFF\xFF").unwrap();
+
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_file(&path).unwrap())];
+    app.restore_saved_state_from(&saved);
+    assert!(!app.has_any_dirty_buffer());
+    assert!(app.status_message.contains("a.txt"));
+    assert_eq!(session::saved_state_count(&saved), 1);
+
+    fs::write(&temp, text).unwrap();
+    app.restore_saved_state_from(&saved);
+    assert_eq!(app.buffers.len(), 1);
+    assert_eq!(app.cur_buf().line(0), "edited disk");
+    assert!(app.cur_buf().dirty);
+    assert_eq!(session::saved_state_count(&saved), 0);
     fs::remove_dir_all(dir).unwrap();
 }
