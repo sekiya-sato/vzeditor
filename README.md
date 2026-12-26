@@ -66,7 +66,7 @@
 vz [オプション] [ファイル...]
 ```
 
-ファイルを省略すると空の編集画面で起動します。`vz -g ファイル:行:桁` で指定した位置を開き、`vz --version` でバージョンを表示します。オプションとキー操作は [docs/readme_detail.md](docs/readme_detail.md#起動) を参照してください。
+ファイルを省略すると空の編集画面で起動します。`vz ファイル:行:桁` で指定した位置を開き、`vz --version` でバージョンを表示します。オプションとキー操作は [docs/readme_detail.md](docs/readme_detail.md#起動) を参照してください。
 
 ソースからのビルドは `cargo build --release` です（必要なツールは[ビルドと開発](docs/readme_detail.md#ビルドと開発)）。
 

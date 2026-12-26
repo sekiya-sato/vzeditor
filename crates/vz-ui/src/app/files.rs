@@ -263,7 +263,7 @@ impl VzEditorApp {
         }
     }
 
-    /// 起動引数のファイルを開き、`-g` で指定された行・桁へカーソルを移す。
+    /// 起動引数のファイルを開き、`ファイル:行[:桁]` で指定された位置へカーソルを移す。
     pub(super) fn open_targets(&mut self, targets: Vec<OpenTarget>) {
         let jumps: Vec<_> = targets
             .iter()
