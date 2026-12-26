@@ -540,7 +540,7 @@ fn test_startup_asks_to_restore_remaining_saved_state() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// 文字コードが混ざった巨大ファイルは、保存する前に確認し、元のままかそろえて保存できる
+/// 文字コードが混ざったファイルは通常の大きさでも開け、保存する前に確認し、元のままかそろえて保存できる
 #[test]
 fn test_mixed_encoding_is_confirmed_before_saving() {
     let dir = fresh_test_dir("vz_mixed_encoding_save");
@@ -549,10 +549,11 @@ fn test_mixed_encoding_is_confirmed_before_saving() {
     let body = ["日本語\n".as_bytes(), &sjis].concat();
     fs::write(&path, &body).unwrap();
     let mut app = make_test_app();
-    let mut buf = TextBuffer::open_huge(&path).unwrap();
-    buf.huge_mut().unwrap().wait_index();
-    buf.insert_text("x");
-    app.buffers = vec![BufferSlot::new(buf)];
+    app.buffers.clear();
+    assert!(app.open_file_in_buffer(path.clone()));
+    assert!(app.status_message.contains("混在"));
+    app.cur_buf_mut().huge_mut().unwrap().wait_index();
+    app.cur_buf_mut().insert_text("x");
     let ctx = egui::Context::default();
     let wait = |app: &mut VzEditorApp| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

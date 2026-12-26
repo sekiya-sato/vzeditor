@@ -248,6 +248,12 @@ impl HugeDoc {
         Self::open_with_chunk(path, INDEX_CHUNK)
     }
 
+    /// 読み込み済みの中身から開く（文字コードが混在する通常サイズのファイル）。
+    /// 対応付けないので、開いている間もほかのプログラムがファイルを書き換えられる。
+    pub(crate) fn from_bytes(path: &Path, bytes: Vec<u8>) -> io::Result<Self> {
+        Self::from_backing(path, Arc::new(Backing::Heap(bytes)), Some(INDEX_CHUNK))
+    }
+
     /// 索引のチャンクの大きさを指定して開く（テストで小さくする）。
     pub fn open_with_chunk(path: &Path, chunk: u64) -> io::Result<Self> {
         Self::open_inner(path, Some(chunk))

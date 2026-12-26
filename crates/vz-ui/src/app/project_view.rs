@@ -664,8 +664,13 @@ impl VzEditorApp {
         match TextBuffer::from_file(&path) {
             Ok(buf) => {
                 self.record_file_history(&path, buf.encoding);
+                let note = if buf.is_huge_for_encoding() {
+                    super::files::MIXED_NOTE
+                } else {
+                    ""
+                };
                 self.replace_project_buffer(buf);
-                self.status_message = format!("開きました: {}", path.display());
+                self.status_message = format!("開きました: {}{note}", path.display());
             }
             Err(e) => {
                 self.status_message = format!("読み込みエラー: {e}");

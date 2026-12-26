@@ -1356,7 +1356,9 @@ fn test_menu_reload_warns_only_when_changes_would_be_lost() {
     app.execute_menu_action(&ctx, MenuAction::ReloadFile);
     assert!(app.discard_on_reload_text(0).contains("戻せません"));
     press(&mut app, Key::Y);
-    assert!(app.cur_buf().is_huge() && !app.cur_buf().dirty);
+    // 小さく、混在もないので、読み直すと通常の表示になる
+    assert!(!app.cur_buf().is_huge() && !app.cur_buf().dirty);
+    assert_eq!(app.cur_buf().text_lines(), ["abc", ""]);
     app.buffers.clear();
     app.buffers.push(BufferSlot::new(TextBuffer::new()));
     fs::remove_dir_all(&dir).unwrap();

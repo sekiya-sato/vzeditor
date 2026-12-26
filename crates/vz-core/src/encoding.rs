@@ -118,7 +118,8 @@ impl TextEncoding {
     }
 
     /// 通常ファイルの全文を判定し、置換文字を挿入せずにデコードする。
-    pub(crate) fn decode_document(bytes: &[u8]) -> io::Result<(Self, Cow<'_, str>)> {
+    /// 文字コードが混在しているか、読めないバイトがあれば None。
+    pub(crate) fn decode_document(bytes: &[u8]) -> io::Result<Option<(Self, Cow<'_, str>)>> {
         let invalid = |message| io::Error::new(io::ErrorKind::InvalidData, message);
         if bytes.starts_with(b"\xFF\xFE") || bytes.starts_with(b"\xFE\xFF") {
             return Err(invalid(
@@ -141,15 +142,17 @@ impl TextEncoding {
             ));
         }
         if let Some(body) = bytes.strip_prefix(UTF8_BOM) {
-            return std::str::from_utf8(body)
-                .map(|text| (Self::Utf8Bom, Cow::Borrowed(text)))
-                .map_err(|_| invalid("UTF-8 BOM の後に不正なバイトがあります"));
+            return Ok(std::str::from_utf8(body)
+                .ok()
+                .map(|text| (Self::Utf8Bom, Cow::Borrowed(text))));
         }
         if let Ok(text) = std::str::from_utf8(bytes) {
-            return Ok((Self::Utf8, Cow::Borrowed(text)));
+            return Ok(Some((Self::Utf8, Cow::Borrowed(text))));
         }
         if let Some(text) = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes) {
-            return Ok((Self::ShiftJis, text));
+            // 全体を Shift_JIS として読めても、UTF-8 の行が混ざっていれば文字化けしている
+            let mixed = bytes.split(|&b| b == b'\n').any(is_surely_utf8);
+            return Ok((!mixed).then_some((Self::ShiftJis, text)));
         }
         if EUC_JP
             .decode_without_bom_handling_and_without_replacement(bytes)
@@ -159,9 +162,7 @@ impl TextEncoding {
                 "EUC-JP の可能性があります。UTF-8 などに変換して開いてください",
             ));
         }
-        Err(invalid(
-            "UTF-8 と Shift_JIS のどちらでも読み取れないバイトがあります",
-        ))
+        Ok(None)
     }
 
     /// BOM を除いて UTF-8 の文字列にする（不正なバイトは U+FFFD）。
@@ -372,20 +373,26 @@ mod tests {
             (&b"a\0b\0c\0"[..], "NUL"),
             (&b"\x1B$B$3$s\x1B(B"[..], "ISO-2022-JP"),
             (&b"\xB4\xC1\xBB\xFA"[..], "EUC-JP"),
-            (&b"\xEF\xBB\xBF\x82 "[..], "UTF-8 BOM"),
-            (&b"\x82 "[..], "読み取れない"),
         ] {
             let error = TextEncoding::decode_document(bytes).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert!(error.to_string().contains(reason), "{error}");
         }
         let bytes = SHIFT_JIS.encode("ｶﾀｶﾅと日本語").0;
-        let (encoding, text) = TextEncoding::decode_document(&bytes).unwrap();
+        // 読めないバイト、BOM の後の別の文字コード、Shift_JIS としても読める UTF-8 の行の混在
+        for mixed in [
+            b"\x82 ".to_vec(),
+            [UTF8_BOM, &bytes].concat(),
+            ["ああ\n".as_bytes(), &bytes].concat(),
+        ] {
+            assert_eq!(TextEncoding::decode_document(&mixed).unwrap(), None);
+        }
+        let (encoding, text) = TextEncoding::decode_document(&bytes).unwrap().unwrap();
         assert_eq!(encoding, TextEncoding::ShiftJis);
         assert_eq!(text, "ｶﾀｶﾅと日本語");
         assert_eq!(
             TextEncoding::decode_document("\u{feff}日本語".as_bytes()).unwrap(),
-            (TextEncoding::Utf8Bom, Cow::Borrowed("日本語"))
+            Some((TextEncoding::Utf8Bom, Cow::Borrowed("日本語")))
         );
     }
 

@@ -135,6 +135,10 @@ impl VzEditorApp {
             Ok(()) => {
                 slot.ignored_stamp = None;
                 slot.wrap = None;
+                // 文字コードの混在で、通常の表示と巨大ファイルモードが入れ替わることがある
+                let now_huge = slot.buffer.is_huge();
+                slot.markdown.visible &= !now_huge;
+                let huge = huge || now_huge;
                 if huge {
                     // 読み込み前の内容に対する検索や折り返しの結果を使わない
                     slot.huge = Default::default();

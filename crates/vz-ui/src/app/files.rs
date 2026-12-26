@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// 文字コードが混在するファイルを開いたときの知らせ
+pub(super) const MIXED_NOTE: &str =
+    "（文字コードが混在しているため、巨大ファイルモードで開きました。保存のときにそろえられます）";
 const REPLACING_MESSAGE: &str = "すべて置換が終わるか、ESC で中止してから閉じてください";
 
 enum SaveProgress {
@@ -433,7 +436,9 @@ impl VzEditorApp {
 
         match TextBuffer::from_file(&path) {
             Ok(buf) => {
-                let hint = if buf.is_markdown() {
+                let hint = if buf.is_huge_for_encoding() {
+                    MIXED_NOTE
+                } else if buf.is_markdown() {
                     " (Alt+PでMDビュー切替)"
                 } else {
                     ""

@@ -158,6 +158,9 @@ impl Editor {
             }
             Err(err) => return Err(err),
         };
+        if buffer.is_huge_for_encoding() {
+            self.message = "文字コードが混在しています（触らない行は元のまま保存します）".into();
+        }
         let doc = &self.documents;
         if doc.len() == 1 && doc[0].buffer.revision == 0 && doc[0].buffer.file_path.is_none() {
             self.documents[0].buffer = buffer;

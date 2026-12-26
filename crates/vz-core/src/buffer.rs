@@ -3,7 +3,7 @@ mod editing;
 mod history;
 mod movement;
 
-use crate::encoding::TextEncoding;
+use crate::encoding::{decode_mixed_line, TextEncoding};
 use crate::huge::{HugeDoc, OnMixed, SavedFile, HUGE_FILE_THRESHOLD};
 use crate::search::JoinedText;
 use history::{LineUndo, UndoEntry};
@@ -135,21 +135,33 @@ pub fn file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 /// ファイルを読み、改行を `\n` にそろえて行に分ける（元の改行コードも返す）。
-/// 文字コードは自動で判定する（UTF-8・UTF-8 BOM・Shift_JIS）。
+/// 文字コードは自動で判定する（UTF-8・UTF-8 BOM・Shift_JIS）。混在していれば行ごとに判別する。
 pub fn read_lines(path: &Path) -> io::Result<(Vec<String>, &'static str)> {
-    read_document(path).map(|(lines, line_ending, _)| (lines, line_ending))
+    let doc = match load_document(path)? {
+        Loaded::Normal(doc, _) => doc,
+        Loaded::Mixed(bytes) => {
+            let encoding = TextEncoding::detect_by_lines(&bytes).unwrap_or_default();
+            let mut text = String::with_capacity(bytes.len());
+            for line in bytes.split_inclusive(|&b| b == b'\n') {
+                text.push_str(&decode_mixed_line(line, encoding).0);
+            }
+            NormalDocument::parse(text.strip_prefix('\u{FEFF}').unwrap_or(&text))
+        }
+    };
+    Ok((doc.lines, doc.line_ending))
 }
 
-/// `read_lines` に加えて、判定した文字コードも返す。
-pub fn read_document(path: &Path) -> io::Result<(Vec<String>, &'static str, TextEncoding)> {
-    let (doc, encoding) = load_document(path)?;
-    Ok((doc.lines, doc.line_ending, encoding))
+enum Loaded {
+    Normal(NormalDocument, TextEncoding),
+    /// 文字コードが混在しているか、読めないバイトがある（ファイルの中身のまま）
+    Mixed(Vec<u8>),
 }
 
-fn load_document(path: &Path) -> io::Result<(NormalDocument, TextEncoding)> {
+fn load_document(path: &Path) -> io::Result<Loaded> {
     let bytes = fs::read(path)?;
-    let (encoding, text) = TextEncoding::decode_document(&bytes)?;
-    Ok((NormalDocument::parse(&text), encoding))
+    let decoded = TextEncoding::decode_document(&bytes)?
+        .map(|(encoding, text)| Loaded::Normal(NormalDocument::parse(&text), encoding));
+    Ok(decoded.unwrap_or(Loaded::Mixed(bytes)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -415,12 +427,20 @@ impl TextBuffer {
     }
 
     /// ファイルを開く。`HUGE_FILE_THRESHOLD` 以上なら巨大ファイルモードにする。
+    /// 文字コードが混在しているときも、触らない行を元のバイトのまま保存できる巨大ファイルモードにする。
     pub fn from_file(path: &Path) -> io::Result<Self> {
         let stamp = file_stamp(path);
         if stamp.is_some_and(|(_, len)| len >= HUGE_FILE_THRESHOLD) {
             return Self::open_huge(path);
         }
-        let (doc, encoding) = load_document(path)?;
+        let (doc, encoding) = match load_document(path)? {
+            Loaded::Normal(doc, encoding) => (doc, encoding),
+            Loaded::Mixed(bytes) => {
+                let mut buf = Self::from_huge_doc(HugeDoc::from_bytes(path, bytes)?, path);
+                buf.disk_stamp = stamp;
+                return Ok(buf);
+            }
+        };
         Ok(Self {
             lines: doc.lines,
             breaks: doc.breaks,
@@ -476,6 +496,14 @@ impl TextBuffer {
     /// 巨大ファイルモードか。
     pub fn is_huge(&self) -> bool {
         self.huge.is_some()
+    }
+
+    /// 大きさではなく、文字コードの混在のために巨大ファイルモードで開いたか。
+    pub fn is_huge_for_encoding(&self) -> bool {
+        self.huge.is_some()
+            && self
+                .disk_stamp
+                .is_some_and(|(_, len)| len < HUGE_FILE_THRESHOLD)
     }
 
     pub fn huge(&self) -> Option<&HugeDoc> {
@@ -588,7 +616,10 @@ impl TextBuffer {
     pub fn same_document_on_disk(&self, path: &Path) -> bool {
         // 巨大ファイルは読み比べない（変わったものとして扱う）
         self.huge.is_none()
-            && load_document(path).is_ok_and(|(doc, _)| {
+            && load_document(path).is_ok_and(|loaded| {
+                let Loaded::Normal(doc, _) = loaded else {
+                    return false;
+                };
                 doc.lines == self.lines
                     && output_line_breaks(&self.lines, &self.breaks, self.line_ending)
                         .eq(output_line_breaks(&doc.lines, &doc.breaks, doc.line_ending))
@@ -601,21 +632,25 @@ impl TextBuffer {
             .file_path
             .clone()
             .ok_or_else(|| io::Error::other("ファイル名がありません"))?;
-        if self.huge.is_some() {
-            // 巨大ファイルは開き直す（編集内容と Undo の履歴は捨てる）
+        let mut disk = Self::from_file(&path)?;
+        if self.huge.is_some() || disk.huge.is_some() {
+            // 巨大ファイルモードが関わるときは開き直す（編集内容と Undo の履歴は捨てる）
             let (line, col) = self.cursor_pos();
-            *self = Self::open_huge(&path)?;
+            disk.revision = self.revision + 1;
+            *self = disk;
             self.set_cursor(line, col);
             return Ok(());
         }
-        let stamp = file_stamp(&path);
-        let (doc, encoding) = load_document(&path)?;
         self.mark_history_dirty();
-        self.replace_document_lines(doc.lines, doc.breaks, true);
+        self.replace_document_lines(
+            std::mem::take(&mut disk.lines),
+            std::mem::take(&mut disk.breaks),
+            true,
+        );
         self.record_encoding_change(self.encoding);
-        self.line_ending = doc.line_ending;
-        self.encoding = encoding;
-        self.disk_stamp = stamp;
+        self.line_ending = disk.line_ending;
+        self.encoding = disk.encoding;
+        self.disk_stamp = disk.disk_stamp;
         self.dirty = false;
         self.after_replace_all();
         Ok(())
@@ -977,6 +1012,48 @@ mod tests {
             TextBuffer::from_file(&path).unwrap().encoding,
             TextEncoding::Utf8Bom
         );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn mixed_encoding_file_opens_and_keeps_untouched_bytes() {
+        let dir = std::env::temp_dir().join(format!("vz_mixed_small_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mixed.txt");
+        let sjis = encoding_rs::SHIFT_JIS
+            .encode("日本語ホビー\n")
+            .0
+            .into_owned();
+        // どちらでも通して読めないもの、BOM 付き、全体を Shift_JIS として読めてしまうもの
+        let broken = [&b"\x82\n"[..], "日本語の行\n".as_bytes(), &sjis].concat();
+        let bom = [&b"\xEF\xBB\xBF"[..], "日本語の行\n".as_bytes(), &sjis].concat();
+        let garbled = ["ああ\n".as_bytes(), &sjis].concat();
+        for (bytes, sjis_line) in [(broken, 2), (bom, 1), (garbled, 1)] {
+            fs::write(&path, &bytes).unwrap();
+            let mut buf = TextBuffer::from_file(&path).unwrap();
+            assert!(buf.is_huge_for_encoding());
+            assert_eq!(read_lines(&path).unwrap().0[sjis_line], "日本語ホビー");
+            buf.huge_mut().unwrap().wait_index();
+            // 混在をそろえずに保存すると、触っていない行は元のバイトのまま
+            let last = buf.line_count() - 1;
+            buf.set_cursor(last, 0);
+            buf.insert_text("x");
+            buf.save_to_path(&path).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), [&bytes[..], b"x"].concat());
+        }
+        // 開いている間も、ほかのプログラムが切り詰められる。直れば再読み込みで通常の表示に戻る
+        let mut buf = TextBuffer::from_file(&path).unwrap();
+        fs::write(&path, "直した\n").unwrap();
+        buf.reload_from_disk().unwrap();
+        assert!(!buf.is_huge() && !buf.dirty);
+        assert_eq!(buf.text_lines(), ["直した", ""]);
+        fs::write(&path, &sjis[..3]).unwrap();
+        buf.reload_from_disk().unwrap();
+        assert!(buf.is_huge_for_encoding());
+        drop(buf);
+        // 混在のない Shift_JIS は、これまでどおり通常の表示で開く
+        fs::write(&path, &sjis).unwrap();
+        assert!(!TextBuffer::from_file(&path).unwrap().is_huge());
         fs::remove_dir_all(&dir).unwrap();
     }
 
