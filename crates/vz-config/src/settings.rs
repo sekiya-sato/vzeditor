@@ -5,7 +5,8 @@
 //! - macOS:   `~/Library/Application Support/vzeditor/settings.ini`
 //! - Linux:   `$XDG_CONFIG_HOME/vzeditor/settings.ini`（未設定時 `~/.config`）
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 /// 前回のウィンドウの位置とサイズ（前回のモニターで起動するため）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -200,7 +201,24 @@ window_maximized={}
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, self.serialize())
+        write_whole(&path, &self.serialize())
+    }
+}
+
+/// 別の VZ が書きかけの内容を読まないよう、一時ファイルに書いてから置き換える。
+fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    // シンボリックリンクなら、リンクを残して実体を置き換える
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = target.parent().unwrap_or(Path::new("."));
+    let replaced = tempfile::NamedTempFile::new_in(dir).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(&target).map_err(|e| e.error)
+    });
+    match replaced {
+        Ok(_) => Ok(()),
+        // 置き換えられない（ほかのプログラムが開いているなど）ときは、直接書く
+        Err(_) => std::fs::write(target, text),
     }
 }
 
@@ -235,6 +253,22 @@ pub fn config_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_write_whole_replaces_the_file_without_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.ini");
+        for text in [
+            "opacity=70
+",
+            "x
+",
+        ] {
+            write_whole(&path, text).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn test_settings_roundtrip() {
