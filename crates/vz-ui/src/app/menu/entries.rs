@@ -345,6 +345,12 @@ impl VzEditorApp {
                     action: MenuAction::OpenSearch(SearchDialog::Jump),
                     enabled: in_editor,
                 },
+                MenuEntry::Item {
+                    label: "対括弧へ移動",
+                    shortcut: "Ctrl+[ / Ctrl+]",
+                    action: MenuAction::GotoBracket,
+                    enabled: can_edit,
+                },
             ],
             TopMenu::Macro => vec![
                 MenuEntry::Item {

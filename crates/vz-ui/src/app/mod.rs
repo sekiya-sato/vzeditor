@@ -281,6 +281,8 @@ enum MenuAction {
     FindClipboard,
     ToggleSearchHighlight,
     ToggleSearchMarks,
+    /// カーソル位置の括弧の対へ移動（Ctrl+[ / Ctrl+]）
+    GotoBracket,
     // Macro
     /// マクロの記録開始 / 終了（Shift+Ctrl+M）
     ToggleMacroRecord,
@@ -475,6 +477,13 @@ enum FilerModal {
     },
 }
 
+/// 対になる括弧を探した結果と、そのときの文書リビジョン・カーソル位置。
+struct BracketCache {
+    revision: u64,
+    cursor: TextPos,
+    pair: Option<(TextPos, TextPos)>,
+}
+
 struct BufferSlot {
     syntax: vz_core::highlight::HighlightCache,
     /// 同名のタブや、ドラッグ中に位置が変わったタブも識別する。
@@ -493,6 +502,8 @@ struct BufferSlot {
     /// 外部の変更と衝突して上書きしなかった vz の編集内容を持つ無題バッファなら、元のファイルのパス
     conflict_of: Option<PathBuf>,
     huge: huge::HugeBufferState,
+    /// カーソル位置の括弧とその対
+    brackets: Option<BracketCache>,
     /// 上下分割表示（分割していなければ None）
     split: Option<split::SplitView>,
     /// プロジェクトタブならフォルダツリー（左に表示し、右はこのバッファ 1 つだけ）
@@ -514,9 +525,29 @@ impl BufferSlot {
             ignored_stamp: None,
             conflict_of: None,
             huge: huge::HugeBufferState::default(),
+            brackets: None,
             split: None,
             project: None,
         }
+    }
+
+    /// カーソル位置の括弧とその対。文書とカーソルが同じ間は探し直さない。
+    fn bracket_pair(&mut self) -> Option<(TextPos, TextPos)> {
+        /// 強調のために探す文字数の上限（描画を待たせない）
+        const LIMIT: usize = 200_000;
+        let (revision, cursor) = (self.buffer.revision, self.buffer.cursor_pos());
+        if let Some(cache) = &self.brackets {
+            if (cache.revision, cache.cursor) == (revision, cursor) {
+                return cache.pair;
+            }
+        }
+        let pair = self.buffer.bracket_pair_at_cursor(LIMIT);
+        self.brackets = Some(BracketCache {
+            revision,
+            cursor,
+            pair,
+        });
+        pair
     }
 
     fn is_untouched_untitled(&self) -> bool {

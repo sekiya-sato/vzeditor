@@ -189,6 +189,8 @@ pub(super) const CURSOR_FILL: Color32 = Color32::from_rgba_premultiplied(80, 220
 pub(super) const CURSOR_BAR: Color32 = Color32::from_rgb(120, 244, 255);
 /// 範囲選択の背景色
 pub(crate) const SELECTION_BG: Color32 = Color32::from_rgb(38, 108, 190);
+/// カーソル位置の括弧と、対になる括弧の背景色
+pub(super) const BRACKET_BG: Color32 = Color32::from_rgb(20, 112, 104);
 /// 検索語のハイライトの背景色（#FFF176）
 pub(crate) const SEARCH_HIT_BG: Color32 = Color32::from_rgb(255, 241, 118);
 pub(crate) const SEARCH_HIT_FG: Color32 = BG_NAVY;

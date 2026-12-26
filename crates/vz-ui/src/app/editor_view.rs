@@ -734,6 +734,8 @@ impl VzEditorApp {
                 HighlightUpdate::Idle => {}
             }
         }
+        // 対になる括弧は操作中のペインだけに示す
+        let brackets = active.then(|| self.cur_slot_mut().bracket_pair()).flatten();
         let editor_painter = ui.painter_at(editor_rect);
         let gutter_painter = ui.painter_at(gutter_rect);
         let cur_line_now = self.cur_buf().cursor_line;
@@ -853,6 +855,22 @@ impl VzEditorApp {
                     paint(from, to);
                 }
             };
+
+            for (_, col) in brackets
+                .into_iter()
+                .flat_map(|(a, b)| [a, b])
+                .filter(|pos| pos.0 == line_idx)
+            {
+                let Some(col) = col
+                    .checked_sub(base)
+                    .filter(|col| (seg_start..seg_end).contains(col))
+                else {
+                    continue;
+                };
+                let from = char_to_byte_idx(line, col - seg_start);
+                let to = char_to_byte_idx(line, col - seg_start + 1);
+                paint_background(x_of(from), x_of(to), BRACKET_BG);
+            }
 
             // 検索語のハイライト（表示中の行だけ照合する。巨大ファイルは読んだ窓の中だけ）
             let hits = highlight.map_or_else(Vec::new, |pattern| {

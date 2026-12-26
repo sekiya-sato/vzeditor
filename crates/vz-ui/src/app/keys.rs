@@ -227,6 +227,33 @@ impl VzEditorApp {
         self.need_scroll_to_cursor = true;
     }
 
+    /// カーソル位置の括弧の対へ移動する（Ctrl+[ / Ctrl+]）。範囲選択モードでは選択を広げる。
+    pub(super) fn goto_matching_bracket(&mut self) {
+        /// 巨大ファイルで探す文字数の上限（操作を待たせない）
+        const HUGE_LIMIT: usize = 10_000_000;
+        if self.view_mode_guard() {
+            return;
+        }
+        let limit = if self.cur_buf().is_huge() {
+            HUGE_LIMIT
+        } else {
+            usize::MAX
+        };
+        let Some((_, (line, col))) = self.cur_buf().bracket_pair_at_cursor(limit) else {
+            self.status_message = "カーソル位置に対になる括弧がありません".to_string();
+            return;
+        };
+        let select = self.select_mode;
+        let buf = self.cur_buf_mut();
+        if select {
+            buf.begin_selection_if_none();
+        } else {
+            buf.clear_selection();
+        }
+        buf.set_cursor(line, col);
+        self.need_scroll_to_cursor = true;
+    }
+
     /// 単語単位で移動した先の位置（カーソルは動かさない）。
     pub(super) fn word_boundary_pos(&mut self, right: bool) -> TextPos {
         let buf = self.cur_buf_mut();
@@ -467,6 +494,7 @@ impl VzEditorApp {
                     self.sakura_cut_range((cur.0, s), (cur.0, e), shift, "単語");
                 }
                 Key::I => self.sakura_duplicate_line(),
+                Key::OpenBracket | Key::CloseBracket if !shift => self.goto_matching_bracket(),
                 Key::Backspace => {
                     let start = self.word_boundary_pos(false);
                     self.sakura_cut_range(start, cur, true, "単語の左側");

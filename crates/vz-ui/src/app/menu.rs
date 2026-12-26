@@ -181,6 +181,7 @@ impl VzEditorApp {
             MenuAction::OpenSearch(dialog) => self.open_search_dialog(dialog),
             MenuAction::RepeatSearch(up) => self.repeat_search(up),
             MenuAction::FindClipboard => self.find_clipboard_text(),
+            MenuAction::GotoBracket => self.goto_matching_bracket(),
             MenuAction::ToggleSearchHighlight => {
                 self.execute_editor_action(EditorAction::ToggleSearchHighlight);
             }

@@ -1,3 +1,4 @@
+mod brackets;
 mod editing;
 mod history;
 mod movement;

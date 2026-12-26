@@ -782,3 +782,35 @@ fn test_shift_f5_toggles_search_highlight() {
         assert!(app.search.highlight_enabled());
     }
 }
+
+#[test]
+fn ctrl_brackets_jump_between_the_pair() {
+    let ctrl = mods(true, false);
+    let mut app = make_sakura_app("if (a[0]) {\n  「あ」\n}\n");
+    app.cur_buf_mut().set_cursor(0, 10);
+    press(&mut app, Key::OpenBracket, ctrl);
+    assert_eq!(app.cur_buf().cursor_pos(), (2, 0));
+    press(&mut app, Key::CloseBracket, ctrl);
+    assert_eq!(app.cur_buf().cursor_pos(), (0, 10));
+    assert_eq!(app.cur_buf().text_lines()[0], "if (a[0]) {");
+
+    // F6 の範囲選択モードでは選択を広げる
+    press(&mut app, Key::F6, mods(false, false));
+    press(&mut app, Key::CloseBracket, ctrl);
+    assert_eq!(app.cur_buf().selection_range(), Some(((0, 10), (2, 0))));
+    press(&mut app, Key::Escape, mods(false, false));
+
+    // 括弧が無ければ動かず、理由を出す
+    app.cur_buf_mut().set_cursor(0, 1);
+    press(&mut app, Key::CloseBracket, ctrl);
+    assert_eq!(app.cur_buf().cursor_pos(), (0, 1));
+    assert!(app.status_message.contains("括弧がありません"));
+
+    // 強調する組は、カーソルと文書が変わると求め直す
+    app.cur_buf_mut().set_cursor(0, 3);
+    assert_eq!(app.cur_slot_mut().bracket_pair(), Some(((0, 3), (0, 8))));
+    app.cur_buf_mut().set_cursor(0, 0);
+    assert_eq!(app.cur_slot_mut().bracket_pair(), None);
+    app.cur_buf_mut().insert_text("(");
+    assert_eq!(app.cur_slot_mut().bracket_pair(), None);
+}

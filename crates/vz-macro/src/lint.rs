@@ -376,6 +376,16 @@ impl TrialHost {
             "Delete" => buf.delete_char_at_cursor(),
             "Tab" => buf.insert_text("\t"),
             "Ctrl+A" => buf.select_all(),
+            "Ctrl+OpenBracket" | "Ctrl+CloseBracket" => {
+                if let Some((_, (line, col))) = buf.bracket_pair_at_cursor(usize::MAX) {
+                    if self.select {
+                        buf.begin_selection_if_none();
+                    } else {
+                        buf.clear_selection();
+                    }
+                    buf.set_cursor(line, col);
+                }
+            }
             "Ctrl+X" | "Ctrl+C" => {
                 let text = match buf.selected_text() {
                     Some(text) => text,
