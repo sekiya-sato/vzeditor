@@ -8,6 +8,7 @@ mod browser_view;
 mod dialogs;
 mod editor_view;
 mod external_changes;
+mod filer_op;
 mod filer_view;
 mod files;
 mod function_keys;
@@ -38,6 +39,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, Event, FontId, ImeEvent, Key, Pos2, Rect, Sense, Stroke,
     StrokeKind, Vec2,
 };
+use filer_op::{FilerOp, RunningOp};
 use macros::MacroEditor;
 use restore::SavedRestoreAnswer;
 use search::{highlight_ranges, SearchDialog, SearchState};
@@ -55,8 +57,8 @@ use vz_core::buffer::{char_to_byte_idx, expand_tabs_for_display, FileStamp, Text
 use vz_core::diff::{self, DiffKind};
 use vz_core::encoding::TextEncoding;
 use vz_core::filer::{
-    copy_entry, create_dir, create_file, delete_entry, format_size, move_entry, rename_entry,
-    resolve_dir_input, transfer_conflicts, ActivePane, FileEntry, FilerState,
+    create_dir, create_file, format_size, rename_entry, resolve_dir_input, transfer_conflicts,
+    ActivePane, FileEntry, FilerState,
 };
 use vz_core::huge::HugeDoc;
 use vz_core::launch::OpenTarget;
@@ -403,6 +405,13 @@ enum FilerModal {
     },
     ConfirmDelete {
         targets: Vec<FileEntry>,
+    },
+    /// 実行中のコピー・移動・削除
+    RunningOp(RunningOp),
+    /// コピー・移動・削除できなかった項目と理由
+    OpErrors {
+        title: String,
+        errors: Vec<String>,
     },
     ConfirmCloseBuffer {
         buf_idx: usize,
@@ -979,11 +988,27 @@ impl DialogWindow {
         ctx: &egui::Context,
         add_contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> Option<egui::InnerResponse<Option<R>>> {
-        self.0.show(ctx, |ui| {
+        let shown = self.0.show(ctx, |ui| {
             dialog_style(ui.style_mut());
             add_contents(ui)
-        })
+        });
+        if let Some(shown) = &shown {
+            // 背後のクリックで `modal_backdrop` が手前に来ないようにする
+            ctx.move_to_top(shown.response.layer_id);
+        }
+        shown
     }
+}
+
+/// ダイアログの下に敷く透明な面。背後の一覧・メニュー・タブへのクリックとホイールを止める。
+fn modal_backdrop(ctx: &egui::Context) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new("modal_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            ui.allocate_response(screen.size(), Sense::click_and_drag());
+        });
 }
 
 /// 確認ダイアログのボタン行（Enter / Y で実行、ESC / N で取消）。(実行, 取消) を返す。
@@ -1224,6 +1249,7 @@ impl eframe::App for VzEditorApp {
         self.close_if_workspace_emptied(ctx);
         self.poll_tab_transfers(ctx);
         self.check_external_changes(ctx);
+        self.check_filer_changes(ctx);
         self.handle_dropped_files(ctx);
         self.poll_dialog();
         self.poll_send(ctx);

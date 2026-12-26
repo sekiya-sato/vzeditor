@@ -791,6 +791,13 @@ impl VzEditorApp {
         if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
             return;
         }
+        if self.is_filer_op_running() {
+            // 途中のファイルを残さないよう、終わるか中止するまで閉じない
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.status_message =
+                "ファイルの処理が終わるか中止してから終了してください".to_string();
+            return;
+        }
         // Alt+Shift+F4 は OS の閉じる要求として届くことがある（Windows）。未保存の確認より先に見る
         if restore::close_by_alt_shift_f4(ctx) {
             self.save_state_and_quit(ctx);

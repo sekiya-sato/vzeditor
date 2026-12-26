@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,8 @@ pub struct FilerPane {
     pub marked: HashSet<PathBuf>,
     pub sort_mode: SortMode,
     header_sort_active: bool,
+    /// 一覧を読んだときのフォルダの更新日時（項目の増減を知るため）
+    dir_modified: Option<SystemTime>,
 }
 
 impl FilerPane {
@@ -103,6 +106,7 @@ impl FilerPane {
             marked: HashSet::new(),
             sort_mode: SortMode::NameAsc,
             header_sort_active: false,
+            dir_modified: None,
         };
         let _ = pane.refresh();
         pane
@@ -110,6 +114,8 @@ impl FilerPane {
 
     pub fn refresh(&mut self) -> io::Result<()> {
         let prev_name = self.entries.get(self.cursor).map(|e| e.name.clone());
+        // 読んでいる間の変更を見落とさないよう、先に調べる
+        let dir_modified = modified_time(&self.current_dir);
         let mut entries: Vec<FileEntry> = Vec::new();
 
         // Add parent directory entry `..` unless at filesystem root
@@ -165,6 +171,7 @@ impl FilerPane {
         }
 
         self.entries = entries;
+        self.dir_modified = dir_modified;
 
         // Restore cursor on previously focused item if present
         if let Some(name) = prev_name {
@@ -178,18 +185,27 @@ impl FilerPane {
 
     pub fn enter_dir(&mut self, dir: PathBuf) -> io::Result<()> {
         let canonical = fs::canonicalize(&dir).unwrap_or(dir);
-        let prev_dir = self.current_dir.clone();
-        self.current_dir = canonical;
-        self.marked.clear();
-        self.cursor = 0;
-        self.scroll_y = 0.0;
+        let prev_dir = std::mem::replace(&mut self.current_dir, canonical);
+        let marked = std::mem::take(&mut self.marked);
         if let Err(e) = self.refresh() {
+            // 一覧・カーソルは読めたときだけ変わるので、残りを戻せば元の表示になる
             self.current_dir = prev_dir;
-            let _ = self.refresh();
+            self.marked = marked;
             return Err(e);
         }
+        // 前のフォルダのカーソル位置と同じ名前があっても、先頭から始める
+        self.cursor = 0;
+        self.scroll_y = 0.0;
         self.need_scroll_to_cursor = true;
         Ok(())
+    }
+
+    /// `name` の項目へカーソルを移す（無ければ動かさない）。
+    pub fn select_name(&mut self, name: &str) {
+        if let Some(idx) = self.entries.iter().position(|e| e.name == name) {
+            self.cursor = idx;
+            self.need_scroll_to_cursor = true;
+        }
     }
 
     pub fn go_parent(&mut self) -> io::Result<bool> {
@@ -202,10 +218,7 @@ impl FilerPane {
             .map(|n| n.to_string_lossy().into_owned());
         self.enter_dir(parent)?;
         if let Some(name) = old_name {
-            if let Some(idx) = self.entries.iter().position(|e| e.name == name) {
-                self.cursor = idx;
-                self.need_scroll_to_cursor = true;
-            }
+            self.select_name(&name);
         }
         Ok(true)
     }
@@ -266,6 +279,7 @@ impl FilerPane {
         self.header_sort_active = false;
         self.sort_mode = self.sort_mode.next();
         let _ = self.refresh();
+        self.need_scroll_to_cursor = true;
         self.sort_mode
     }
 
@@ -299,6 +313,16 @@ impl FilerPane {
                 self.cursor = cursor;
                 self.need_scroll_to_cursor = true;
             }
+        }
+    }
+
+    fn refresh_or_leave(&mut self) {
+        if self.refresh().is_ok() || self.current_dir.is_dir() {
+            return;
+        }
+        let parent = self.current_dir.ancestors().find(|d| d.is_dir());
+        if let Some(parent) = parent.map(Path::to_path_buf) {
+            let _ = self.enter_dir(parent);
         }
     }
 
@@ -358,16 +382,22 @@ impl FilerState {
 
     /// 両方の窓を読み直す。表示中のフォルダが無くなっていれば、残っている上のフォルダへ移る。
     pub fn refresh_both(&mut self) {
+        self.left.refresh_or_leave();
+        self.right.refresh_or_leave();
+    }
+
+    /// 表示中のフォルダで項目が増減した（またはフォルダが無くなった）窓だけを読み直す。
+    pub fn refresh_changed(&mut self) {
         for pane in [&mut self.left, &mut self.right] {
-            if pane.refresh().is_ok() || pane.current_dir.is_dir() {
-                continue;
-            }
-            let parent = pane.current_dir.ancestors().find(|d| d.is_dir());
-            if let Some(parent) = parent.map(Path::to_path_buf) {
-                let _ = pane.enter_dir(parent);
+            if modified_time(&pane.current_dir) != pane.dir_modified {
+                pane.refresh_or_leave();
             }
         }
     }
+}
+
+fn modified_time(path: &Path) -> Option<SystemTime> {
+    fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
 fn sort_entries(entries: &mut [FileEntry], mode: SortMode) {
@@ -448,30 +478,108 @@ fn is_valid_windows_name(name: &str) -> bool {
         && !name.contains(|c: char| c.is_control() || "<>:\"|?*".contains(c))
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let dst_child = dst.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &dst_child)?;
-        } else {
-            copy_file(&entry.path(), &dst_child)?;
-        }
-    }
-    Ok(())
+/// 1 回のコピー・移動の間に持ち回る状態。
+struct Job<'a> {
+    /// 真になったら、処理中のファイルが終わったところで中止する
+    cancel: &'a AtomicBool,
+    /// 別のドライブへの移動（更新日時も写す）
+    is_move: bool,
+    /// 宛先に作れなかったリンク
+    failed_links: Vec<String>,
 }
 
-/// ファイルを写す。同名があれば、写し終えてから置き換える（途中で失敗しても元の内容を残す）。
-fn copy_file(src: &Path, dst: &Path) -> io::Result<()> {
+impl Job<'_> {
+    fn check_cancel(&self) -> io::Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "中止しました"));
+        }
+        Ok(())
+    }
+
+    /// リンクそのものを写す。ただし、ファイルへのリンクは中身を写す。
+    fn copy_item(&mut self, src: &Path, dst: &Path) -> io::Result<()> {
+        self.check_cancel()?;
+        let ty = fs::symlink_metadata(src)?.file_type();
+        if ty.is_dir() {
+            self.copy_dir(src, dst)
+        } else if ty.is_symlink() && !src.is_file() {
+            // フォルダへのリンクをたどると、循環や余分なコピーになる
+            if let Err(e) = replace_file(dst, |out| copy_link(src, &ty, out)) {
+                self.failed_links.push(format!("{}（{e}）", src.display()));
+            }
+            Ok(())
+        } else {
+            self.copy_file(src, dst)
+        }
+    }
+
+    /// `src` の中身を `dst` へ写す（`src` 自身がリンクならリンク先の中身）。
+    fn copy_dir(&mut self, src: &Path, dst: &Path) -> io::Result<()> {
+        fs::create_dir_all(dst)?;
+        for entry in fs::read_dir(src)? {
+            let entry = entry?;
+            self.copy_item(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        self.keep_time(src, dst);
+        Ok(())
+    }
+
+    fn copy_file(&self, src: &Path, dst: &Path) -> io::Result<()> {
+        replace_file(dst, |out| fs::copy(src, out).map(|_| ()))?;
+        self.keep_time(src, dst);
+        Ok(())
+    }
+
+    /// 移動なら更新日時を引き継ぐ（Windows のファイルは `fs::copy` が引き継ぐ）。
+    fn keep_time(&self, src: &Path, dst: &Path) {
+        if cfg!(unix) && self.is_move {
+            if let (Some(time), Ok(file)) = (modified_time(src), fs::File::open(dst)) {
+                let _ = file.set_modified(time);
+            }
+        }
+    }
+
+    fn finish(self) -> io::Result<()> {
+        if self.failed_links.is_empty() {
+            return Ok(());
+        }
+        let kept = if self.is_move {
+            "。移動元は残しました"
+        } else {
+            ""
+        };
+        Err(io::Error::other(format!(
+            "リンクを作れません（ほかはコピー済み{kept}）: {}",
+            self.failed_links.join("、")
+        )))
+    }
+}
+
+#[cfg(unix)]
+fn copy_link(src: &Path, _ty: &fs::FileType, dst: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(src)?, dst)
+}
+
+#[cfg(windows)]
+fn copy_link(src: &Path, ty: &fs::FileType, dst: &Path) -> io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file, FileTypeExt};
+    let target = fs::read_link(src)?;
+    if ty.is_symlink_dir() {
+        symlink_dir(target, dst)
+    } else {
+        symlink_file(target, dst)
+    }
+}
+
+/// `write` で `dst` を作る。同名があれば、作り終えてから置き換える（途中で失敗しても元の内容を残す）。
+fn replace_file(dst: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     let replace = fs::symlink_metadata(dst).is_ok();
     let out = if replace {
         dst.with_file_name(format!(".vzcopy-{}.tmp", std::process::id()))
     } else {
         dst.to_path_buf()
     };
-    let result = fs::copy(src, &out).and_then(|_| {
+    let result = write(&out).and_then(|()| {
         if replace {
             fs::rename(&out, dst)
         } else {
@@ -600,38 +708,59 @@ fn prepare_transfer(
 }
 
 /// ファイル・フォルダを `dst_dir` へコピーする。同名は `overwrite` のときだけ上書き・統合する。
-pub fn copy_entry(src: &Path, dst_dir: &Path, overwrite: bool) -> io::Result<PathBuf> {
+/// `cancel` が真になると、処理中のファイルが終わったところで `Interrupted` を返す。
+pub fn copy_entry(
+    src: &Path,
+    dst_dir: &Path,
+    overwrite: bool,
+    cancel: &AtomicBool,
+) -> io::Result<PathBuf> {
     let dst = prepare_transfer(src, dst_dir, false, overwrite)?;
-    copy_to(src, &dst)?;
+    copy_to(src, &dst, false, cancel)?;
     Ok(dst)
 }
 
-fn copy_to(src: &Path, dst: &Path) -> io::Result<()> {
-    if !src.is_dir() {
-        return copy_file(src, dst);
-    }
+fn copy_to(src: &Path, dst: &Path, is_move: bool, cancel: &AtomicBool) -> io::Result<()> {
+    let mut job = Job {
+        cancel,
+        is_move,
+        failed_links: Vec::new(),
+    };
     let existed = fs::symlink_metadata(dst).is_ok();
-    let result = copy_dir_recursive(src, dst);
-    if result.is_err() && !existed {
+    let result = if !is_move && src.is_dir() {
+        job.copy_dir(src, dst)
+    } else {
+        job.copy_item(src, dst)
+    };
+    if result.is_err() && !existed && src.is_dir() {
         // 今回作った半端なフォルダを残さない
         let _ = fs::remove_dir_all(dst);
     }
-    result
+    result?;
+    job.finish()
 }
 
 /// ファイル・フォルダを `dst_dir` へ移動する（別のドライブへはコピーして元を消す）。
-/// 同名は `overwrite` のときだけ上書き・統合する。
-pub fn move_entry(src: &Path, dst_dir: &Path, overwrite: bool) -> io::Result<PathBuf> {
+/// 同名と `cancel` の扱いは [`copy_entry`] と同じ。
+pub fn move_entry(
+    src: &Path,
+    dst_dir: &Path,
+    overwrite: bool,
+    cancel: &AtomicBool,
+) -> io::Result<PathBuf> {
     let dst = prepare_transfer(src, dst_dir, true, overwrite)?;
-    move_to(src, &dst)?;
+    move_to(src, &dst, cancel)?;
     Ok(dst)
 }
 
-fn move_to(src: &Path, dst: &Path) -> io::Result<()> {
+fn move_to(src: &Path, dst: &Path, cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "中止しました"));
+    }
     if src.is_dir() && dst.is_dir() {
         // 統合: 中身を 1 つずつ移す。途中で失敗しても、各ファイルはどちらかに残る
         for entry in fs::read_dir(src)?.collect::<io::Result<Vec<_>>>()? {
-            move_to(&entry.path(), &dst.join(entry.file_name()))?;
+            move_to(&entry.path(), &dst.join(entry.file_name()), cancel)?;
         }
         return fs::remove_dir(src);
     }
@@ -640,17 +769,19 @@ fn move_to(src: &Path, dst: &Path) -> io::Result<()> {
         return fs::remove_file(src);
     }
     match fs::rename(src, dst) {
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-            copy_to(src, dst)?;
-            delete_entry(src).map_err(|e| {
-                io::Error::new(
-                    e.kind(),
-                    format!("コピーは終わりましたが、移動元を削除できません: {e}"),
-                )
-            })
-        }
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => move_by_copy(src, dst, cancel),
         result => result,
     }
+}
+
+fn move_by_copy(src: &Path, dst: &Path, cancel: &AtomicBool) -> io::Result<()> {
+    copy_to(src, dst, true, cancel)?;
+    delete_entry(src).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("コピーは終わりましたが、移動元を削除できません: {e}"),
+        )
+    })
 }
 
 #[cfg(unix)]
@@ -668,8 +799,14 @@ fn same_inode(_a: &Path, _b: &Path) -> bool {
     false
 }
 
+/// 削除する。リンクは、リンク先が無くてもリンクだけを消す。
 pub fn delete_entry(path: &Path) -> io::Result<()> {
-    if path.is_dir() {
+    let ty = fs::symlink_metadata(path)?.file_type();
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&ty) {
+        return fs::remove_dir(path);
+    }
+    if ty.is_dir() {
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
@@ -877,7 +1014,7 @@ mod tests {
         assert_eq!(pane.sort_mode, SortMode::ModifiedAsc);
 
         // Copy to right_dir
-        let copied = copy_entry(&f1, &right_dir, false).unwrap();
+        let copied = copy_entry(&f1, &right_dir, false, &GO).unwrap();
         assert!(copied.exists());
         assert_eq!(fs::read_to_string(&copied).unwrap(), "hello");
 
@@ -887,7 +1024,7 @@ mod tests {
         assert!(!copied.exists());
 
         // Move `sub` directory to right_dir
-        let moved_sub = move_entry(&sub, &right_dir, false).unwrap();
+        let moved_sub = move_entry(&sub, &right_dir, false, &GO).unwrap();
         assert!(moved_sub.join("nested.txt").exists());
         assert!(!sub.exists());
 
@@ -897,6 +1034,9 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    /// 中止しない
+    static GO: AtomicBool = AtomicBool::new(false);
 
     /// 左右のフォルダを作り、正規化したパスを返す。
     fn two_dirs(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -927,7 +1067,7 @@ mod tests {
             fs::write(right.join("s/keep"), "keep").unwrap();
 
             for name in ["f", "s"] {
-                let error = run(&left.join(name), &right, false).unwrap_err();
+                let error = run(&left.join(name), &right, false, &GO).unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
             }
             assert_eq!(read(right.join("f")), "old");
@@ -940,7 +1080,7 @@ mod tests {
             );
 
             for name in ["f", "s"] {
-                run(&left.join(name), &right, true).unwrap();
+                run(&left.join(name), &right, true, &GO).unwrap();
                 assert_eq!(left.join(name).exists(), !is_move);
             }
             assert_eq!(read(right.join("f")), "new");
@@ -959,9 +1099,9 @@ mod tests {
         fs::write(left.join("x/a"), "a").unwrap();
         fs::write(right.join("x"), "file").unwrap();
         for run in [copy_entry, move_entry] {
-            assert!(run(&left.join("x"), &right, true).is_err());
-            assert!(run(&right.join("x"), &left, true).is_err());
-            assert!(run(&left.join("x"), &right.join("gone"), true).is_err());
+            assert!(run(&left.join("x"), &right, true, &GO).is_err());
+            assert!(run(&right.join("x"), &left, true, &GO).is_err());
+            assert!(run(&left.join("x"), &right.join("gone"), true, &GO).is_err());
         }
         assert_eq!(read(right.join("x")), "file");
         assert_eq!(read(left.join("x/a")), "a");
@@ -982,10 +1122,10 @@ mod tests {
         let mut options = fs::OpenOptions::new();
         // 1 = 読み取りだけ共有、0 = 共有しない（コピーもできない）
         let lock = options.read(true).share_mode(1).open(left.join("s/b"));
-        assert!(move_entry(&left.join("s"), &right, false).is_err());
+        assert!(move_entry(&left.join("s"), &right, false, &GO).is_err());
         drop(lock.unwrap());
         let lock = options.share_mode(0).open(left.join("s/b"));
-        assert!(copy_entry(&left.join("s"), &right, false).is_err());
+        assert!(copy_entry(&left.join("s"), &right, false, &GO).is_err());
         drop(lock.unwrap());
         assert_eq!(fs::read_dir(left.join("s")).unwrap().count(), 3);
         assert!(!right.join("s").exists());
@@ -1002,7 +1142,7 @@ mod tests {
         fs::write(left.join("s/a"), "a").unwrap();
         symlink(left.join("s"), right.join("s")).unwrap();
         for run in [copy_entry, move_entry] {
-            assert!(run(&left.join("s"), &right, true).is_err());
+            assert!(run(&left.join("s"), &right, true, &GO).is_err());
             assert_eq!(read(left.join("s/a")), "a");
         }
         for name in ["hard", "soft"] {
@@ -1011,13 +1151,13 @@ mod tests {
         fs::hard_link(left.join("hard"), right.join("hard")).unwrap();
         symlink(left.join("soft"), right.join("soft")).unwrap();
         for name in ["hard", "soft"] {
-            copy_entry(&left.join(name), &right, true).unwrap();
+            copy_entry(&left.join(name), &right, true, &GO).unwrap();
             assert_eq!(read(left.join(name)), name);
             assert_eq!(read(right.join(name)), name);
         }
         fs::remove_file(right.join("hard")).unwrap();
         fs::hard_link(left.join("hard"), right.join("hard")).unwrap();
-        move_entry(&left.join("hard"), &right, true).unwrap();
+        move_entry(&left.join("hard"), &right, true, &GO).unwrap();
         assert!(!left.join("hard").exists());
         assert_eq!(read(right.join("hard")), "hard");
         // 大文字小文字だけが違う別のファイルには変えられない
@@ -1072,6 +1212,161 @@ mod tests {
         filer.refresh_both();
         assert_eq!(filer.left.current_dir, left);
         assert_eq!(filer.right.current_dir, right);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// フォルダへのリンクを作る（Windows は権限の要らないジャンクション）。
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let plain = |p: &Path| p.display().to_string().replace(r"\\?\", "");
+            let status = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", &plain(link), &plain(target)])
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
+
+    #[test]
+    fn a_link_in_a_folder_does_not_stop_the_copy() {
+        let (root, left, right) = two_dirs("link_inside");
+        let target = root.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("t"), "t").unwrap();
+        fs::create_dir(left.join("s")).unwrap();
+        link_dir(&target, &left.join("s/link"));
+        link_dir(&root.join("missing"), &left.join("s/broken"));
+        for name in ["a", "z"] {
+            fs::write(left.join("s").join(name), name).unwrap();
+        }
+        let result = copy_entry(&left.join("s"), &right, false, &GO);
+        assert_eq!(read(right.join("s/a")), "a");
+        assert_eq!(read(right.join("s/z")), "z");
+        match result {
+            Ok(_) => {
+                let link = fs::symlink_metadata(right.join("s/link")).unwrap();
+                assert!(link.is_symlink());
+                assert_eq!(read(right.join("s/link/t")), "t");
+                assert!(fs::symlink_metadata(right.join("s/broken")).is_ok());
+            }
+            // Windows では、権限が無いとリンクを作れない。作れなかったリンクを知らせる
+            Err(e) => {
+                assert_eq!(std::env::consts::OS, "windows", "{e}");
+                let message = e.to_string();
+                assert!(message.contains("link") && message.contains("broken"));
+            }
+        }
+        // リンクの削除はリンク先に触れず、切れたリンクも消せる
+        delete_entry(&left.join("s/link")).unwrap();
+        delete_entry(&left.join("s/broken")).unwrap();
+        assert_eq!(read(target.join("t")), "t");
+        assert_eq!(fs::read_dir(left.join("s")).unwrap().count(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 別のドライブへの移動（コピーして元を消す）は、更新日時を引き継ぐ
+    #[test]
+    fn a_move_by_copy_keeps_the_modified_time() {
+        let (root, left, right) = two_dirs("move_time");
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::create_dir(left.join("s")).unwrap();
+        let file = fs::File::create(left.join("s/a")).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        let stop = AtomicBool::new(true);
+        let error = move_by_copy(&left.join("s"), &right.join("s"), &stop).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert!(left.join("s/a").exists() && !right.join("s").exists());
+        move_by_copy(&left.join("s"), &right.join("s"), &GO).unwrap();
+        assert!(!left.join("s").exists());
+        assert_eq!(modified_time(&right.join("s/a")), Some(old));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 別のファイルシステム（/dev/shm）へ、リンクを含むフォルダを移動して統合する
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_moves_to_another_filesystem() {
+        use std::os::unix::fs::{symlink, MetadataExt};
+        let (root, left, _) = two_dirs("cross");
+        let shm = Path::new("/dev/shm");
+        let device = |p: &Path| fs::metadata(p).map(|m| m.dev()).ok();
+        if device(shm).is_none() || device(shm) == device(&root) {
+            fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        let right = shm.join(format!("vz_filer_cross_{}", std::process::id()));
+        for dir in [left.join("s"), left.join("new"), right.join("s")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(left.join("s/a"), "new").unwrap();
+        fs::write(right.join("s/a"), "old").unwrap();
+        fs::write(right.join("s/keep"), "keep").unwrap();
+        symlink("missing", left.join("new/link")).unwrap();
+        move_entry(&left.join("s"), &right, true, &GO).unwrap();
+        move_entry(&left.join("new"), &right, false, &GO).unwrap();
+        assert_eq!(fs::read_dir(&left).unwrap().count(), 0);
+        assert_eq!(read(right.join("s/a")), "new");
+        assert_eq!(read(right.join("s/keep")), "keep");
+        let link = fs::read_link(right.join("new/link")).unwrap();
+        assert_eq!(link, Path::new("missing"));
+        fs::remove_dir_all(right).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_copy_leaves_nothing_behind() {
+        let (root, left, right) = two_dirs("cancel");
+        fs::create_dir(left.join("s")).unwrap();
+        fs::write(left.join("s/a"), "a").unwrap();
+        let stop = AtomicBool::new(true);
+        for run in [copy_entry, move_entry] {
+            let error = run(&left.join("s"), &right, false, &stop).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+            assert_eq!(read(left.join("s/a")), "a");
+            assert_eq!(fs::read_dir(&right).unwrap().count(), 0);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cursor_and_marks_survive_failures_and_changes() {
+        let (root, left, _) = two_dirs("cursor");
+        fs::create_dir_all(left.join("m/m")).unwrap();
+        fs::create_dir(left.join("m/a")).unwrap();
+        for name in ["b", "x"] {
+            fs::write(left.join(name), name).unwrap();
+        }
+        let mut pane = FilerPane::new(left.clone());
+        pane.select_name("x");
+        pane.toggle_mark_and_advance();
+        assert!(pane.enter_dir(left.join("missing")).is_err());
+        assert_eq!(pane.current_dir, left);
+        assert_eq!(pane.marked.len(), 1);
+        assert_eq!(pane.selected_entry().unwrap().name, "x");
+
+        // 同じ名前の項目があっても、入ったフォルダの先頭から始める
+        pane.select_name("m");
+        pane.enter_dir(left.join("m")).unwrap();
+        assert_eq!(pane.cursor, 0);
+
+        pane.need_scroll_to_cursor = false;
+        pane.cycle_sort();
+        assert!(pane.need_scroll_to_cursor);
+
+        // 項目の増減を見つけて読み直す
+        let mut filer = FilerState::new(left.clone());
+        let count = filer.left.entries.len();
+        filer.refresh_changed();
+        assert_eq!(filer.left.entries.len(), count);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(left.join("new"), "").unwrap();
+        filer.refresh_changed();
+        assert_eq!(filer.left.entries.len(), count + 1);
         fs::remove_dir_all(root).unwrap();
     }
 

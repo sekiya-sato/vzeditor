@@ -146,3 +146,118 @@ fn test_filer_move_confirms_overwrite() {
     drop(app);
     fs::remove_dir_all(&dir).unwrap();
 }
+
+/// 左の窓に a・b・c があり、右の窓が空のファイラー
+fn filer_with_files(dir: &Path) -> VzEditorApp {
+    let (left, right) = (dir.join("l"), dir.join("r"));
+    fs::create_dir(&left).unwrap();
+    fs::create_dir(&right).unwrap();
+    for name in ["a", "b", "c"] {
+        fs::write(left.join(name), name).unwrap();
+    }
+    let mut app = make_test_app();
+    app.mode = AppMode::Filer;
+    app.filer.right.enter_dir(right).unwrap();
+    app.filer.left.enter_dir(left).unwrap();
+    app
+}
+
+/// 処理が終わるまで進める
+fn finish_running_op(app: &mut VzEditorApp, ctx: &egui::Context) {
+    while app.is_filer_op_running() {
+        let _ = ctx.run(egui::RawInput::default(), |ctx| app.render_filer_modal(ctx));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// 一部が失敗したら、その項目と理由を出し、マークを残す
+#[test]
+fn test_filer_op_reports_failed_items_and_keeps_their_marks() {
+    let dir = fresh_test_dir("vz_filer_partial");
+    let mut app = filer_with_files(&dir);
+    let ctx = egui::Context::default();
+    app.filer.left.move_down();
+    for _ in 0..3 {
+        app.filer.left.toggle_mark_and_advance();
+    }
+    let targets = app.filer.left.target_entries();
+    // 確認の後にできた同名は上書きしない
+    fs::write(dir.join("r/b"), "keep").unwrap();
+    let op = FilerOp::Transfer {
+        is_move: false,
+        dst_dir: app.filer.right.current_dir.clone(),
+        overwrite: vec![false; 3],
+    };
+    app.start_filer_op(op, &targets);
+    finish_running_op(&mut app, &ctx);
+    let Some(FilerModal::OpErrors { errors, .. }) = &app.filer_modal else {
+        panic!("失敗した項目を出していない");
+    };
+    assert!(
+        errors.len() == 1 && errors[0].starts_with("b: "),
+        "{errors:?}"
+    );
+    assert_eq!(app.status_message, "コピー: 2件完了 / 1件失敗");
+    let marked: Vec<_> = app.filer.left.marked.iter().cloned().collect();
+    assert_eq!(marked, [targets[1].path.clone()]);
+    assert_eq!(fs::read_to_string(dir.join("r/b")).unwrap(), "keep");
+    assert!(dir.join("r/a").exists() && dir.join("r/c").exists());
+
+    let escape = egui::RawInput {
+        events: vec![key_event(Key::Escape, false)],
+        ..Default::default()
+    };
+    let _ = ctx.run(escape, |ctx| app.render_filer_modal(ctx));
+    assert!(app.filer_modal.is_none());
+    drop(app);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+/// 確認画面を出している間、背後の一覧はクリックに反応しない
+#[test]
+fn test_clicks_do_not_reach_the_filer_behind_a_dialog() {
+    let dir = fresh_test_dir("vz_filer_backdrop");
+    let mut app = filer_with_files(&dir);
+    let ctx = egui::Context::default();
+    // 右の窓の、ダイアログに隠れない場所
+    let pos = Pos2::new(900.0, 560.0);
+    let click = |app: &mut VzEditorApp| {
+        for events in [
+            vec![Event::PointerMoved(pos)],
+            vec![pointer_button(pos, true)],
+            vec![pointer_button(pos, false)],
+            vec![],
+        ] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.render_filer_canvas(ctx);
+                app.render_filer_modal(ctx);
+            });
+        }
+    };
+    let targets = app.filer.left.entries[1..].to_vec();
+    app.filer_modal = Some(FilerModal::ConfirmDelete { targets });
+    for _ in 0..2 {
+        click(&mut app);
+        assert_eq!(app.filer.active, ActivePane::Left);
+        assert!(app.filer_modal.is_some());
+    }
+    app.filer_modal = None;
+    click(&mut app);
+    assert_eq!(app.filer.active, ActivePane::Right);
+    drop(app);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+fn pointer_button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    }
+}

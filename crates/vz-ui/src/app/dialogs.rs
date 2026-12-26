@@ -361,21 +361,6 @@ impl VzEditorApp {
         self.show_about = open && (link_clicked || !close_clicked);
     }
 
-    /// ファイラーのコピー・移動・削除の後始末（マーク解除、両ペイン更新、結果の表示）。
-    pub(super) fn finish_filer_op(
-        &mut self,
-        op_name: &str,
-        ok_count: usize,
-        last_err: Option<String>,
-    ) {
-        self.filer.active_pane_mut().marked.clear();
-        self.filer.refresh_both();
-        self.status_message = match last_err {
-            Some(err) => format!("{op_name}: {ok_count}件完了 / エラー({err})"),
-            None => format!("{ok_count}件を{op_name}しました"),
-        };
-    }
-
     pub(super) fn open_file_properties(&mut self) {
         let buf = self.cur_buf();
         let Some(file) = buf.file_path.as_deref() else {
@@ -425,6 +410,7 @@ impl VzEditorApp {
         let Some(mut modal) = self.filer_modal.take() else {
             return;
         };
+        modal_backdrop(ctx);
 
         let mut keep_modal = true;
 
@@ -486,6 +472,10 @@ impl VzEditorApp {
                         Ok(new_path) => {
                             self.relocate_buffers(open, src, &new_path, true);
                             self.filer.refresh_both();
+                            if let Some(name) = new_path.file_name() {
+                                let name = name.to_string_lossy();
+                                self.filer.active_pane_mut().select_name(&name);
+                            }
                             self.status_message =
                                 format!("リネームしました: {}", new_path.display());
                         }
@@ -729,34 +719,25 @@ impl VzEditorApp {
 
                 if do_exec {
                     keep_modal = false;
-                    let mut ok_count = 0usize;
-                    let mut last_err: Option<String> = None;
-                    for (entry, conflicts) in targets.iter().zip(conflicts.iter()) {
+                    let op = FilerOp::Transfer {
+                        is_move: *is_move,
+                        dst_dir: dst_dir.clone(),
                         // 確認画面に出した項目だけを上書きする（その後にできた同名はエラーにする）
-                        let overwrite = !conflicts.is_empty();
-                        let res = if *is_move {
-                            let open = self.buffers_under(&entry.path);
-                            let res = move_entry(&entry.path, dst_dir, overwrite);
-                            if let Some(name) = entry.path.file_name() {
-                                let dst = dst_dir.join(name);
-                                self.relocate_buffers(open, &entry.path, &dst, res.is_ok());
-                            }
-                            res
-                        } else {
-                            copy_entry(&entry.path, dst_dir, overwrite)
-                        };
-                        match res {
-                            Ok(_) => ok_count += 1,
-                            Err(e) => {
-                                last_err = Some(format!("{}: {e}", entry.name));
-                            }
-                        }
-                    }
-                    self.finish_filer_op(op_name, ok_count, last_err);
+                        overwrite: conflicts.iter().map(|names| !names.is_empty()).collect(),
+                    };
+                    self.start_filer_op(op, targets);
                 } else if do_cancel {
                     keep_modal = false;
                     self.status_message = format!("{op_name}をキャンセルしました");
                 }
+            }
+
+            FilerModal::RunningOp(run) => {
+                keep_modal = self.render_running_op(ctx, run);
+            }
+
+            FilerModal::OpErrors { title, errors } => {
+                keep_modal = filer_op::render_op_errors(ctx, title, errors);
             }
 
             FilerModal::ConfirmDelete { targets } => {
@@ -789,15 +770,7 @@ impl VzEditorApp {
 
                 if do_exec {
                     keep_modal = false;
-                    let mut ok_count = 0usize;
-                    let mut last_err: Option<String> = None;
-                    for entry in targets.iter() {
-                        match delete_entry(&entry.path) {
-                            Ok(()) => ok_count += 1,
-                            Err(e) => last_err = Some(format!("{}: {e}", entry.name)),
-                        }
-                    }
-                    self.finish_filer_op("削除", ok_count, last_err);
+                    self.start_filer_op(FilerOp::Delete, targets);
                 } else if do_cancel {
                     keep_modal = false;
                     self.status_message = "削除をキャンセルしました".to_string();

@@ -30,7 +30,7 @@ impl VzEditorApp {
     /// 記録できなければ終了を中止する。
     pub(super) fn save_state_and_quit(&mut self, ctx: &egui::Context) {
         // 同じフレームで閉じる要求とキーの両方から呼ばれても、記録は 1 回だけ
-        if self.allow_close {
+        if self.allow_close || self.is_filer_op_running() {
             return;
         }
         let result = session::session_dir()

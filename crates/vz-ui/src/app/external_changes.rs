@@ -43,6 +43,26 @@ impl VzEditorApp {
         true
     }
 
+    /// ファイラーのフォルダを 1 秒ごとに調べ、項目が増減していれば読み直す。
+    /// ほかのアプリから戻ったときは、サイズなどの変化も分かるよう必ず読み直す。
+    pub(super) fn check_filer_changes(&mut self, ctx: &egui::Context) {
+        if self.mode != AppMode::Filer {
+            return;
+        }
+        let interval = std::time::Duration::from_secs(1);
+        ctx.request_repaint_after(interval);
+        if self.filer_modal.is_some() {
+            return;
+        }
+        let focused = |e: &Event| matches!(e, Event::WindowFocused(true));
+        if ctx.input(|i| i.events.iter().any(focused)) {
+            self.filer.refresh_both();
+        } else if self.last_disk_check.elapsed() >= interval {
+            self.last_disk_check = std::time::Instant::now();
+            self.filer.refresh_changed();
+        }
+    }
+
     /// エディターで表示中のファイルを 1 秒ごとに調べ、外部で変更されていれば再読み込みを尋ねる。
     /// 復元直後は、外部の変更と衝突したファイルの確認を先に出す。
     pub(super) fn check_external_changes(&mut self, ctx: &egui::Context) {

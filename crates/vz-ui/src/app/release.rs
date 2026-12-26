@@ -10,7 +10,7 @@ pub(super) enum Startup {
 
 impl VzEditorApp {
     pub(super) fn poll_release_request(&mut self, ctx: &egui::Context) {
-        if self.allow_close || self.release_startup.is_some() {
+        if self.allow_close || self.release_startup.is_some() || self.is_filer_op_running() {
             return;
         }
         let Some(request) = self
