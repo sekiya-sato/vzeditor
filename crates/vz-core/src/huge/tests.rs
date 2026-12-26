@@ -423,3 +423,222 @@ fn test_col_before_end_matches_char_len() {
         );
     }
 }
+
+/// Shift_JIS のファイルを UTF-8 で保存した後も、表示・編集・次の保存・Undo が正しく続けられる
+#[test]
+fn test_editing_continues_after_saving_in_another_encoding() {
+    use crate::buffer::TextBuffer;
+    let dir = TempDir::new("reencode");
+    let path = dir.0.join("a.txt");
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("一般書籍\r\n二行目\r\n");
+    std::fs::write(&path, &sjis).unwrap();
+    let mut buf = TextBuffer::open_huge(&path).unwrap();
+    buf.huge_mut().unwrap().wait_index();
+    buf.set_cursor(1, 3);
+    buf.insert_text("追加");
+    buf.save_to_path_as(&path, TextEncoding::Utf8).unwrap();
+    buf.huge_mut().unwrap().wait_index();
+    assert_eq!(buf.encoding, TextEncoding::Utf8);
+    assert!(!buf.dirty);
+    assert_eq!(buf.line(0), "一般書籍");
+    assert_eq!(buf.line(1), "二行目追加");
+    assert_eq!(buf.cursor_pos(), (1, 5));
+
+    // Shift_JIS で表せない文字も入力でき、次の保存も UTF-8 でそろう
+    buf.set_cursor(0, 4);
+    buf.insert_text("😀");
+    buf.save_to_path(&path).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "一般書籍😀\r\n二行目追加\r\n"
+    );
+    buf.undo();
+    assert_eq!(buf.line(0), "一般書籍");
+    assert!(buf.dirty);
+}
+
+/// 保存（上書き・名前を付けて）の後に編集しても、未保存の編集を一時保存して復元できる
+#[test]
+fn test_edits_after_saving_written_and_restored() {
+    use crate::buffer::TextBuffer;
+    let dir = TempDir::new("edits_saved");
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("一行目\r\n二行目\r\n");
+    for (name, encoding) in [
+        ("a.txt", TextEncoding::ShiftJis),
+        ("b.txt", TextEncoding::ShiftJis),
+        ("a.txt", TextEncoding::Utf8),
+        ("b.txt", TextEncoding::Utf8Bom),
+    ] {
+        let path = dir.0.join("a.txt");
+        std::fs::write(&path, &sjis).unwrap();
+        let mut buf = TextBuffer::open_huge(&path).unwrap();
+        buf.huge_mut().unwrap().wait_index();
+        buf.insert_text("保存前");
+        let saved = dir.0.join(name);
+        buf.save_to_path_as(&saved, encoding).unwrap();
+        buf.huge_mut().unwrap().wait_index();
+        buf.set_cursor(1, 0);
+        buf.insert_text("保存後");
+        let edits = dir.0.join("a.vzedit");
+        buf.write_huge_edits(&edits)
+            .unwrap_or_else(|e| panic!("{name} {encoding}: {e}"));
+        drop(buf);
+
+        let mut back = TextBuffer::open_huge_with_edits(&saved, &edits).unwrap();
+        back.huge_mut().unwrap().wait_index();
+        assert_eq!(back.encoding, encoding);
+        assert_eq!(back.line(0), "保存前一行目", "{name} {encoding}");
+        assert_eq!(back.line(1), "保存後二行目", "{name} {encoding}");
+        drop(back);
+    }
+}
+
+/// 文字コードを変えた保存をまたいで、Undo / Redo と保存ができる
+#[test]
+fn test_undo_and_redo_across_an_encoding_change() {
+    use crate::buffer::TextBuffer;
+    let dir = TempDir::new("reencode_undo");
+    let path = dir.0.join("a.txt");
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("一行目\n二行目\n");
+    std::fs::write(&path, &sjis).unwrap();
+    let mut buf = TextBuffer::open_huge(&path).unwrap();
+    buf.huge_mut().unwrap().wait_index();
+    let text = |buf: &TextBuffer| {
+        (0..buf.line_count())
+            .map(|i| buf.line(i).into_owned() + "|")
+            .collect::<String>()
+    };
+    // 文字コードを変えない文書と、同じ操作で同じ内容・カーソル位置になる
+    let plain_path = dir.0.join("plain.txt");
+    std::fs::write(&plain_path, "一行目\n二行目\n").unwrap();
+    let mut plain = TextBuffer::open_huge(&plain_path).unwrap();
+    plain.huge_mut().unwrap().wait_index();
+    for b in [&mut buf, &mut plain] {
+        b.set_cursor(0, 3);
+        b.insert_text("甲");
+        b.set_cursor(1, 1);
+        b.insert_text("乙");
+        b.undo();
+    }
+    // やり直しが残った状態で保存する
+    buf.save_to_path_as(&path, TextEncoding::Utf8Bom).unwrap();
+    plain.save_to_path(&plain_path).unwrap();
+    assert!(!buf.dirty);
+    let disk =
+        |encoding: TextEncoding| encoding.decode(&std::fs::read(&path).unwrap()).into_owned();
+    assert_eq!(disk(TextEncoding::Utf8Bom), "一行目甲\n二行目\n");
+    for (step, (redo, expected)) in [
+        (true, "一行目甲|二乙行目||"),
+        (false, "一行目甲|二行目||"),
+        (false, "一行目|二行目||"),
+        (false, "一行目|二行目||"),
+        (true, "一行目甲|二行目||"),
+        (true, "一行目甲|二乙行目||"),
+        (false, "一行目甲|二行目||"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let moved = [&mut buf, &mut plain].map(|b| if redo { b.redo() } else { b.undo() });
+        assert_eq!(moved[0], moved[1], "{step}");
+        assert_eq!(text(&buf), expected, "{step}");
+        assert_eq!(text(&plain), expected, "{step}");
+        assert_eq!(buf.cursor_pos(), plain.cursor_pos(), "{step}");
+        assert_eq!(buf.dirty, plain.dirty, "{step}");
+    }
+
+    // 保存前まで戻しても、保存する文字コードは変えた後のまま
+    buf.undo();
+    assert!(buf.huge_edits_bytes().is_err());
+    assert_eq!(buf.encoding, TextEncoding::Utf8Bom);
+    buf.save_to_path(&path).unwrap();
+    assert_eq!(disk(TextEncoding::Utf8Bom), "一行目\n二行目\n");
+    buf.set_cursor(1, 0);
+    buf.insert_text("😀");
+    assert_eq!(text(&buf), "一行目|😀二行目||");
+    // 表せない文字があれば Shift_JIS では保存できず、ファイルも文書も変わらない
+    assert!(buf.save_to_path_as(&path, TextEncoding::ShiftJis).is_err());
+    assert_eq!(disk(TextEncoding::Utf8Bom), "一行目\n二行目\n");
+    assert_eq!(text(&buf), "一行目|😀二行目||");
+    buf.undo();
+    buf.save_to_path_as(&path, TextEncoding::ShiftJis).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), sjis.as_ref());
+    assert_eq!(text(&buf), "一行目|二行目||");
+
+    // 空の文書でも文字コードを変えられる
+    buf.select_all();
+    buf.delete_selection();
+    buf.save_to_path_as(&path, TextEncoding::Utf8).unwrap();
+    buf.insert_text("😀");
+    assert_eq!(text(&buf), "😀|");
+    buf.undo();
+    buf.undo();
+    assert_eq!(text(&buf), "一行目|二行目||");
+}
+
+/// ランダムな編集・Undo・Redo・保存を重ねても、一時保存した編集内容を保存先に当て直すと同じ内容になる
+#[test]
+fn test_edits_match_model_after_saves_and_undo() {
+    use crate::buffer::TextBuffer;
+    let dir = TempDir::new("edits_model");
+    let mut rng = Rng(9);
+    let path = dir.0.join("a.txt");
+    std::fs::write(&path, sample(9)).unwrap();
+    let mut buf = TextBuffer::open_huge(&path).unwrap();
+    buf.huge_mut().unwrap().wait_index();
+    let mut file = path.clone();
+    for step in 0..300u64 {
+        let line = rng.below(buf.line_count() as u64) as usize;
+        buf.set_cursor(line, rng.below(5) as usize);
+        match rng.below(8) {
+            0..=2 => buf.insert_text(&format!("追加{step}\n")),
+            3 => {
+                buf.begin_selection_if_none();
+                buf.set_cursor(line + rng.below(20) as usize, 2);
+                buf.delete_selection();
+            }
+            4..=5 => {
+                buf.undo();
+            }
+            6 => {
+                buf.redo();
+            }
+            _ => {
+                file = dir.0.join(format!("{}.txt", rng.below(3)));
+                let encoding = [TextEncoding::Utf8, TextEncoding::Utf8Bom][rng.below(2) as usize];
+                buf.save_to_path_as(&file, encoding).unwrap();
+            }
+        }
+        let edits = dir.0.join("a.vzedit");
+        buf.write_huge_edits(&edits).unwrap();
+        let back = HugeDoc::open_with_edits(&file, &edits).unwrap();
+        let doc = buf.huge().unwrap();
+        assert_eq!(back.len(), doc.len(), "{step}");
+        assert_eq!(back.read(0, back.len()), doc.read(0, doc.len()), "{step}");
+    }
+}
+
+/// すべて置換の結果を保存した後の編集も一時保存できる（保存前はできない）
+#[test]
+fn test_edits_after_saving_replace_result() {
+    let dir = TempDir::new("edits_replace");
+    let path = dir.0.join("a.txt");
+    std::fs::write(&path, "x cat\n").unwrap();
+    let mut doc = HugeDoc::open_with_chunk(&path, 4096).unwrap();
+    doc.wait_index();
+    let work = dir.0.join(".a.txt.vzwork-test.tmp");
+    std::fs::write(&work, "x dog\n").unwrap();
+    doc.adopt_work_file(&work).unwrap();
+    doc.wait_index();
+    assert!(doc.edits_bytes().is_err());
+    let rev = doc.current_rev();
+    let saved = save_by_rename(&work, &path).unwrap();
+    doc.promote_work_file(&work, &path);
+    doc.saved_as(&path, TextEncoding::Utf8, rev, saved);
+    doc.insert(0, "new ").unwrap();
+    let edits = dir.0.join("a.vzedit");
+    doc.write_edits(&edits).unwrap();
+    let mut back = HugeDoc::open_with_edits(&path, &edits).unwrap();
+    back.wait_index();
+    assert_eq!(back.line_text(0), "new x dog");
+}

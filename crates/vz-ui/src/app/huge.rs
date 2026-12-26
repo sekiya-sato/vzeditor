@@ -5,6 +5,7 @@ use super::*;
 use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{self, TryRecvError};
 use vz_core::huge::search::{self as huge_search, Matcher};
+use vz_core::huge::SavedFile;
 use vz_core::search::SearchPattern;
 use vz_macro::api::{DeferredReply, Value};
 
@@ -49,7 +50,7 @@ struct HugeSaveJob {
     total: u64,
     progress: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
-    receiver: Receiver<std::io::Result<()>>,
+    receiver: Receiver<std::io::Result<SavedFile>>,
 }
 
 impl Drop for HugeSaveJob {
@@ -87,12 +88,17 @@ impl VzEditorApp {
                 h.set_busy(false);
             }
             match result {
-                Ok(()) => {
+                Ok(saved) => {
                     if let (Some(work), Some(h)) = (&job.renamed_work, slot.buffer.huge_mut()) {
                         h.promote_work_file(work, &job.path);
                     }
+                    let encoding = slot.buffer.huge().map(|h| h.encoding);
                     slot.buffer
-                        .finish_huge_save(&job.path, job.encoding, job.rev);
+                        .finish_huge_save(&job.path, job.encoding, job.rev, saved);
+                    // バイト位置が変わるので、保存前の内容で探した検索結果は使えない
+                    if encoding.is_some_and(|e| !e.same_body(job.encoding)) {
+                        slot.huge.find = None;
+                    }
                     messages.push(format!(
                         "保存しました（{}）: {}",
                         job.encoding,
@@ -141,6 +147,11 @@ impl VzEditorApp {
         let idx = self.active_buf;
         if self.buffers[idx].huge.save.is_some() {
             self.status_message = "保存中です".into();
+            return;
+        }
+        if self.buffers[idx].huge.is_replacing() {
+            self.status_message = "すべて置換中のため保存できません".into();
+            self.quit_after_save = false;
             return;
         }
         let Some(h) = self.buffers[idx].buffer.huge_mut() else {

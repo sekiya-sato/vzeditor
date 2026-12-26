@@ -49,14 +49,19 @@ impl VzEditorApp {
                     "ドキュメント全体をコピーしました",
                 ),
             }
-        } else if let Some(text) = self.cur_buf().selected_text() {
-            (text, "選択範囲をコピーしました")
         } else {
             let (start, end) = self.selection_or_line_range();
-            (
-                self.cur_buf().text_in_range(start, end),
-                "現在行をコピーしました",
-            )
+            let buf = self.cur_buf();
+            if let Err(e) = buf.check_copy(start, end) {
+                self.status_message = e;
+                return;
+            }
+            let msg = if buf.has_selection() {
+                "選択範囲をコピーしました"
+            } else {
+                "現在行をコピーしました"
+            };
+            (buf.text_in_range(start, end), msg)
         };
         self.copy_to_clipboard(text);
         self.select_mode = false;
@@ -64,6 +69,11 @@ impl VzEditorApp {
     }
 
     pub(super) fn copy_special_line(&mut self) {
+        let (row, _) = self.cur_buf().cursor_pos();
+        if let Err(e) = self.cur_buf().check_copy((row, 0), (row, usize::MAX)) {
+            self.status_message = e;
+            return;
+        }
         let line = self.cur_buf().current_line_str();
         let text = line
             .rsplit_once('.')
@@ -214,6 +224,12 @@ impl VzEditorApp {
     ) {
         if self.view_mode_guard() {
             return;
+        }
+        if !delete_only {
+            if let Err(e) = self.cur_buf().check_copy(start, end) {
+                self.status_message = e;
+                return;
+            }
         }
         if let Some(text) = self.cur_buf_mut().delete_range(start, end) {
             if delete_only {

@@ -558,7 +558,26 @@ impl TextBuffer {
         true
     }
 
-    /// 指定範囲の文字列（行の区切りは \n）。
+    /// 指定範囲をコピー・切り取りできるか。巨大ファイルで上限を超えるか、索引が届いていなければ理由を返す。
+    pub fn check_copy(&self, start: TextPos, end: TextPos) -> Result<(), String> {
+        let Some(h) = &self.huge else {
+            return Ok(());
+        };
+        let (start, end) = (self.clamp_pos(start), self.clamp_pos(end));
+        match (
+            h.pos_to_offset(start.0, start.1),
+            h.pos_to_offset(end.0, end.1),
+        ) {
+            (Some(a), Some(b)) if b.saturating_sub(a) <= CLIPBOARD_LIMIT => Ok(()),
+            (Some(_), Some(_)) => Err(format!(
+                "範囲が {}MB を超えるため、コピー・切り取りできません",
+                CLIPBOARD_LIMIT >> 20
+            )),
+            _ => Err("索引作成中のため、まだこの範囲はコピー・切り取りできません".to_string()),
+        }
+    }
+
+    /// 指定範囲の文字列（行の区切りは \n）。巨大ファイルで `check_copy` がエラーになる範囲なら空。
     pub fn text_in_range(&self, start: TextPos, end: TextPos) -> String {
         let (start, end) = (self.clamp_pos(start), self.clamp_pos(end));
         if let Some(h) = &self.huge {

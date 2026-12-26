@@ -4,7 +4,7 @@ mod history;
 mod movement;
 
 use crate::encoding::TextEncoding;
-use crate::huge::{HugeDoc, HUGE_FILE_THRESHOLD};
+use crate::huge::{HugeDoc, SavedFile, HUGE_FILE_THRESHOLD};
 use crate::search::JoinedText;
 use history::{LineUndo, UndoEntry};
 use std::borrow::Cow;
@@ -741,8 +741,8 @@ impl TextBuffer {
                 std::sync::atomic::AtomicU64::new(0),
                 std::sync::atomic::AtomicBool::new(false),
             );
-            snap.save(path, encoding, &progress, &cancel)?;
-            self.finish_huge_save(path, encoding, rev);
+            let saved = snap.save(path, encoding, &progress, &cancel)?;
+            self.finish_huge_save(path, encoding, rev, saved);
             return Ok(());
         }
         let content = encode_document(&self.lines, &self.breaks, self.line_ending, encoding)?;
@@ -771,13 +771,19 @@ impl TextBuffer {
     }
 
     /// 巨大ファイルの保存が終わったときの処理（`rev` は保存を始めたときの `HugeDoc::current_rev`）。
-    pub fn finish_huge_save(&mut self, path: &Path, encoding: TextEncoding, rev: u64) {
+    pub fn finish_huge_save(
+        &mut self,
+        path: &Path,
+        encoding: TextEncoding,
+        rev: u64,
+        saved: SavedFile,
+    ) {
+        self.disk_stamp = saved.stamp;
         if let Some(h) = self.huge.as_mut() {
-            h.saved_as(encoding, rev);
+            h.saved_as(path, encoding, rev, saved);
             self.dirty = h.is_modified();
         }
         self.encoding = encoding;
-        self.disk_stamp = file_stamp(path);
         self.file_path = Some(path.to_path_buf());
     }
 

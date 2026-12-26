@@ -55,6 +55,11 @@ impl TextEncoding {
         }
     }
 
+    /// 本文のバイト列の形が同じか（BOM の有無だけの違いは同じとみなす）。
+    pub fn same_body(self, other: Self) -> bool {
+        (self == Self::ShiftJis) == (other == Self::ShiftJis)
+    }
+
     /// BOM → UTF-8 として正しい → それ以外は Shift_JIS。
     /// `truncated` なら `bytes` はファイルの先頭部分で、末尾で切れた文字は許容する。
     pub fn detect(bytes: &[u8], truncated: bool) -> Self {
@@ -195,7 +200,7 @@ impl Transcoder {
 
     /// 同じ系統（UTF-8 同士、Shift_JIS 同士）ならバイト列をそのまま写せる。
     pub fn is_passthrough(&self) -> bool {
-        (self.from == TextEncoding::ShiftJis) == (self.to == TextEncoding::ShiftJis)
+        self.from.same_body(self.to)
     }
 
     /// 本文の一部を変換して返す。`last` は最後の呼び出し。

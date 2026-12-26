@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tree::{Piece, Src, Tree};
 
-pub use snapshot::{save_by_rename, DocSnapshot};
+pub use snapshot::{save_by_rename, DocSnapshot, SavedFile};
 
 /// これ以上の大きさのファイルは巨大ファイルモードで開く
 pub const HUGE_FILE_THRESHOLD: u64 = 128 << 20;
@@ -144,6 +144,55 @@ struct Change {
     pos: u64,
     old: Vec<Piece>,
     new: Vec<Piece>,
+    /// 文字コードを変えた保存で、ピースを保存後のファイルに付け替えた記録なら (前, 後) の文字コード。
+    /// 文字列は変わらない
+    reencode: Option<(TextEncoding, TextEncoding)>,
+}
+
+/// ディスク上のファイル（開いたまま、または最後に保存したもの）。未保存の編集の一時保存で基準にする。
+struct DiskFile {
+    path: PathBuf,
+    /// ファイルの状態（更新日時, サイズ）。一時保存と復元で、同じファイルかを確かめる
+    stamp: Option<FileStamp>,
+    encoding: TextEncoding,
+    /// ファイルの中身に当たるピースと、そのファイル内の位置（`src_key` と start の順）
+    pieces: Vec<(Piece, u64)>,
+}
+
+impl DiskFile {
+    /// pieces は文書の順、base は本文の開始位置（BOM の分）。
+    fn new(
+        path: &Path,
+        stamp: Option<FileStamp>,
+        encoding: TextEncoding,
+        base: u64,
+        pieces: Vec<Piece>,
+    ) -> Self {
+        let mut at = base;
+        let mut pieces: Vec<_> = pieces
+            .into_iter()
+            .map(|p| {
+                let start = at;
+                at += p.len;
+                (p, start)
+            })
+            .collect();
+        pieces.sort_unstable_by_key(|(p, _)| (src_key(p.src), p.start));
+        Self {
+            path: path.to_path_buf(),
+            stamp,
+            encoding,
+            pieces,
+        }
+    }
+}
+
+/// 参照先の並び順。
+fn src_key(src: Src) -> (bool, u32) {
+    match src {
+        Src::File(i) => (false, u32::from(i)),
+        Src::Add(b) => (true, b),
+    }
 }
 
 /// 直前の挿入（続けて入力したらピースを伸ばす。vis の cache_insert）。
@@ -159,6 +208,8 @@ pub struct HugeDoc {
     sources: Vec<Option<Source>>,
     blocks: Vec<Vec<u8>>,
     tree: Tree,
+    /// ピースが指すバイト列の文字コード。文字コードを変えて保存した後、保存前まで Undo すると元に戻る
+    /// （保存する文字コードは `TextBuffer::encoding`）
     pub encoding: TextEncoding,
     pub line_ending: &'static str,
     current: Vec<Change>,
@@ -175,8 +226,7 @@ pub struct HugeDoc {
     busy: bool,
     /// 長い行の文字位置の目印: (行頭の文書内位置, marks[k] = k*COL_STRIDE 文字目の行内バイト位置)
     col_cache: RefCell<VecDeque<(u64, Vec<u64>)>>,
-    /// 開いた時点のファイルの状態（更新日時, サイズ）。未保存の編集の一時保存で、元ファイルが同じかを確かめる
-    opened_stamp: Option<FileStamp>,
+    disk: DiskFile,
 }
 
 impl HugeDoc {
@@ -203,7 +253,7 @@ impl HugeDoc {
 
     /// 対応付け（またはメモリに読み込んだ中身）から文書を作る。
     fn from_backing(path: &Path, map: Arc<Backing>, chunk: Option<u64>) -> io::Result<Self> {
-        let opened_stamp = file_stamp(path);
+        let stamp = file_stamp(path);
         let (encoding, line_ending, base) = detect_layout(&map);
         let job = match chunk {
             Some(chunk) => Some(IndexJob::spawn(Arc::clone(&map), base, chunk)?),
@@ -213,6 +263,7 @@ impl HugeDoc {
         if let Some(p) = body_piece(base, map.len() as u64) {
             tree.insert(0, p);
         }
+        let disk = DiskFile::new(path, stamp, encoding, base, tree.pieces());
         Ok(Self {
             sources: vec![Some(Source {
                 map,
@@ -234,7 +285,7 @@ impl HugeDoc {
             last_insert: None,
             group: false,
             busy: false,
-            opened_stamp,
+            disk,
             col_cache: RefCell::new(VecDeque::new()),
         })
     }
@@ -723,6 +774,7 @@ impl HugeDoc {
                     pos: hit.start,
                     old: vec![p],
                     new: vec![left, q, right],
+                    reencode: None,
                 });
                 self.last_insert = Some(InsertCache {
                     piece: hit.idx + 1,
@@ -737,6 +789,7 @@ impl HugeDoc {
                     pos: off,
                     old: Vec::new(),
                     new: vec![q],
+                    reencode: None,
                 });
                 self.last_insert = Some(InsertCache {
                     piece: hit.idx,
@@ -783,6 +836,7 @@ impl HugeDoc {
             pos: hit.start,
             old,
             new,
+            reencode: None,
         });
         Ok(())
     }
@@ -844,12 +898,17 @@ impl HugeDoc {
         self.snapshot();
         let (id, rev) = self.undo.pop_back()?;
         self.col_cache.borrow_mut().clear();
+        let mut pos = None;
         for c in rev.iter().rev() {
+            if let Some((before, _)) = c.reencode {
+                pos = Some(self.swap_encoding(c.new.len(), &c.old, before, pos));
+                continue;
+            }
             let hit = self.tree.locate_offset(c.pos);
             debug_assert_eq!(hit.start, c.pos);
             self.replace_run(hit.idx, c.new.len(), &c.old);
+            pos = Some(c.pos);
         }
-        let pos = rev.first().map(|c| c.pos);
         self.redo.push((id, rev));
         self.resolve_pending();
         pos
@@ -864,14 +923,17 @@ impl HugeDoc {
         self.snapshot();
         let (id, rev) = self.redo.pop()?;
         self.col_cache.borrow_mut().clear();
+        let mut pos = None;
         for c in &rev {
+            if let Some((_, after)) = c.reencode {
+                pos = Some(self.swap_encoding(c.old.len(), &c.new, after, pos));
+                continue;
+            }
             let hit = self.tree.locate_offset(c.pos);
             debug_assert_eq!(hit.start, c.pos);
             self.replace_run(hit.idx, c.old.len(), &c.new);
+            pos = Some(c.pos + c.new.iter().map(|p| p.len).sum::<u64>());
         }
-        let pos = rev
-            .last()
-            .map(|c| c.pos + c.new.iter().map(|p| p.len).sum::<u64>());
         self.undo.push_back((id, rev));
         self.resolve_pending();
         pos
@@ -923,16 +985,107 @@ impl HugeDoc {
         )
     }
 
-    /// 開いたファイルのパス。
-    pub fn path(&self) -> Option<&Path> {
-        self.sources[0].as_ref().map(|s| s.path.as_path())
-    }
-
-    /// 保存できたら呼ぶ（以後の保存の文字コード）。ピースと Undo の履歴はそのまま残す。
-    /// `snapshot_rev` は保存を始めたときの `current_rev()`（保存中に編集されていなければ今と同じ）。
-    pub fn saved_as(&mut self, encoding: TextEncoding, snapshot_rev: u64) {
+    /// path に保存できたら呼ぶ。Undo の履歴は残す。`snapshot_rev` は保存を始めたときの
+    /// `current_rev()`。保存を始めてから呼ぶまで、文書を変えてはいけない（`set_busy`）。
+    /// 本文のバイト列が変わる文字コードで保存したときは、ピースを保存したファイルに付け替える。
+    pub fn saved_as(
+        &mut self,
+        path: &Path,
+        encoding: TextEncoding,
+        snapshot_rev: u64,
+        saved: SavedFile,
+    ) {
+        if !self.encoding.same_body(encoding) {
+            self.reencode(path, encoding, saved.reencoded);
+        }
         self.encoding = encoding;
         self.saved_rev = snapshot_rev;
+        self.disk = DiskFile::new(
+            path,
+            saved.stamp,
+            encoding,
+            encoding.bom().len() as u64,
+            self.tree.pieces(),
+        );
+    }
+
+    /// 全ピースを、文字コードを変えて保存したファイルを指す 1 個のピースに付け替える。
+    /// 直前の Undo 単位の最後（とやり直しの最初）に付け替えの記録を足し、その前後へも行き来できるようにする。
+    fn reencode(
+        &mut self,
+        path: &Path,
+        encoding: TextEncoding,
+        file: Option<(Arc<Backing>, LineIndex)>,
+    ) {
+        self.last_insert = None;
+        let new: Vec<Piece> = file
+            .and_then(|(map, index)| {
+                let id = u16::try_from(self.sources.len())
+                    .expect("文字コードを変えた保存と置換の回数が多すぎます");
+                let base = encoding.bom().len() as u64;
+                let piece = body_piece(base, map.len() as u64)?;
+                self.sources.push(Some(Source {
+                    map,
+                    path: path.to_path_buf(),
+                    work_file: false,
+                    base,
+                    index,
+                    job: None,
+                }));
+                Some(Piece {
+                    src: Src::File(id),
+                    ..piece
+                })
+            })
+            .into_iter()
+            .collect();
+        let old = self.tree.pieces();
+        let before = self.encoding;
+        self.swap_encoding(old.len(), &new, encoding, None);
+        if let Some((_, rev)) = self.redo.last_mut() {
+            rev.insert(
+                0,
+                Change {
+                    pos: 0,
+                    old: new.clone(),
+                    new: old.clone(),
+                    reencode: Some((encoding, before)),
+                },
+            );
+        }
+        let last = if self.current.is_empty() {
+            self.undo.back_mut().map(|(_, rev)| rev)
+        } else {
+            Some(&mut self.current)
+        };
+        if let Some(rev) = last {
+            rev.push(Change {
+                pos: 0,
+                old,
+                new,
+                reencode: Some((before, encoding)),
+            });
+        }
+    }
+
+    /// 全ピース（count 個）を、同じ文字列を文字コード encoding で表す pieces に入れ替える。
+    /// 入れ替える前の位置 pos に当たる、入れ替えた後の位置を返す。
+    fn swap_encoding(
+        &mut self,
+        count: usize,
+        pieces: &[Piece],
+        encoding: TextEncoding,
+        pos: Option<u64>,
+    ) -> u64 {
+        self.resolve_pending();
+        self.col_cache.borrow_mut().clear();
+        let at = pos.and_then(|pos| self.offset_to_pos(pos));
+        self.replace_run(0, count, pieces);
+        self.encoding = encoding;
+        self.resolve_pending();
+        self.col_cache.borrow_mut().clear();
+        at.and_then(|(line, col)| self.pos_to_offset(line, col))
+            .unwrap_or(0)
     }
 
     /// 今の内容を表すまとまりの番号（開いている変更は閉じる）。保存の開始時に覚えておく。
@@ -973,7 +1126,12 @@ impl HugeDoc {
         self.col_cache.borrow_mut().clear();
         let old = self.tree.pieces();
         self.replace_run(0, old.len(), &new);
-        self.current.push(Change { pos: 0, old, new });
+        self.current.push(Change {
+            pos: 0,
+            old,
+            new,
+            reencode: None,
+        });
         self.snapshot();
         Ok(())
     }

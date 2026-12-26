@@ -466,10 +466,15 @@ impl Editor {
             }
             (Char('a'), Mods::CONTROL) => self.buffer_mut().select_all(),
             (Char('c' | 'x'), Mods::CONTROL) => {
-                if let Some(text) = self.buffer_mut().selected_text() {
-                    self.clipboard = Some(text);
-                    if key.code == Char('x') {
-                        self.buffer_mut().delete_selection();
+                let buffer = &mut self.documents[self.current].buffer;
+                if let Some((start, end)) = buffer.selection_range() {
+                    if let Err(e) = buffer.check_copy(start, end) {
+                        self.message = e;
+                    } else {
+                        self.clipboard = Some(buffer.text_in_range(start, end));
+                        if key.code == Char('x') {
+                            buffer.delete_selection();
+                        }
                     }
                 }
             }

@@ -814,3 +814,46 @@ fn ctrl_brackets_jump_between_the_pair() {
     app.cur_buf_mut().insert_text("(");
     assert_eq!(app.cur_slot_mut().bracket_pair(), None);
 }
+
+/// 巨大ファイルで上限（16MB）を超えるコピー・切り取りは、本文もクリップボードも変えずに知らせる
+#[test]
+fn test_huge_copy_and_cut_over_the_limit_do_nothing() {
+    let dir = std::env::temp_dir().join(format!("vz_app_hugecopy_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("big.log");
+    let line = format!("{}\n", "x".repeat(1023));
+    fs::write(&path, line.repeat(16 * 1024 + 1)).unwrap();
+    let mut buf = TextBuffer::open_huge(&path).unwrap();
+    buf.huge_mut().unwrap().wait_index();
+    let len = buf.huge().unwrap().len();
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(buf)];
+    app.active_buf = 0;
+    app.internal_clipboard = "前の内容".into();
+    app.cur_buf_mut().select_all();
+
+    for cut in [false, true] {
+        app.status_message.clear();
+        if cut {
+            app.sakura_cut();
+        } else {
+            app.sakura_copy();
+        }
+        assert_eq!(app.internal_clipboard, "前の内容", "cut={cut}");
+        assert_eq!(app.clipboard_out, None, "cut={cut}");
+        assert_eq!(app.cur_buf().huge().unwrap().len(), len, "cut={cut}");
+        assert!(!app.cur_buf().dirty);
+        assert!(app.cur_buf().has_selection());
+        assert!(
+            app.status_message.contains("16MB"),
+            "{}",
+            app.status_message
+        );
+    }
+
+    // 範囲の削除はできる
+    app.cur_buf_mut().delete_selection();
+    assert_eq!(app.cur_buf().huge().unwrap().len(), 0);
+    drop(app);
+    fs::remove_dir_all(&dir).unwrap();
+}

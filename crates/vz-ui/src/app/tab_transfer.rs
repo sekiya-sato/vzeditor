@@ -2,6 +2,7 @@
 use super::*;
 use std::io::{self, BufWriter, Write};
 use std::process::Command;
+use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 use vz_config::tab_transfer::{Inbox, Offer, Outcome, Request};
 use vz_platform::tab_drop::DropTarget;
@@ -280,9 +281,12 @@ impl BufferSlot {
                             .ok_or_else(|| io::Error::other("巨大ファイルではありません"))?
                             .doc_snapshot();
                         let mut writer = BufWriter::new(fs::File::create(&work)?);
-                        for span in snapshot.spans() {
-                            writer.write_all(span)?;
-                        }
+                        snapshot.write_body(
+                            &mut writer,
+                            buf.encoding,
+                            &AtomicU64::new(0),
+                            &AtomicBool::new(false),
+                        )?;
                         writer.flush()?;
                         Some(work)
                     }
@@ -358,6 +362,16 @@ impl BufferSlot {
                     if let Err(error) = buf.adopt_huge_work_file(&path) {
                         let _ = fs::remove_file(path);
                         return Err(error);
+                    }
+                    // 本文は送信元の文字コードで書かれている（元ファイルの判定と違うことがある）
+                    let encoding = entry
+                        .encoding
+                        .as_deref()
+                        .and_then(TextEncoding::from_label)
+                        .ok_or_else(invalid)?;
+                    buf.encoding = encoding;
+                    if let Some(huge) = buf.huge_mut() {
+                        huge.encoding = encoding;
                     }
                 }
                 buf
@@ -586,5 +600,41 @@ mod tests {
         app.close_browser_tab(0);
         app.close_if_workspace_emptied(&ctx);
         assert!(app.allow_close);
+    }
+
+    /// 文字コードを変えて保存した後にその前まで戻したタブも、保存する文字コードで渡す
+    #[test]
+    fn huge_tab_transfers_contents_undone_past_an_encoding_change() {
+        let root = std::env::temp_dir().join(format!("vz-tab-reencode-{}", std::process::id()));
+        let offer = Offer::new(&root).unwrap();
+        let original = root.join("original.txt");
+        let sjis = TextEncoding::ShiftJis
+            .encode("一行目\n")
+            .unwrap()
+            .into_owned();
+        fs::write(&original, sjis).unwrap();
+        let mut buffer = TextBuffer::open_huge(&original).unwrap();
+        buffer.huge_mut().unwrap().wait_index();
+        buffer.insert_text("追加");
+        buffer
+            .save_to_path_as(&original, TextEncoding::Utf8)
+            .unwrap();
+        assert!(buffer.undo());
+        let source = BufferSlot::new(buffer);
+
+        source.write_transfer(offer.path()).unwrap();
+        offer.publish().unwrap();
+        let request = Request::open(&root, offer.id()).unwrap();
+        let mut restored = BufferSlot::read_transfer(request.path()).unwrap();
+        request.finish(true).unwrap();
+        drop(offer);
+        restored.buffer.huge_mut().unwrap().wait_index();
+        assert_eq!(restored.buffer.encoding, TextEncoding::Utf8);
+        assert_eq!(restored.buffer.line(0), "一行目");
+
+        drop(restored);
+        drop(source);
+        fs::remove_file(original).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 }

@@ -28,8 +28,7 @@ pub struct LineIndex {
 }
 
 impl LineIndex {
-    /// その場で全体を作る（テスト用）。
-    #[cfg(test)]
+    /// その場で全体を作る（文字コードを変えた保存の後と、テスト用）。
     pub fn build(data: &[u8], base: u64, chunk: u64) -> Self {
         let mut index = Self::default();
         let mut builder = Builder::new(data.len() as u64, chunk);
@@ -61,7 +60,6 @@ impl LineIndex {
         self.chunks.last().map_or(0, |c| c.end)
     }
 
-    #[cfg(test)]
     fn total_nl(&self) -> u64 {
         self.chunks.last().map_or(0, |c| c.first_nl + c.nl)
     }

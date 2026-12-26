@@ -1,9 +1,10 @@
 //! 未保存の編集内容の一時保存（リリースや Alt+Shift+F4 で状態を記録するとき）。
 //! ピース列と、ピースが使う追加した文字だけを書き、元ファイルは書かない。
-//! 復元するときは元ファイルを開き直し、開いた時点と同じファイルなら当て直す。
+//! 元ファイルは、開いたまま、または最後に保存したファイル。
+//! 復元するときは元ファイルを開き直し、一時保存したときと同じファイルなら当て直す。
 
 use super::tree::{Piece, Src};
-use super::{Change, DocSnapshot, HugeDoc, INDEX_CHUNK};
+use super::{src_key, Change, HugeDoc, INDEX_CHUNK};
 use crate::buffer::{file_stamp, FileStamp};
 use crate::encoding::TextEncoding;
 use memchr::memchr_iter;
@@ -13,6 +14,8 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAGIC: &[u8; 8] = b"VZEDIT1\n";
+/// 保存したファイルに無くなった元の内容（保存前へ Undo したとき）を一時保存へ写す上限
+const COPY_LIMIT: u64 = 64 << 20;
 
 fn nanos(t: SystemTime) -> u64 {
     t.duration_since(UNIX_EPOCH)
@@ -33,50 +36,112 @@ fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
+/// ディスク上のファイルを基準にした編集内容。
+struct Edits {
+    stamp: FileStamp,
+    /// (追加した文字か, 開始位置, 長さ)。追加した文字でなければ、ファイル内の位置
+    pieces: Vec<(bool, u64, u64)>,
+    add: Vec<u8>,
+}
+
+impl Edits {
+    fn push(&mut self, is_add: bool, start: u64, len: u64) {
+        match self.pieces.last_mut() {
+            Some((a, s, l)) if *a == is_add && *s + *l == start => *l += len,
+            _ => self.pieces.push((is_add, start, len)),
+        }
+    }
+
+    fn push_add(&mut self, bytes: &[u8]) {
+        self.push(true, self.add.len() as u64, bytes.len() as u64);
+        self.add.extend_from_slice(bytes);
+    }
+}
+
 impl HugeDoc {
-    /// 未保存の編集内容を out に書く。すべて置換の作業ファイルを使っているとき、
-    /// または元ファイルが開いた後に変わっているときは書かない（エラー）。
+    /// 未保存の編集内容を out に書く。次のときは書かない（エラー）: ファイルを開いた（保存した）後に
+    /// 外部で変わっている、保存していないすべて置換の結果を含む、文字コードを変えた保存の前まで戻している。
     pub fn write_edits(&self, out: &Path) -> io::Result<()> {
-        let edits = self.edits_snapshot()?;
+        let edits = self.edits()?;
         let mut w = BufWriter::new(File::create(out)?);
-        self.put_edits(&mut w, edits)?;
+        self.put_edits(&mut w, &edits)?;
         w.into_inner().map_err(|e| e.into_error())?.sync_all()
     }
 
     /// `write_edits` が書く内容（自動バックアップで裏のスレッドから書くため）。
     pub fn edits_bytes(&self) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        self.put_edits(&mut bytes, self.edits_snapshot()?)?;
+        self.put_edits(&mut bytes, &self.edits()?)?;
         Ok(bytes)
     }
 
-    fn edits_snapshot(&self) -> io::Result<(FileStamp, DocSnapshot)> {
-        let path = self.path().ok_or_else(|| bad("ファイル名がありません"))?;
+    /// 今のピースを、ディスク上のファイル内の範囲と、ファイルに無い文字に分ける。
+    /// ピースは保存しても元の対応付けや追加ブロックを指すので、`disk.pieces` でファイル内の位置に直す。
+    fn edits(&self) -> io::Result<Edits> {
         let stamp = self
-            .opened_stamp
+            .disk
+            .stamp
             .ok_or_else(|| bad("元ファイルの状態が分かりません"))?;
-        if file_stamp(path) != Some(stamp) {
-            return Err(bad("元ファイルが開いた後に変わっています"));
+        if file_stamp(&self.disk.path) != Some(stamp) {
+            return Err(bad("元ファイルが外部で変わっています"));
         }
-        let snap = self.doc_snapshot();
-        if snap
-            .pieces
-            .iter()
-            .any(|p| matches!(p.src, Src::File(i) if i != 0))
-        {
-            return Err(bad("すべて置換の結果を含むため一時保存できません"));
+        if !self.encoding.same_body(self.disk.encoding) {
+            return Err(bad(
+                "文字コードを変えて保存する前の内容に戻しているため一時保存できません",
+            ));
         }
-        Ok((stamp, snap))
+        let mut edits = Edits {
+            stamp,
+            pieces: Vec::new(),
+            add: Vec::new(),
+        };
+        let mut copied = 0;
+        let disk = &self.disk.pieces;
+        for p in self.tree.pieces() {
+            let end = p.start + p.len;
+            let mut at = p.start;
+            while at < end {
+                // at を含むか、at より前にある最後のピース
+                let next = disk
+                    .partition_point(|(d, _)| (src_key(d.src), d.start) <= (src_key(p.src), at));
+                let found = next
+                    .checked_sub(1)
+                    .map(|i| &disk[i])
+                    .filter(|(d, _)| d.src == p.src && at < d.start + d.len);
+                if let Some((d, offset)) = found {
+                    let to = end.min(d.start + d.len);
+                    edits.push(false, offset + (at - d.start), to - at);
+                    at = to;
+                    continue;
+                }
+                let to = disk
+                    .get(next)
+                    .filter(|(d, _)| d.src == p.src)
+                    .map_or(end, |(d, _)| end.min(d.start));
+                if let Src::File(i) = p.src {
+                    if self.source(i).work_file {
+                        return Err(bad("すべて置換の結果を含むため一時保存できません"));
+                    }
+                    copied += to - at;
+                    if copied > COPY_LIMIT {
+                        return Err(bad("保存前に戻した内容が大きすぎるため一時保存できません"));
+                    }
+                }
+                edits.push_add(self.bytes(&Piece {
+                    start: at,
+                    len: to - at,
+                    ..p
+                }));
+                at = to;
+            }
+        }
+        Ok(edits)
     }
 
-    fn put_edits(
-        &self,
-        mut w: &mut impl Write,
-        (stamp, snap): (FileStamp, DocSnapshot),
-    ) -> io::Result<()> {
+    fn put_edits(&self, mut w: &mut impl Write, edits: &Edits) -> io::Result<()> {
         w.write_all(MAGIC)?;
-        put(&mut w, nanos(stamp.0))?;
-        put(&mut w, stamp.1)?;
+        put(&mut w, nanos(edits.stamp.0))?;
+        put(&mut w, edits.stamp.1)?;
         let label = self.encoding.label().as_bytes();
         put(&mut w, label.len() as u64)?;
         w.write_all(label)?;
@@ -85,14 +150,14 @@ impl HugeDoc {
         } else {
             b"L"
         })?;
-        put(&mut w, snap.pieces.len() as u64)?;
-        for p in &snap.pieces {
-            w.write_all(&[u8::from(matches!(p.src, Src::Add(_)))])?;
-            put(&mut w, p.start)?;
-            put(&mut w, p.len)?;
+        put(&mut w, edits.pieces.len() as u64)?;
+        for &(is_add, start, len) in &edits.pieces {
+            w.write_all(&[u8::from(is_add)])?;
+            put(&mut w, start)?;
+            put(&mut w, len)?;
         }
-        put(&mut w, snap.add.len() as u64)?;
-        w.write_all(&snap.add)
+        put(&mut w, edits.add.len() as u64)?;
+        w.write_all(&edits.add)
     }
 
     /// 元ファイルを開き直し、一時保存した編集内容を当て直す（Undo 1 回で元ファイルの内容に戻る）。
@@ -177,6 +242,7 @@ impl HugeDoc {
             pos: 0,
             old,
             new: pieces,
+            reencode: None,
         });
         doc.snapshot();
         doc.resolve_pending();
