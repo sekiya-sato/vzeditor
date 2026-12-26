@@ -217,6 +217,8 @@ pub struct HugeDoc {
     undo: VecDeque<(u64, Vec<Change>)>,
     redo: Vec<(u64, Vec<Change>)>,
     next_rev: u64,
+    /// 履歴の最も古いまとまりの直前の番号（上限を超えて捨てたまとまり。捨てていなければ 0 = 開いた時点）
+    base_rev: u64,
     /// 保存した（開いた）時点のまとまりの番号
     saved_rev: u64,
     last_insert: Option<InsertCache>,
@@ -281,6 +283,7 @@ impl HugeDoc {
             undo: VecDeque::new(),
             redo: Vec::new(),
             next_rev: 1,
+            base_rev: 0,
             saved_rev: 0,
             last_insert: None,
             group: false,
@@ -873,7 +876,10 @@ impl HugeDoc {
         self.next_rev += 1;
         self.undo.push_back((id, std::mem::take(&mut self.current)));
         if self.undo.len() > MAX_UNDO {
-            self.undo.pop_front();
+            if let Some((id, _)) = self.undo.pop_front() {
+                // 捨てた変更は残ったままなので、戻し切っても開いた時点とはみなさない
+                self.base_rev = id;
+            }
         }
         self.redo.clear();
         self.release_unused_sources();
@@ -943,7 +949,7 @@ impl HugeDoc {
         if !self.current.is_empty() {
             return u64::MAX;
         }
-        self.undo.back().map_or(0, |(id, _)| *id)
+        self.undo.back().map_or(self.base_rev, |(id, _)| *id)
     }
 
     /// 保存した（開いた）時点から変わっているか。
@@ -1095,7 +1101,10 @@ impl HugeDoc {
 
     /// 今の内容を表すまとまりの番号（開いている変更は閉じる）。保存の開始時に覚えておく。
     pub fn current_rev(&mut self) -> u64 {
+        // グループ中でも、保存した時点とその後の変更を区別できるよう、ここで一度閉じる
+        let group = std::mem::replace(&mut self.group, false);
         self.snapshot();
+        self.group = group;
         self.top_rev()
     }
 

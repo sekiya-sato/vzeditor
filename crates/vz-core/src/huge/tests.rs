@@ -642,3 +642,42 @@ fn test_edits_after_saving_replace_result() {
     back.wait_index();
     assert_eq!(back.line_text(0), "new x dog");
 }
+
+/// 履歴の上限を超えて編集すると、Undo で戻し切っても開いた時点には戻らないので、未保存のままにする
+#[test]
+fn undo_beyond_the_limit_stays_modified() {
+    let dir = TempDir::new("undo_limit");
+    let path = dir.0.join("a.txt");
+    std::fs::write(&path, "abc\n").unwrap();
+    let mut doc = HugeDoc::open(&path).unwrap();
+    doc.wait_index();
+    for _ in 0..MAX_UNDO {
+        doc.insert(0, "x").unwrap();
+        doc.snapshot();
+    }
+    while doc.undo().is_some() {}
+    assert!(!doc.is_modified());
+    while doc.redo().is_some() {}
+    doc.insert(0, "y").unwrap();
+    while doc.undo().is_some() {}
+    assert_eq!(doc.read(0, doc.len()).as_ref(), b"xabc\n");
+    assert!(doc.is_modified());
+}
+
+/// Undo グループの途中で保存しても、その後の変更は未保存とみなす
+#[test]
+fn edits_after_saving_inside_a_group_are_modified() {
+    let dir = TempDir::new("group_save");
+    let path = dir.0.join("a.txt");
+    std::fs::write(&path, "abc\n").unwrap();
+    let mut buf = crate::buffer::TextBuffer::open_huge(&path).unwrap();
+    buf.huge_mut().unwrap().wait_index();
+    buf.begin_undo_group();
+    buf.insert_text("X");
+    buf.save_to_path(&path).unwrap();
+    assert!(!buf.dirty);
+    buf.insert_text("Y");
+    assert!(buf.dirty);
+    buf.end_undo_group();
+    assert!(buf.dirty && buf.huge().unwrap().is_modified());
+}
