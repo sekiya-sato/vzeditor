@@ -2,8 +2,11 @@
 
 use super::*;
 use std::sync::mpsc::{self, TryRecvError};
+use std::time::{Duration, Instant};
 use vz_core::grep::{self, GrepOptions, GrepOutput, GrepResults};
-use vz_core::search::{MultilineHighlights, SearchOptions, SearchPattern, TextRange};
+use vz_core::search::{
+    LineCounter, MatchIndex, MultilineHighlights, SearchOptions, SearchPattern, TextRange,
+};
 
 pub(super) const HISTORY_HINT: &str = "入力欄を空にして ↑ で履歴を表示し、↓ で空欄まで戻ります";
 
@@ -65,6 +68,25 @@ impl Drop for GrepJob {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
+}
+
+/// 行単位の検索の件数。描画のたびに少しずつ数える。
+struct CountJob {
+    tab_id: usize,
+    revision: u64,
+    counter: LineCounter,
+    done: bool,
+    /// 編集の直後に数え終わらなければ、編集が落ち着くこの時刻まで続きを待つ
+    resume_at: Option<Instant>,
+}
+
+/// 選択中の一致が何件目か。選択か本文が変わったときだけ求め直す。
+#[derive(PartialEq)]
+struct HitPosition {
+    tab_id: usize,
+    revision: u64,
+    selection: Option<TextRange>,
+    number: Option<usize>,
 }
 
 /// 置換ダイアログを開いたときの選択範囲。検索や 1 件ずつの置換で選択が動いても、
@@ -158,7 +180,7 @@ pub(super) struct SearchState {
     message: String,
     pub(super) query: String,
     query_history: InputHistory,
-    options: SearchOptions,
+    pub(super) options: SearchOptions,
     wrap: bool,
     show_miss: bool,
     auto_close: bool,
@@ -181,7 +203,11 @@ pub(super) struct SearchState {
     display_row: bool,
     /// 最後に実行した検索の条件。一致箇所を画面でハイライトする。
     highlight: Option<SearchPattern>,
+    /// `highlight` を作った入力（ダイアログで条件を変えた後は件数を出さない）
+    highlight_input: (String, SearchOptions),
     multiline_job: Option<HighlightJob>,
+    count_job: Option<CountJob>,
+    hit_position: Option<HitPosition>,
     highlight_enabled: bool,
 }
 
@@ -216,7 +242,10 @@ impl Default for SearchState {
             line: String::new(),
             display_row: false,
             highlight: None,
+            highlight_input: Default::default(),
             multiline_job: None,
+            count_job: None,
+            hit_position: None,
             highlight_enabled: true,
         }
     }
@@ -253,13 +282,14 @@ impl SearchState {
         });
         if !same {
             self.multiline_job = None;
+            self.count_job = None;
+            self.hit_position = None;
         }
+        self.highlight_input = (self.query.clone(), self.options);
         self.highlight = Some(pattern.clone());
     }
 
     pub(super) fn poll_multiline_highlight(&mut self, ctx: &egui::Context, slot: &BufferSlot) {
-        use std::time::{Duration, Instant};
-
         let Some(pattern) = self.highlight.as_ref().filter(|pattern| {
             self.highlight_enabled && pattern.is_multiline() && !slot.buffer.is_huge()
         }) else {
@@ -325,9 +355,131 @@ impl SearchState {
         }
     }
 
+    /// 一致件数を数え、選択中の一致が何件目かを求める。大きな文書は数フレームに分ける。
+    /// 複数行の検索は `poll_multiline_highlight` の結果を使う。巨大ファイルは数えない。
+    pub(super) fn poll_match_count(&mut self, ctx: &egui::Context, slot: &BufferSlot) {
+        const SLICE: Duration = Duration::from_millis(3);
+        // 編集した直後の 1 回分。小さな文書はこの中で終わり、大きな文書の入力を遅くしない
+        const EDIT_SLICE: Duration = Duration::from_micros(300);
+        const EDIT_DELAY: Duration = Duration::from_millis(150);
+
+        let buf = &slot.buffer;
+        let Some(pattern) = self
+            .highlight
+            .as_ref()
+            .filter(|_| self.highlight_enabled && !buf.is_huge())
+        else {
+            self.count_job = None;
+            self.hit_position = None;
+            return;
+        };
+        if pattern.is_multiline() {
+            self.count_job = None;
+        } else {
+            let stale = self
+                .count_job
+                .take_if(|job| job.tab_id != slot.tab_id || job.revision != buf.revision);
+            let edited = stale.is_some_and(|job| job.tab_id == slot.tab_id);
+            let job = self.count_job.get_or_insert_with(|| CountJob {
+                tab_id: slot.tab_id,
+                revision: buf.revision,
+                counter: LineCounter::default(),
+                done: false,
+                resume_at: None,
+            });
+            let now = Instant::now();
+            if let Some(at) = job.resume_at.filter(|&at| now < at) {
+                ctx.request_repaint_after(at - now);
+            } else if !job.done {
+                job.resume_at = None;
+                let slice = if edited { EDIT_SLICE } else { SLICE };
+                job.done = job.counter.advance(pattern, buf.text_lines(), now + slice);
+                if !job.done && edited {
+                    job.resume_at = Some(now + EDIT_DELAY);
+                    ctx.request_repaint_after(EDIT_DELAY);
+                } else if !job.done {
+                    ctx.request_repaint();
+                }
+            }
+        }
+        if self.match_index(slot).is_none() {
+            self.hit_position = None;
+            return;
+        }
+        // 空一致は、選択の起点がカーソルと同じ位置にある
+        let cursor = buf.cursor_pos();
+        let selection = buf
+            .selection_range()
+            .or_else(|| (buf.anchor == Some(cursor)).then_some((cursor, cursor)));
+        if self.hit_position.as_ref().is_some_and(|last| {
+            last.tab_id == slot.tab_id
+                && last.revision == buf.revision
+                && last.selection == selection
+        }) {
+            return;
+        }
+        let number = selection.and_then(|(start, end)| {
+            let pattern = self.highlight.as_ref()?;
+            if pattern.is_multiline() {
+                return self
+                    .multiline_highlights(slot)?
+                    .hit_number(pattern, buf, (start, end));
+            }
+            if start.0 != end.0 {
+                return None;
+            }
+            let line = buf.line(start.0);
+            let range = char_to_byte_idx(&line, start.1)..char_to_byte_idx(&line, end.1);
+            self.count_job
+                .as_ref()?
+                .counter
+                .hit_number(pattern, start.0, &line, range)
+        });
+        self.hit_position = Some(HitPosition {
+            tab_id: slot.tab_id,
+            revision: buf.revision,
+            selection,
+            number,
+        });
+    }
+
+    /// 数え終えた一致の索引。表示がオフ・数えている途中・巨大ファイルでは None。
+    fn match_index(&self, slot: &BufferSlot) -> Option<&MatchIndex> {
+        if self.highlight()?.is_multiline() {
+            return self.multiline_highlights(slot).map(|h| h.index());
+        }
+        self.count_job
+            .as_ref()
+            .filter(|job| {
+                job.done && job.tab_id == slot.tab_id && job.revision == slot.buffer.revision
+            })
+            .map(|job| job.counter.index())
+    }
+
+    /// 「一致 3/12件」のような表示。検索していない・表示がオフなら None。
+    pub(super) fn match_count_text(&self, slot: &BufferSlot) -> Option<String> {
+        self.highlight()?;
+        if slot.buffer.is_huge() || slot.markdown.visible {
+            return None;
+        }
+        let Some(index) = self.match_index(slot) else {
+            return Some("一致 集計中".into());
+        };
+        let number = self
+            .hit_position
+            .as_ref()
+            .filter(|p| p.tab_id == slot.tab_id && p.revision == slot.buffer.revision)
+            .and_then(|p| p.number);
+        Some(match number {
+            Some(n) => format!("一致 {n}/{}件", index.total()),
+            None => format!("一致 {}件", index.total()),
+        })
+    }
+
     fn render(
         &mut self,
         ctx: &egui::Context,
+        match_count: Option<String>,
         has_selection: bool,
         can_mark: bool,
         current_dir: &Path,
@@ -548,6 +700,14 @@ impl SearchState {
                     });
                 if !self.message.is_empty() {
                     ui.label(&self.message);
+                }
+                // 条件を変えたら、次に検索するまで前の条件の件数は出さない
+                if let Some(text) = match_count.filter(|_| {
+                    matches!(dialog, SearchDialog::Find | SearchDialog::Replace)
+                        && self.highlight_input.0 == self.query
+                        && self.highlight_input.1 == self.options
+                }) {
+                    ui.label(egui::RichText::new(text).color(TEXT_AMBER));
                 }
                 // 最下段のボタンとダイアログ下端の間に少し余裕を持たせる
                 ui.add_space(10.0);
@@ -1330,10 +1490,15 @@ impl VzEditorApp {
             .as_ref()
             .is_some_and(|(rev, _)| *rev == self.cur_buf().revision);
         let current_dir = self.grep_current_dir().to_path_buf();
-        if let Some(action) =
-            self.search
-                .render(ctx, has_selection, can_mark, &current_dir, &self.history)
-        {
+        let match_count = self.search.match_count_text(self.cur_slot());
+        if let Some(action) = self.search.render(
+            ctx,
+            match_count,
+            has_selection,
+            can_mark,
+            &current_dir,
+            &self.history,
+        ) {
             self.search.message.clear();
             if let Err(message) = self.perform_search_action(ctx, action) {
                 self.search.message = message;
@@ -1470,6 +1635,83 @@ mod tests {
         assert!(app.search.multiline_highlights(&other).is_none());
         app.cur_buf_mut().insert_text("x");
         assert!(app.search.multiline_highlights(app.cur_slot()).is_none());
+    }
+
+    fn count_text(app: &mut VzEditorApp) -> Option<String> {
+        let ctx = egui::Context::default();
+        let slot = &app.buffers[app.active_buf];
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.search.poll_multiline_highlight(&ctx, slot);
+            app.search.poll_match_count(&ctx, slot);
+            let text = app.search.match_count_text(slot);
+            if text.as_deref() != Some("一致 集計中") || Instant::now() > deadline {
+                return text;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn match_count_follows_selection_edits_and_highlight_switch() {
+        for multiline in [false, true] {
+            let mut app = app_with_text("猫 猫\n犬\nx猫");
+            assert_eq!(count_text(&mut app), None);
+            app.search.query = "猫".into();
+            app.search.options.multiline = multiline;
+            app.repeat_search(false);
+            assert_eq!(count_text(&mut app).as_deref(), Some("一致 1/3件"));
+            app.repeat_search(false);
+            app.repeat_search(false);
+            assert_eq!(count_text(&mut app).as_deref(), Some("一致 3/3件"));
+            // 一致でない選択では何件目かを出さない
+            app.cur_buf_mut().select_range((0, 0), (0, 2));
+            assert_eq!(count_text(&mut app).as_deref(), Some("一致 3件"));
+            app.cur_buf_mut().insert_text("猫猫猫");
+            assert_eq!(count_text(&mut app).as_deref(), Some("一致 5件"));
+            app.toggle_search_highlight();
+            assert_eq!(count_text(&mut app), None);
+            app.toggle_search_highlight();
+            app.search.query = "無い語".into();
+            app.repeat_search(false);
+            assert_eq!(count_text(&mut app).as_deref(), Some("一致 0件"));
+        }
+        // 改行をまたぐ一致と空一致
+        let mut app = app_with_text("a\nb\na\nb");
+        app.search.options.multiline = true;
+        app.search.query = "a\nb".into();
+        app.repeat_search(false);
+        app.repeat_search(false);
+        assert_eq!(count_text(&mut app).as_deref(), Some("一致 2/2件"));
+        app.search.options.regex = true;
+        app.search.query = "$".into();
+        app.cur_buf_mut().set_cursor(3, 0);
+        app.cur_buf_mut().clear_selection();
+        app.repeat_search(false);
+        assert_eq!(count_text(&mut app).as_deref(), Some("一致 4/4件"));
+    }
+
+    /// 大きな文書では、編集の直後に少しだけ数え、続きは編集が落ち着いてから数える
+    #[test]
+    fn match_count_waits_for_typing_in_large_text() {
+        let mut app = app_with_text("x");
+        app.buffers = vec![BufferSlot::new(TextBuffer::from_text(
+            &"猫 と 犬\n".repeat(400_000),
+        ))];
+        app.search.query = "猫".into();
+        app.repeat_search(false);
+        assert_eq!(count_text(&mut app).as_deref(), Some("一致 1/400000件"));
+        app.cur_buf_mut().insert_text("猫猫");
+        let ctx = egui::Context::default();
+        let slot = &app.buffers[app.active_buf];
+        app.search.poll_match_count(&ctx, slot);
+        let job = app.search.count_job.as_ref().unwrap();
+        assert!(!job.done && job.resume_at.is_some());
+        assert_eq!(
+            app.search.match_count_text(slot).as_deref(),
+            Some("一致 集計中")
+        );
+        assert_eq!(count_text(&mut app).as_deref(), Some("一致 400001件"));
     }
 
     #[test]

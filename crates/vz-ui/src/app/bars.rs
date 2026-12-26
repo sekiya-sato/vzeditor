@@ -96,9 +96,12 @@ impl VzEditorApp {
                             status_badge(ui, "RUN", TEXT_AMBER);
                         }
 
+                        let match_count = self.search.match_count_text(self.cur_slot());
                         // Status message (truncated so right-aligned controls never clip)
                         if !self.status_message.is_empty() {
-                            let right_reserve = 260.0_f32;
+                            // 一致件数を右側に出す分も空ける
+                            let right_reserve =
+                                260.0 + match_count.as_ref().map_or(0.0, |s| s.len() as f32 * 6.0 + 24.0);
                             let avail_msg_w = ui.available_width() - right_reserve;
                             if avail_msg_w > 48.0 {
                                 ui.add_space(8.0);
@@ -178,6 +181,16 @@ impl VzEditorApp {
                                                 .color(PREEDIT_FG),
                                         );
                                     });
+                            }
+
+                            if let Some(text) = match_count {
+                                ui.add_space(10.0);
+                                ui.label(
+                                    egui::RichText::new(text)
+                                        .font(FontId::monospace(13.0))
+                                        .color(TEXT_AMBER),
+                                )
+                                .on_hover_text("検索の一致（選択中の一致 / 全体の件数）");
                             }
                         });
                     }

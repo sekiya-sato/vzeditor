@@ -1,6 +1,6 @@
 //! 改行をまたぐ照合とハイライト。
 
-use super::{char_to_byte_idx, SearchPattern, TextBuffer, TextPos, TextRange};
+use super::{char_to_byte_idx, MatchIndex, SearchPattern, TextBuffer, TextPos, TextRange};
 use crate::buffer::LineBreak;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -199,15 +199,32 @@ impl SearchPattern {
 pub struct MultilineHighlights {
     starts: Vec<usize>,
     bits: Vec<u64>,
+    /// 一致の先頭のバイト（1 バイトにつき 1 ビット。空一致も含む）
+    hit_starts: Vec<u64>,
+    index: MatchIndex,
 }
 
 impl MultilineHighlights {
     pub fn build(pattern: &SearchPattern, text: &str, cancelled: &AtomicBool) -> Option<Self> {
         let mut bits = Vec::new();
+        let mut starts = Vec::new();
+        let mut hit_starts = Vec::new();
+        let mut index = MatchIndex::default();
+        let mut row = 0;
         for hit in pattern.regex.find_iter(text) {
             if cancelled.load(Ordering::Relaxed) {
                 return None;
             }
+            if starts.is_empty() {
+                starts = line_starts(text);
+                // 本文の末尾の空一致も入るよう 1 ビット多く取る
+                hit_starts.resize(text.len() / 64 + 1, 0);
+            }
+            while starts.get(row + 1).is_some_and(|&s| s <= hit.start()) {
+                row += 1;
+            }
+            index.push(row);
+            hit_starts[hit.start() / 64] |= 1u64 << (hit.start() % 64);
             if hit.is_empty() {
                 continue;
             }
@@ -230,13 +247,39 @@ impl MultilineHighlights {
             return None;
         }
         Some(Self {
-            starts: if bits.is_empty() {
-                Vec::new()
-            } else {
-                line_starts(text)
-            },
+            starts,
             bits,
+            hit_starts,
+            index,
         })
+    }
+
+    pub fn index(&self) -> &MatchIndex {
+        &self.index
+    }
+
+    /// 範囲がちょうど一致なら、先頭から何件目か（1 始まり）。`buf` は照合した本文と同じ版。
+    pub fn hit_number(
+        &self,
+        pattern: &SearchPattern,
+        buf: &TextBuffer,
+        range: TextRange,
+    ) -> Option<usize> {
+        let (row, col) = range.0;
+        let line_start = *self.starts.get(row)?;
+        let byte = line_start + char_to_byte_idx(&buf.line(row), col);
+        let is_start = |byte: usize| {
+            self.hit_starts
+                .get(byte / 64)
+                .is_some_and(|bits| bits & (1 << (byte % 64)) != 0)
+        };
+        // 一致の先頭でなければ、終端を調べる照合（本文の先まで探しうる）をしない
+        if !is_start(byte) {
+            return None;
+        }
+        pattern.replacement_for_range(buf, range, "")?;
+        let nth = (line_start..=byte).filter(|&b| is_start(b)).count();
+        Some(self.index.before_row(row)? + nth)
     }
 
     /// 表示行の一部に対応する、表示行の先頭からのバイト範囲を返す。

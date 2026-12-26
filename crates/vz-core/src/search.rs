@@ -1,7 +1,9 @@
 //! エディターと Grep で共有する検索・置換。
 
+mod count;
 mod multiline;
 
+pub use count::{LineCounter, MatchIndex};
 pub use multiline::{JoinedText, MultilineHighlights};
 
 use crate::buffer::{char_to_byte_idx, normalize_newlines, TextBuffer, TextPos};
@@ -9,7 +11,7 @@ use regex::{Regex, RegexBuilder};
 
 pub type TextRange = (TextPos, TextPos);
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct SearchOptions {
     pub case_sensitive: bool,
     pub whole_word: bool,

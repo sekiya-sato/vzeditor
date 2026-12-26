@@ -14,6 +14,8 @@ mod markdown_interaction;
 mod printing;
 mod project_mode;
 mod script_macros;
+#[path = "../../../benches/support/search_interaction.rs"]
+mod search_interaction;
 mod send_app;
 mod session_restore;
 mod terminal_browser;

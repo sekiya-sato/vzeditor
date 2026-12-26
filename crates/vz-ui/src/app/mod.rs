@@ -1189,6 +1189,9 @@ impl eframe::App for VzEditorApp {
         self.poll_huge_buffers(ctx);
         if let Some(slot) = self.buffers.get(self.active_buf) {
             self.search.poll_multiline_highlight(ctx, slot);
+            if self.mode == AppMode::Editor && !slot.markdown.visible {
+                self.search.poll_match_count(ctx, slot);
+            }
         }
 
         self.render_menu_bar(ctx);
