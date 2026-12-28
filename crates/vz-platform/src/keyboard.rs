@@ -17,6 +17,23 @@ pub fn alt_shift_held() -> Option<bool> {
     Some(key_down(VK_MENU) && key_down(VK_SHIFT))
 }
 
+/// 「^」が Shift なしで打てる独立したキーか（JIS 配列）。egui は「^」を知らず、
+/// US 配列の「=」と同じキーとして渡すため、配列で見分ける。
+#[cfg(windows)]
+pub fn has_caret_key() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VkKeyScanW, VK_OEM_7};
+    // SAFETY: 引数は文字コードだけで、ポインタを渡さない
+    let scan = unsafe { VkKeyScanW(u16::from(b'^')) };
+    // 上位バイトは修飾キー。0 なら Shift なしで打てる
+    scan == VK_OEM_7 as i16
+}
+
+/// Windows 以外では配列を調べない。
+#[cfg(not(windows))]
+pub fn has_caret_key() -> bool {
+    false
+}
+
 #[cfg(windows)]
 fn key_down(vk: u16) -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;

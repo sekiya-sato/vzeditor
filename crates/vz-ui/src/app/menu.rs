@@ -162,6 +162,13 @@ impl VzEditorApp {
             MenuAction::MoveLineEnd => self.execute_editor_action(EditorAction::MoveLineEnd),
             MenuAction::SortLines(desc) => self.sort_selected_lines(desc),
             MenuAction::TrimWhitespace(leading) => self.trim_line_whitespace(leading),
+            MenuAction::MoveLines(down) => self.move_selected_lines(down),
+            MenuAction::RemoveDuplicateLines => self.remove_duplicate_lines(),
+            MenuAction::TabsToSpaces => self.tabs_to_spaces(),
+            MenuAction::InsertDate => self.insert_now("%Y/%m/%d"),
+            MenuAction::InsertTime => self.insert_now("%H:%M:%S"),
+            MenuAction::CopyFilePath => self.copy_file_path(false),
+            MenuAction::CopyFileLocation => self.copy_file_path(true),
             MenuAction::ToggleSyntaxHighlight => {
                 self.syntax_highlight = !self.syntax_highlight;
                 self.save_settings();
@@ -183,6 +190,7 @@ impl VzEditorApp {
             MenuAction::RepeatSearch(up) => self.repeat_search(up),
             MenuAction::FindClipboard => self.find_clipboard_text(),
             MenuAction::GotoBracket => self.goto_matching_bracket(),
+            MenuAction::CenterCursorLine => self.center_cursor_line(),
             MenuAction::ToggleSearchHighlight => {
                 self.execute_editor_action(EditorAction::ToggleSearchHighlight);
             }

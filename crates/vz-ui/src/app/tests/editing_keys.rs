@@ -882,3 +882,110 @@ fn test_ctrl_arrows_scroll_wrapped_huge_files() {
     drop(app);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn test_line_edit_and_insert_keys() {
+    let ctx = egui::Context::default();
+    let mut app = make_sakura_app("one\ntwo\ntwo\n\tx\n");
+    let alt = egui::Modifiers::ALT;
+    let alt_shift = alt | egui::Modifiers::SHIFT;
+    let ctrl_alt = alt | mods(true, false);
+    let frame = |app: &mut VzEditorApp, m: egui::Modifiers, key: Key| {
+        let input = egui::RawInput {
+            modifiers: m,
+            // Alt と一緒に届く文字は本文に入れない
+            events: vec![key_with(key, m), Event::Text("…".into())],
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.handle_events(ctx));
+    };
+    app.cur_buf_mut().set_cursor(0, 1);
+    frame(&mut app, alt_shift, Key::ArrowDown);
+    assert_eq!(app.cur_buf().text_lines()[..2], ["two", "one"]);
+    assert_eq!(app.cur_buf().cursor_pos(), (1, 1));
+    frame(&mut app, alt_shift, Key::ArrowUp);
+    assert_eq!(app.cur_buf().text_lines()[..2], ["one", "two"]);
+    frame(&mut app, alt_shift, Key::ArrowUp);
+    assert_eq!(app.status_message, "これより上へは移動できません");
+
+    frame(&mut app, alt, Key::M);
+    assert!(app.status_message.contains("2 行以上"));
+    app.cur_buf_mut().select_all();
+    frame(&mut app, alt, Key::M);
+    assert_eq!(app.cur_buf().text_lines(), ["one", "two", "\tx", ""]);
+
+    app.cur_buf_mut().clear_selection();
+    app.cur_buf_mut().set_cursor(2, 1);
+    frame(&mut app, ctrl_alt, Key::F5);
+    assert_eq!(app.cur_buf().line(2), "    x");
+    assert_eq!(app.cur_buf().cursor_pos(), (2, 4));
+
+    app.cur_buf_mut().set_cursor(3, 0);
+    frame(&mut app, alt, Key::Semicolon);
+    let date = app.cur_buf().line(3).into_owned();
+    assert!(
+        chrono::NaiveDate::parse_from_str(&date, "%Y/%m/%d").is_ok(),
+        "{date}"
+    );
+    app.cur_buf_mut().select_line(3);
+    frame(&mut app, alt, Key::Colon);
+    let time = app.cur_buf().line(3).into_owned();
+    assert!(
+        chrono::NaiveTime::parse_from_str(&time, "%H:%M:%S").is_ok(),
+        "{time}"
+    );
+}
+
+#[test]
+fn test_copy_path_and_location_keys() {
+    let mut app = make_sakura_app("one\ntwo");
+    let ctrl = mods(true, false);
+    press(&mut app, Key::Backslash, ctrl);
+    assert_eq!(app.clipboard_out, None);
+    assert!(app.status_message.contains("無題"));
+
+    app.cur_buf_mut().file_path = Some(PathBuf::from(r"\\?\C:\work\a.txt"));
+    app.cur_buf_mut().set_cursor(1, 2);
+    press(&mut app, Key::Backslash, ctrl);
+    assert_eq!(app.clipboard_out.as_deref(), Some(r"C:\work\a.txt"));
+    press(&mut app, Key::Quote, ctrl);
+    assert_eq!(app.clipboard_out.as_deref(), Some(r"C:\work\a.txt:2:3"));
+
+    // 「=」のキーは、JIS 配列（「^」のキー）のときだけ位置のコピー
+    use crate::app::keys::is_copy_location_key;
+    assert!(is_copy_location_key(Key::Equals, || true));
+    assert!(!is_copy_location_key(Key::Equals, || false));
+    assert!(!is_copy_location_key(Key::Plus, || true));
+}
+
+#[test]
+fn test_ctrl_h_centers_cursor_line() {
+    let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let mut app = make_sakura_app(&text);
+    let ctx = egui::Context::default();
+    let render = |app: &mut VzEditorApp| {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.render_editor_canvas(ctx));
+    };
+    render(&mut app);
+    for wrap in [false, true] {
+        app.word_wrap = wrap;
+        app.cur_buf_mut().set_cursor(100, 0);
+        press(&mut app, Key::H, mods(true, false));
+        render(&mut app);
+        let line_h = f64::from(app.line_height);
+        let above = (100.0 * line_h - app.cur_slot().scroll_y) / line_h;
+        let half = app.last_visible_lines as f64 / 2.0;
+        assert!((above - half).abs() <= 1.0, "{above} / {half}");
+        assert!(!app.center_cursor_line);
+        // 先頭の行では、文書の先頭より上へは動かない
+        app.cur_buf_mut().set_cursor(0, 0);
+        press(&mut app, Key::H, mods(true, false));
+        render(&mut app);
+        assert_eq!(app.cur_slot().scroll_y, 0.0);
+    }
+    assert_eq!(app.cur_buf().line_count(), 201);
+}

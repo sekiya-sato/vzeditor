@@ -1,8 +1,8 @@
 //! テキスト編集と範囲選択。
 
 use super::{
-    char_to_byte_idx, classify_char, normalize_newlines, LineBreak, TextBuffer, TextPos,
-    CLIPBOARD_LIMIT,
+    char_to_byte_idx, classify_char, expand_tabs_for_display, normalize_newlines, LineBreak,
+    TextBuffer, TextPos, CLIPBOARD_LIMIT,
 };
 use crate::huge::EditError;
 
@@ -523,42 +523,170 @@ impl TextBuffer {
             None if current_line => (self.cursor_line, self.cursor_line, None, false),
             None => return false,
         };
-        let range_end = (last, self.line_char_len(last));
-        if self.huge.is_some() {
-            if !self.check_huge_lines_readable(first, last) {
-                return true;
-            }
-            let text = self.text_in_range((first, 0), range_end);
-            if (last > first || range_end.1 > 0) && text.is_empty() {
-                self.error = Some("選択範囲が大きすぎます".to_string());
-                return true;
-            }
-            let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-            edit(&mut lines);
-            let new_text = lines.join("\n");
-            if new_text != text && self.huge_replace((first, 0), range_end, &new_text, false) {
-                let len = lines.last().map_or(0, |l| l.chars().count());
-                if selected {
-                    self.select_range((first, 0), keep_end.unwrap_or((last, len)));
-                }
-            }
-            return true;
-        }
-        let mut lines = self.lines[first..=last].to_vec();
-        edit(&mut lines);
-        if lines[..] != self.lines[first..=last] {
-            self.edit_lines(first..last + 1, |buf| {
-                for (dst, src) in buf.lines[first..=last].iter_mut().zip(lines) {
-                    *dst = src;
-                }
-                buf.mark_edited();
-            });
-        }
-        if selected {
+        let huge = self.huge.is_some();
+        // 巨大ファイルは、書き換えなかったときは選択を変えない
+        let rewritten = self.rewrite_lines(first, last, edit);
+        if selected && (rewritten || !huge) {
             let new_end = keep_end.unwrap_or((last, self.line_char_len(last)));
             self.select_range((first, 0), new_end);
         }
         true
+    }
+
+    /// 行 first..=last を edit で書き換え、1 回の操作として履歴に残す。edit は行の数を変えない
+    /// （各行の改行は元の位置に残る）。内容が変わったら true。できなければ理由を `error` に入れる。
+    fn rewrite_lines(
+        &mut self,
+        first: usize,
+        last: usize,
+        edit: impl FnOnce(&mut [String]),
+    ) -> bool {
+        if self.huge.is_some() {
+            let Some(text) = self.huge_lines_text(first, last) else {
+                return false;
+            };
+            let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+            edit(&mut lines);
+            let new_text = lines.join("\n");
+            let end = (last, self.line_char_len(last));
+            return new_text != text && self.huge_replace((first, 0), end, &new_text, false);
+        }
+        let mut lines = self.lines[first..=last].to_vec();
+        edit(&mut lines);
+        if lines[..] == self.lines[first..=last] {
+            return false;
+        }
+        self.edit_lines(first..last + 1, |buf| {
+            for (dst, src) in buf.lines[first..=last].iter_mut().zip(lines) {
+                *dst = src;
+            }
+            buf.mark_edited();
+        });
+        true
+    }
+
+    /// 巨大ファイルの行 first..=last の文字列。書き直せない範囲なら理由を `error` に入れて None。
+    fn huge_lines_text(&mut self, first: usize, last: usize) -> Option<String> {
+        if !self.check_huge_lines_readable(first, last) {
+            return None;
+        }
+        let end = (last, self.line_char_len(last));
+        let text = self.text_in_range((first, 0), end);
+        if (last > first || end.1 > 0) && text.is_empty() {
+            self.error = Some("選択範囲が大きすぎます".to_string());
+            return None;
+        }
+        Some(text)
+    }
+
+    /// 選択範囲にかかる行（選択が無ければ現在行）を 1 行下（down でなければ上）へ移す。
+    /// カーソルと選択は行と一緒に動かす。文書の端で動かせなければ false。
+    pub fn move_selected_lines(&mut self, down: bool) -> bool {
+        let (first, last) = match self.selected_line_span() {
+            Some((first, last, _)) => (first, last),
+            None => (self.cursor_line, self.cursor_line),
+        };
+        let count = self.line_count();
+        if (down && last + 1 >= count) || (!down && first == 0) {
+            return false;
+        }
+        let cursor = self.cursor_pos();
+        let anchor = self.anchor.map(|pos| self.clamp_pos(pos));
+        if down {
+            self.rewrite_lines(first, last + 1, |lines| lines.rotate_right(1));
+        } else {
+            self.rewrite_lines(first - 1, last, |lines| lines.rotate_left(1));
+        }
+        if self.error.is_some() {
+            return true;
+        }
+        let shift = |(line, col): TextPos| {
+            if !down {
+                (line - 1, col)
+            } else if line + 1 < count {
+                (line + 1, col)
+            } else {
+                // 選択の終点が次の行の行頭で、その行が文書の最後へ来た
+                (count - 1, usize::MAX)
+            }
+        };
+        let (line, col) = shift(cursor);
+        self.set_cursor(line, col);
+        self.anchor = anchor.map(|pos| self.clamp_pos(shift(pos)));
+        true
+    }
+
+    /// 選択範囲にかかる行のうち、すぐ上の行と同じ内容の行を除く。除いた行数を返す。
+    /// 2 行以上の選択が無ければ None。できなければ理由を `error` に入れて 0 を返す。
+    pub fn remove_duplicate_lines(&mut self) -> Option<usize> {
+        let (first, last, keep_end) = self.selected_line_span().filter(|span| span.1 > span.0)?;
+        let removed = if self.huge.is_some() {
+            let Some(text) = self.huge_lines_text(first, last) else {
+                return Some(0);
+            };
+            let mut lines: Vec<&str> = text.split('\n').collect();
+            let before = lines.len();
+            lines.dedup();
+            let removed = before - lines.len();
+            let end = (last, self.line_char_len(last));
+            if removed == 0 || !self.huge_replace((first, 0), end, &lines.join("\n"), false) {
+                return Some(0);
+            }
+            removed
+        } else {
+            let mut lines = Vec::new();
+            let mut breaks = Vec::new();
+            for i in first..=last {
+                if i == first || self.lines[i] != self.lines[i - 1] {
+                    lines.push(self.lines[i].clone());
+                    breaks.push(self.breaks[i]);
+                }
+            }
+            let removed = last + 1 - first - lines.len();
+            if removed == 0 {
+                return Some(0);
+            }
+            self.edit_lines(first..last + 1, |buf| {
+                buf.anchor = None;
+                buf.lines.splice(first..=last, lines);
+                buf.breaks.splice(first..=last, breaks);
+                // 行が減るので、カーソルは残った行に置く
+                buf.cursor_line = first;
+                buf.cursor_col = 0;
+                buf.mark_edited();
+            });
+            removed
+        };
+        let last = last - removed;
+        let end = match keep_end {
+            Some(_) => (last + 1, 0),
+            None => (last, self.line_char_len(last)),
+        };
+        self.select_range((first, 0), end);
+        Some(removed)
+    }
+
+    /// 選択範囲にかかる行（選択が無ければ現在行）の TAB を、画面の表示と同じ空白 4 つに変える。
+    pub fn tabs_to_spaces(&mut self) {
+        let had_selection = self.has_selection();
+        let (line, col) = self.cursor_pos();
+        let tabs = if had_selection {
+            0
+        } else {
+            let before = self.text_in_range((line, 0), (line, col));
+            before.matches('\t').count()
+        };
+        let revision = self.revision;
+        self.rewrite_selected_lines(true, |lines| {
+            for line in lines {
+                if line.contains('\t') {
+                    *line = expand_tabs_for_display(line);
+                }
+            }
+        });
+        if !had_selection && self.revision != revision {
+            self.set_cursor(line, col + tabs * 3);
+        }
     }
 
     /// 巨大ファイルの行 first..=last を文字列にして書き直しても、文字が失われないか。

@@ -268,6 +268,7 @@ impl VzEditorApp {
     ///
     /// - Alt+T / Alt+↑ / Alt+↓ / Alt+0: 最前面固定・背景の不透明度
     /// - Alt+Shift+「+」 / Alt+Shift+「-」 / Alt+Shift+0: 文字の不透明度
+    /// - Alt+Shift+↑↓・Alt+M・Alt+;・Alt+:・Ctrl+Alt+F5 など: 行の編集と挿入（エディター画面だけ）
     ///
     /// 「+」「-」は配列差（US: `=+` / JIS: `;+`、Shift+「-」が `=` になる JIS）を吸収するため
     /// 物理キーを優先して判定する。既存の Ctrl+± / Ctrl+0（フォントサイズ）は Alt 併用時に
@@ -308,6 +309,11 @@ impl VzEditorApp {
                                     | MenuAction::FileProperties
                                     | MenuAction::SortLines(_)
                                     | MenuAction::TrimWhitespace(_)
+                                    | MenuAction::MoveLines(_)
+                                    | MenuAction::RemoveDuplicateLines
+                                    | MenuAction::TabsToSpaces
+                                    | MenuAction::InsertDate
+                                    | MenuAction::InsertTime
                                     | MenuAction::ToggleMarkdownView
                                     | MenuAction::ToggleSyntaxHighlight
                                     | MenuAction::OpenTortoiseGitSync

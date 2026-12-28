@@ -305,6 +305,7 @@ impl VzEditorApp {
                 0.0
             };
             let need = self.need_scroll_to_cursor;
+            let center = self.center_cursor_line;
             let line_height = self.line_height;
             let idx = self.active_buf;
             let BufferSlot {
@@ -334,7 +335,9 @@ impl VzEditorApp {
             if need {
                 let (cseg, _) = cache.seg_of_col(buffer, cols, cursor_line, cursor_col);
                 let cur = (cursor_line, cseg);
-                if cur < top {
+                if center {
+                    top = cache.back(buffer, cols, cur, visible_rows.saturating_sub(1) / 2);
+                } else if cur < top {
                     top = cur;
                 } else {
                     let rows = cache.rows_from(buffer, cols, top, visible_rows.saturating_sub(1));
@@ -517,7 +520,9 @@ impl VzEditorApp {
         // Auto-scroll to keep cursor inside viewport
         let cursor_px_y = cursor_row as f64 * line_h;
         if self.need_scroll_to_cursor {
-            if cursor_px_y < scroll_y {
+            if self.center_cursor_line {
+                scroll_y = cursor_px_y + (line_h - f64::from(viewport_h)) / 2.0;
+            } else if cursor_px_y < scroll_y {
                 scroll_y = cursor_px_y;
             } else if cursor_px_y + line_h > scroll_y + f64::from(viewport_h) {
                 scroll_y = cursor_px_y + line_h - f64::from(viewport_h);
@@ -532,6 +537,7 @@ impl VzEditorApp {
                 scroll_x = (caret_end_x - viewport_w).max(0.0);
             }
             self.need_scroll_to_cursor = false;
+            self.center_cursor_line = false;
         }
 
         let total_content_h = (total_rows as f64 + 2.0) * line_h;

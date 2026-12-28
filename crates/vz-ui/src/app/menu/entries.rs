@@ -84,6 +84,18 @@ impl VzEditorApp {
                     enabled: in_editor && self.cur_buf().file_path.is_some(),
                 },
                 MenuEntry::Item {
+                    label: "フルパスをコピー",
+                    shortcut: "Ctrl+\\",
+                    action: MenuAction::CopyFilePath,
+                    enabled: in_editor && self.cur_buf().file_path.is_some(),
+                },
+                MenuEntry::Item {
+                    label: "フルパスとカーソル位置をコピー",
+                    shortcut: "Ctrl+^",
+                    action: MenuAction::CopyFileLocation,
+                    enabled: in_editor && self.cur_buf().file_path.is_some(),
+                },
+                MenuEntry::Item {
                     label: "Markdown を HTML へ書き出し...",
                     shortcut: "",
                     action: MenuAction::ExportHtml,
@@ -239,6 +251,48 @@ impl VzEditorApp {
                     action: MenuAction::TrimWhitespace(false),
                     enabled: can_edit,
                 },
+                MenuEntry::Submenu {
+                    label: "行の編集・挿入",
+                    items: vec![
+                        MenuEntry::Item {
+                            label: "行を上へ移動",
+                            shortcut: "Alt+Shift+↑",
+                            action: MenuAction::MoveLines(false),
+                            enabled: can_edit,
+                        },
+                        MenuEntry::Item {
+                            label: "行を下へ移動",
+                            shortcut: "Alt+Shift+↓",
+                            action: MenuAction::MoveLines(true),
+                            enabled: can_edit,
+                        },
+                        MenuEntry::Item {
+                            label: "連続する重複行を削除",
+                            shortcut: "Alt+M",
+                            action: MenuAction::RemoveDuplicateLines,
+                            enabled: can_edit && self.cur_buf().selection_spans_lines(),
+                        },
+                        MenuEntry::Item {
+                            label: "TAB を空白に変換",
+                            shortcut: "Ctrl+Alt+F5",
+                            action: MenuAction::TabsToSpaces,
+                            enabled: can_edit,
+                        },
+                        MenuEntry::Separator,
+                        MenuEntry::Item {
+                            label: "日付を挿入",
+                            shortcut: "Alt+;",
+                            action: MenuAction::InsertDate,
+                            enabled: can_edit,
+                        },
+                        MenuEntry::Item {
+                            label: "時刻を挿入",
+                            shortcut: "Alt+:",
+                            action: MenuAction::InsertTime,
+                            enabled: can_edit,
+                        },
+                    ],
+                },
                 MenuEntry::Separator,
                 MenuEntry::Item {
                     label: if self.syntax_highlight {
@@ -355,6 +409,12 @@ impl VzEditorApp {
                     label: "対括弧へ移動",
                     shortcut: "Ctrl+[ / Ctrl+]",
                     action: MenuAction::GotoBracket,
+                    enabled: can_edit,
+                },
+                MenuEntry::Item {
+                    label: "カーソル行を画面の中央へ",
+                    shortcut: "Ctrl+H",
+                    action: MenuAction::CenterCursorLine,
                     enabled: can_edit,
                 },
             ],

@@ -53,6 +53,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         font_size: DEFAULT_FONT_SIZE,
         line_height: calc_line_height(DEFAULT_FONT_SIZE),
         need_scroll_to_cursor: false,
+        center_cursor_line: false,
         last_visible_lines: 24,
         last_filer_visible_rows: 20,
         open_menu: None,

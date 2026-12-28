@@ -1119,6 +1119,31 @@ mod tests {
         assert!(buf.trim_line_whitespace(true));
         assert_eq!(buf.line(0), "ghi");
         assert!(buf.undo() && buf.undo() && buf.undo() && buf.undo());
+        // 行の移動・重複行の削除・TAB の変換
+        buf.set_cursor(0, 2);
+        assert!(buf.move_selected_lines(true));
+        assert_eq!(
+            (buf.line(0), buf.line(1)),
+            ("  def".into(), "abcxyz".into())
+        );
+        assert_eq!(buf.cursor_pos(), (1, 2));
+        assert!(buf.move_selected_lines(true));
+        assert_eq!(buf.line(2), "abcxyz");
+        assert!(!buf.move_selected_lines(true));
+        buf.duplicate_line();
+        buf.select_range((1, 0), (3, 3));
+        assert_eq!(buf.remove_duplicate_lines(), Some(1));
+        assert_eq!(buf.line_count(), 3);
+        assert_eq!(buf.selection_range(), Some(((1, 0), (2, 6))));
+        buf.set_cursor(0, 0);
+        buf.clear_selection();
+        buf.insert_text("\t");
+        buf.tabs_to_spaces();
+        assert_eq!(buf.line(0), "      def");
+        assert_eq!(buf.cursor_pos(), (0, 4));
+        for _ in 0..6 {
+            assert!(buf.undo());
+        }
         assert_eq!(buf.line(0), "abcxyz");
         assert_eq!(buf.line(1), "  def");
         // Shift_JIS ではない文字コードなので、絵文字も入る
@@ -1534,5 +1559,66 @@ mod tests {
         assert_eq!(buf.lines, vec!["a b", "c", "d"]);
         buf.undo();
         assert_eq!(buf.lines, vec!["a b", "  c", " d"]);
+    }
+
+    #[test]
+    fn test_move_selected_lines() {
+        let mut buf = TextBuffer::from_text("a\r\nb\nc\nd");
+        // 選択なしは現在行。改行は元の位置に残る
+        buf.set_cursor(0, 1);
+        assert!(!buf.move_selected_lines(false));
+        assert!(buf.move_selected_lines(true));
+        assert_eq!(buf.lines, vec!["b", "a", "c", "d"]);
+        assert_eq!(buf.cursor_pos(), (1, 1));
+        assert!(buf.breaks[0] == LineBreak::CrLf);
+        assert!(buf.undo());
+        assert_eq!(buf.lines, vec!["a", "b", "c", "d"]);
+        assert!(!buf.dirty);
+
+        // 終点が行頭の行は動かさない。最後まで動かすと選択は末尾まで
+        buf.select_range((1, 0), (3, 0));
+        assert!(buf.move_selected_lines(true));
+        assert_eq!(buf.lines, vec!["a", "d", "b", "c"]);
+        assert_eq!(buf.selection_range(), Some(((2, 0), (3, 1))));
+        assert!(!buf.move_selected_lines(true));
+        assert!(buf.move_selected_lines(false));
+        assert!(buf.move_selected_lines(false));
+        assert_eq!(buf.lines, vec!["b", "c", "a", "d"]);
+        assert_eq!(buf.selection_range(), Some(((0, 0), (1, 1))));
+    }
+
+    #[test]
+    fn test_remove_duplicate_lines() {
+        let mut buf = TextBuffer::from_text("a\na\nb\na\na");
+        assert_eq!(buf.remove_duplicate_lines(), None);
+        buf.select_range((1, 0), (3, 0));
+        assert_eq!(buf.remove_duplicate_lines(), Some(0));
+        assert!(!buf.dirty);
+        buf.select_range((0, 0), (3, 0));
+        assert_eq!(buf.remove_duplicate_lines(), Some(1));
+        assert_eq!(buf.lines, vec!["a", "b", "a", "a"]);
+        assert_eq!(buf.selection_range(), Some(((0, 0), (2, 0))));
+        buf.select_all();
+        assert_eq!(buf.remove_duplicate_lines(), Some(1));
+        assert_eq!(buf.lines, vec!["a", "b", "a"]);
+        assert_eq!(buf.selection_range(), Some(((0, 0), (2, 1))));
+        assert!(buf.undo() && buf.undo());
+        assert_eq!(buf.lines, vec!["a", "a", "b", "a", "a"]);
+        assert!(buf.redo());
+        assert_eq!(buf.lines, vec!["a", "b", "a", "a"]);
+    }
+
+    #[test]
+    fn test_tabs_to_spaces() {
+        let mut buf = TextBuffer::from_text("\ta\tb\n\tc\n\td");
+        buf.set_cursor(0, 2);
+        buf.tabs_to_spaces();
+        assert_eq!(buf.lines, vec!["    a    b", "\tc", "\td"]);
+        assert_eq!(buf.cursor_pos(), (0, 5));
+        buf.select_range((1, 1), (2, 1));
+        buf.tabs_to_spaces();
+        assert_eq!(buf.lines, vec!["    a    b", "    c", "    d"]);
+        assert!(buf.undo() && buf.undo());
+        assert_eq!(buf.lines, vec!["\ta\tb", "\tc", "\td"]);
     }
 }

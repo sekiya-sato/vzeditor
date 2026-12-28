@@ -272,6 +272,20 @@ enum MenuAction {
     SortLines(bool),
     /// 選択行（選択なしは現在行）の空白削除（Alt+L 行頭 / Alt+Shift+R 行末。true で行頭）
     TrimWhitespace(bool),
+    /// 選択行（選択なしは現在行）の移動（Alt+Shift+↑ / ↓。true で下）
+    MoveLines(bool),
+    /// 選択行の連続する重複行を除く（Alt+M）
+    RemoveDuplicateLines,
+    /// 選択行（選択なしは現在行）の TAB を空白にする（Ctrl+Alt+F5）
+    TabsToSpaces,
+    /// 今日の日付の挿入（Alt+;）
+    InsertDate,
+    /// 今の時刻の挿入（Alt+:）
+    InsertTime,
+    /// フルパスのコピー（Ctrl+\）
+    CopyFilePath,
+    /// フルパス:行:桁 のコピー（Ctrl+^）
+    CopyFileLocation,
     ToggleSyntaxHighlight,
     ToggleMarkdownToc,
     /// 改行時の自動インデントの切替（設定に保存）
@@ -290,6 +304,8 @@ enum MenuAction {
     ToggleSearchMarks,
     /// カーソル位置の括弧の対へ移動（Ctrl+[ / Ctrl+]）
     GotoBracket,
+    /// カーソル行を画面の中央に表示（Ctrl+H）
+    CenterCursorLine,
     // Macro
     /// マクロの記録開始 / 終了（Shift+Ctrl+M）
     ToggleMacroRecord,
@@ -631,6 +647,8 @@ pub struct VzEditorApp {
     font_size: f32,
     line_height: f32,
     need_scroll_to_cursor: bool,
+    /// 次にカーソルへスクロールするとき、カーソル行を画面の中央に置く（Ctrl+H）
+    center_cursor_line: bool,
     last_visible_lines: usize,
     last_filer_visible_rows: usize,
 
@@ -837,6 +855,7 @@ impl VzEditorApp {
             font_size,
             line_height: calc_line_height(font_size),
             need_scroll_to_cursor: false,
+            center_cursor_line: false,
             last_visible_lines: 24,
             last_filer_visible_rows: 20,
             open_menu: None,
@@ -1165,10 +1184,16 @@ fn window_style_key_action(
     physical_key: Option<Key>,
     modifiers: egui::Modifiers,
 ) -> Option<MenuAction> {
-    if !modifiers.alt || modifiers.ctrl || modifiers.command {
+    if !modifiers.alt {
         return None;
     }
+    if modifiers.ctrl || modifiers.command {
+        return (key == Key::F5 && !modifiers.shift).then_some(MenuAction::TabsToSpaces);
+    }
     if modifiers.shift {
+        if key == Key::ArrowUp || key == Key::ArrowDown {
+            return Some(MenuAction::MoveLines(key == Key::ArrowDown));
+        }
         if key == Key::N {
             return Some(MenuAction::RepeatSearch(true));
         }
@@ -1200,7 +1225,13 @@ fn window_style_key_action(
         }
         return None;
     }
+    // 時刻: JIS 配列の「:」のキー（US 配列では同じ位置の「'」）
+    if key == Key::Colon || physical_key.unwrap_or(key) == Key::Quote {
+        return Some(MenuAction::InsertTime);
+    }
     match key {
+        Key::Semicolon => Some(MenuAction::InsertDate),
+        Key::M => Some(MenuAction::RemoveDuplicateLines),
         Key::F3 => Some(MenuAction::FindClipboard),
         Key::Enter => Some(MenuAction::FileProperties),
         Key::T => Some(MenuAction::ToggleAlwaysOnTop),

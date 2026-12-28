@@ -1064,8 +1064,39 @@ fn test_window_style_keys_do_not_overlap() {
         window_style_key_action(Key::Num0, Some(Key::Num0), alt_shift),
         Some(MenuAction::TextOpacityReset)
     );
-    // Alt+Shift+↑/T は背景・最前面に流れない
-    assert_eq!(window_style_key_action(Key::ArrowUp, None, alt_shift), None);
+    // Alt+Shift+↑↓ は行の移動、Alt+Shift+T は最前面に流れない
+    for (key, down) in [(Key::ArrowUp, false), (Key::ArrowDown, true)] {
+        assert_eq!(
+            window_style_key_action(key, Some(key), alt_shift),
+            Some(MenuAction::MoveLines(down))
+        );
+        assert_eq!(window_style_key_action(key, Some(key), ctrl), None);
+    }
+    // Alt+M: 重複行の削除、Ctrl+Alt+F5: TAB の変換、Alt+; / Alt+:: 日付 / 時刻（文字の濃さの Shift 付きと別）
+    let ctrl_alt = m(true, false, true);
+    for (key, phys, mods, action) in [
+        (Key::M, Key::M, alt, Some(MenuAction::RemoveDuplicateLines)),
+        (Key::M, Key::M, alt_shift, None),
+        (Key::F5, Key::F5, ctrl_alt, Some(MenuAction::TabsToSpaces)),
+        (Key::F5, Key::F5, alt, None),
+        (Key::F5, Key::F5, m(true, true, true), None),
+        (Key::M, Key::M, ctrl_alt, None),
+        (
+            Key::Semicolon,
+            Key::Semicolon,
+            alt,
+            Some(MenuAction::InsertDate),
+        ),
+        // JIS 配列の「:」と US 配列の「'」
+        (Key::Colon, Key::Quote, alt, Some(MenuAction::InsertTime)),
+        (Key::Quote, Key::Quote, alt, Some(MenuAction::InsertTime)),
+    ] {
+        assert_eq!(
+            window_style_key_action(key, Some(phys), mods),
+            action,
+            "{key:?}"
+        );
+    }
     assert_eq!(
         window_style_key_action(Key::T, Some(Key::T), alt_shift),
         None

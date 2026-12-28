@@ -199,6 +199,88 @@ impl VzEditorApp {
         .to_string();
     }
 
+    /// 選択行（選択なしは現在行）を 1 行上 / 下へ移す（Alt+Shift+↑ / ↓）。
+    pub(super) fn move_selected_lines(&mut self, down: bool) {
+        if self.mode != AppMode::Editor || self.view_mode_guard() {
+            return;
+        }
+        if self.cur_buf_mut().move_selected_lines(down) {
+            self.need_scroll_to_cursor = true;
+        } else {
+            self.status_message = if down {
+                "これより下へは移動できません"
+            } else {
+                "これより上へは移動できません"
+            }
+            .to_string();
+        }
+    }
+
+    /// 選択行の連続する重複行を 1 行にする（Alt+M）。
+    pub(super) fn remove_duplicate_lines(&mut self) {
+        if self.mode != AppMode::Editor || self.view_mode_guard() {
+            return;
+        }
+        self.status_message = match self.cur_buf_mut().remove_duplicate_lines() {
+            Some(0) => "連続する重複行はありません".to_string(),
+            Some(n) => {
+                self.need_scroll_to_cursor = true;
+                format!("重複する {n} 行を削除しました")
+            }
+            None => "重複を調べる行を 2 行以上選択してください".to_string(),
+        };
+    }
+
+    /// 選択行（選択なしは現在行）の TAB を空白 4 つにする（Ctrl+Alt+F5）。
+    pub(super) fn tabs_to_spaces(&mut self) {
+        if self.mode != AppMode::Editor || self.view_mode_guard() {
+            return;
+        }
+        let revision = self.cur_buf().revision;
+        self.cur_buf_mut().tabs_to_spaces();
+        self.status_message = if self.cur_buf().revision == revision {
+            "TAB はありません"
+        } else {
+            self.need_scroll_to_cursor = true;
+            "TAB を空白に変換しました"
+        }
+        .to_string();
+    }
+
+    /// 現在の日付・時刻を chrono の書式で挿入する（Alt+; / Alt+:。選択中は置き換え）。
+    pub(super) fn insert_now(&mut self, format: &str) {
+        if self.mode == AppMode::Editor {
+            let text = chrono::Local::now().format(format).to_string();
+            self.sakura_paste_text(&text);
+        }
+    }
+
+    /// 編集中のファイルのフルパスをコピーする。with_pos なら `vz -g` で開ける
+    /// `フルパス:行:桁` にする（Ctrl+\ / Ctrl+^）。
+    pub(super) fn copy_file_path(&mut self, with_pos: bool) {
+        let Some(path) = &self.cur_buf().file_path else {
+            self.status_message = "無題のためパスがありません".to_string();
+            return;
+        };
+        // Windows の正規化パス（\\?\C:\...）は普通の形へ戻す
+        let shown = path.to_string_lossy();
+        let mut text = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_string();
+        if with_pos {
+            let (line, col) = self.cur_buf().cursor_pos();
+            text.push_str(&format!(":{}:{}", line + 1, col + 1));
+        }
+        self.status_message = format!("コピーしました: {text}");
+        self.copy_to_clipboard(text);
+    }
+
+    /// カーソル行を画面の中央に表示する（Ctrl+H）。
+    pub(super) fn center_cursor_line(&mut self) {
+        if self.mode == AppMode::Editor && !self.is_markdown_view() {
+            self.need_scroll_to_cursor = true;
+            self.center_cursor_line = true;
+        }
+    }
+
     /// 貼り付ける文字列（システムのクリップボード、取れなければ内部クリップボード）。
     pub(super) fn clipboard_text(&self) -> String {
         clipboard::read_text().unwrap_or_else(|| self.internal_clipboard.clone())
@@ -359,6 +441,14 @@ impl VzEditorApp {
             };
             if let Some(dialog) = dialog {
                 self.open_search_dialog(dialog);
+                return true;
+            }
+            if key == Key::Backslash {
+                self.copy_file_path(false);
+                return true;
+            }
+            if is_copy_location_key(key, vz_platform::keyboard::has_caret_key) {
+                self.copy_file_path(true);
                 return true;
             }
         }
@@ -529,6 +619,7 @@ impl VzEditorApp {
                     self.sakura_cut_range((cur.0, s), (cur.0, e), shift, "単語");
                 }
                 Key::I => self.sakura_duplicate_line(),
+                Key::H if !shift => self.center_cursor_line(),
                 Key::OpenBracket | Key::CloseBracket if !shift => self.goto_matching_bracket(),
                 Key::Backspace => {
                     let start = self.word_boundary_pos(false);
@@ -578,4 +669,10 @@ impl VzEditorApp {
         self.need_scroll_to_cursor = true;
         true
     }
+}
+
+/// Ctrl（Shift なし）と一緒に押したキーが、パスとカーソル位置のコピーか（サクラの Ctrl+^。
+/// US 配列では Ctrl+'）。JIS 配列の「^」は US 配列の「=」と同じキーとして届く。
+pub(super) fn is_copy_location_key(key: Key, has_caret_key: impl FnOnce() -> bool) -> bool {
+    key == Key::Quote || (key == Key::Equals && has_caret_key())
 }
