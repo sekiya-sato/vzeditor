@@ -20,6 +20,8 @@ mod send_app;
 mod session_restore;
 mod terminal_browser;
 mod window_menu;
+#[path = "../../../benches/support/wrap_interaction.rs"]
+mod wrap_interaction;
 mod wrap_layout;
 
 impl VzEditorApp {

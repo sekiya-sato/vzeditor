@@ -100,3 +100,71 @@ fn wrap_layout_rebuilds_only_changed_lines_with_same_result() {
     // 幅が変わったら全体を作り直す
     assert_wrap_matches_full_build(&mut app, 13, "幅の変更");
 }
+
+/// 1 文字ずつ数えた折り返し位置（`wrap_breaks` の速い経路と比べる）。
+fn slow_wrap_breaks(line: &str, cols: usize) -> Vec<usize> {
+    let mut breaks = Vec::new();
+    let mut acc = 0;
+    for (i, c) in line.chars().enumerate() {
+        let w = vz_core::buffer::char_display_width(c);
+        if acc > 0 && acc + w > cols {
+            breaks.push(i);
+            acc = 0;
+        }
+        acc += w;
+    }
+    breaks
+}
+
+#[test]
+fn wrap_breaks_fast_paths_match_counting() {
+    let lines = [
+        "",
+        "abcdefgh",
+        "\t",
+        "a\tb\tc",
+        "猫ab猫",
+        "é□☎\u{301}x",
+        "\u{1}\u{7f}a",
+    ];
+    for line in lines {
+        for cols in 1..=24 {
+            assert_eq!(
+                wrap_breaks(line, cols),
+                slow_wrap_breaks(line, cols),
+                "{line:?} {cols}"
+            );
+        }
+    }
+    // 速い経路の前提: 全角で描く曖昧幅の文字でも、タブ以外の幅は UTF-8 のバイト数を超えない
+    assert!(('\0'..=char::MAX).filter(|&c| c != '\t').all(|c| {
+        let ambiguous = vz_core::buffer::is_ambiguous_width(c);
+        let width = vz_core::buffer::char_display_width(c);
+        width.max(1 + usize::from(ambiguous)) <= c.len_utf8()
+    }));
+}
+
+#[test]
+fn wrap_layout_change_matches_full_build() {
+    let base: Vec<String> = ["abcdefgh", "ab", "猫猫猫", "", "xyz"]
+        .map(String::from)
+        .to_vec();
+    // （変更後の行, 先頭の変更行, 末尾の変わっていない行数）: 行数・表示行数が同じ・増える・減る
+    let cases: [(&[&str], usize, usize); 6] = [
+        (&["abcdefgh", "abc", "猫猫猫", "", "xyz"], 1, 3),
+        (&["abcdefgh", "abcdefgh", "猫猫猫", "", "xyz"], 1, 3),
+        (&["ab", "abcdefgh", "猫猫猫", "", "xyz"], 0, 3),
+        (&["abcdefgh", "ab", "猫", "", "xyz"], 2, 2),
+        (&["abcdefgh", "ab", "猫猫猫", "", "xyzxyz"], 4, 0),
+        (&["abcdefgh", "xyz"], 1, 1),
+    ];
+    for (lines, first, tail) in cases {
+        let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let mut layout = wrap::WrapLayout::build(&base, 4, 1);
+        layout.apply_change(&lines, first, tail, 2);
+        let full = wrap::WrapLayout::build(&lines, 4, 2);
+        assert_eq!(layout.breaks, full.breaks, "{lines:?}");
+        assert_eq!(layout.row_start, full.row_start, "{lines:?}");
+        assert_eq!(layout.rev, 2);
+    }
+}

@@ -6,6 +6,14 @@ use super::*;
 /// 幅は半角 1・全角 2・タブ 4 のセル数で数え、`cols` セルを超える文字の前で折り返す。
 pub(super) fn wrap_breaks(line: &str, cols: usize) -> Vec<usize> {
     let cols = cols.max(1);
+    // タブ以外の文字の幅は UTF-8 のバイト数を超えないので、多くの行は 1 文字ずつ数えずに済む
+    let tabs = line.bytes().filter(|&b| b == b'\t').count();
+    if line.len() + tabs * 3 <= cols {
+        return Vec::new();
+    }
+    if tabs == 0 && line.is_ascii() {
+        return (cols..line.len()).step_by(cols).collect();
+    }
     let mut breaks = Vec::new();
     let mut acc = 0usize;
     for (i, c) in line.chars().enumerate() {
@@ -312,15 +320,27 @@ impl WrapLayout {
             .iter()
             .map(|l| wrap_breaks(l, self.cols));
         self.breaks.splice(first..old_len - tail, changed);
+        self.rev = rev;
         // 変更行より前の表示行番号は変わらない
         let mut acc = self.row_start[first];
+        if old_len == new_len {
+            let end = new_len - tail;
+            for i in first..end {
+                self.row_start[i] = acc;
+                acc += self.breaks[i].len() + 1;
+            }
+            // 表示行の数が同じなら、後ろの行の番号も変わらない（ふつうの文字入力）
+            if acc == self.row_start[end] {
+                return;
+            }
+            acc = self.row_start[first];
+        }
         self.row_start.truncate(first);
         for b in &self.breaks[first..] {
             self.row_start.push(acc);
             acc += b.len() + 1;
         }
         self.row_start.push(acc);
-        self.rev = rev;
     }
 
     pub(super) fn is_valid_for(&self, buf: &TextBuffer, cols: usize) -> bool {

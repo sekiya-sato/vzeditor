@@ -88,6 +88,8 @@ pub fn is_wide_ambiguous(c: char) -> bool {
 pub fn char_display_width(c: char) -> usize {
     if c == '\t' {
         4
+    } else if c.is_ascii() {
+        1
     } else {
         let w = c.width().unwrap_or(1).max(1);
         if w == 1 && is_wide_ambiguous(c) {
