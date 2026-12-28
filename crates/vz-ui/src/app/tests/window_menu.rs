@@ -929,6 +929,20 @@ fn test_window_style_keys_do_not_overlap() {
     );
     assert_eq!(window_style_key_action(Key::F3, Some(Key::F3), ctrl), None);
 
+    // Alt+Enter: プロパティ（Shift・Ctrl 付きは対象外）
+    assert_eq!(
+        window_style_key_action(Key::Enter, Some(Key::Enter), alt),
+        Some(MenuAction::FileProperties)
+    );
+    assert_eq!(
+        window_style_key_action(Key::Enter, Some(Key::Enter), alt_shift),
+        None
+    );
+    assert_eq!(
+        window_style_key_action(Key::Enter, Some(Key::Enter), ctrl),
+        None
+    );
+
     // Alt+P: Markdown 切替。Alt+Shift+P・Ctrl+P（印刷）は対象外。Alt+±は奪わない
     assert_eq!(
         window_style_key_action(Key::P, Some(Key::P), alt),

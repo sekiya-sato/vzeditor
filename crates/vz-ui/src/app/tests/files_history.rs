@@ -1364,6 +1364,73 @@ fn test_menu_reload_warns_only_when_changes_would_be_lost() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// F5 で再読み込み、Alt+Enter でプロパティ（エディター画面だけ）
+#[test]
+fn test_f5_reloads_and_alt_enter_shows_properties() {
+    let dir = fresh_test_dir("vz_reload_properties_keys");
+    let path = dir.join("a.txt");
+    fs::write(&path, "one").unwrap();
+    let send = |app: &mut VzEditorApp, event: Event, modifiers: egui::Modifiers| {
+        let input = egui::RawInput {
+            events: vec![event],
+            modifiers,
+            ..Default::default()
+        };
+        // 離していないキーは egui がリピート扱いにするので、毎回新しい Context で送る
+        let ctx = egui::Context::default();
+        let _ = ctx.run(input, |ctx| app.handle_events(ctx));
+    };
+    let none = egui::Modifiers::NONE;
+    let alt = egui::Modifiers::ALT;
+
+    let mut app = make_test_app();
+    app.buffers = vec![BufferSlot::new(TextBuffer::from_file(&path).unwrap())];
+    app.active_buf = 0;
+    fs::write(&path, "two").unwrap();
+    // Ctrl+F5 では読み直さない
+    let ctrl = mods(true, false);
+    send(&mut app, key_with(Key::F5, ctrl), ctrl);
+    assert_eq!(app.cur_buf().text_lines(), ["one"]);
+    send(&mut app, key_with(Key::F5, none), none);
+    assert_eq!(app.cur_buf().text_lines(), ["two"]);
+    assert!(app.filer_modal.is_none());
+
+    // 未保存の変更があれば確認する
+    app.cur_buf_mut().insert_text("x");
+    send(&mut app, key_with(Key::F5, none), none);
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::ConfirmDiscardReload { buf_idx: 0 })
+    ));
+    assert_eq!(app.cur_buf().text_lines(), ["xtwo"]);
+    app.filer_modal = None;
+
+    // Alt+Enter は改行を入れずにプロパティを開く
+    send(&mut app, key_event(Key::Enter, true), alt);
+    assert!(matches!(
+        app.filer_modal,
+        Some(FilerModal::FileProperties { .. })
+    ));
+    assert_eq!(app.cur_buf().text_lines(), ["xtwo"]);
+    app.filer_modal = None;
+
+    // ファイラーでは開かない
+    app.mode = AppMode::Filer;
+    send(&mut app, key_event(Key::Enter, true), alt);
+    assert!(app.filer_modal.is_none());
+    assert_eq!(app.mode, AppMode::Filer);
+
+    // 無題では理由を表示する
+    app.mode = AppMode::Editor;
+    app.buffers = vec![BufferSlot::new(TextBuffer::new())];
+    send(&mut app, key_with(Key::F5, none), none);
+    assert!(app.status_message.contains("再読み込みできません"));
+    send(&mut app, key_event(Key::Enter, true), alt);
+    assert!(app.filer_modal.is_none());
+    assert!(app.status_message.contains("プロパティを表示できません"));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 /// 保存先を選んでいる間にタブを切り替えても、尋ねたときのタブを選んだ文字コードで保存する
 #[test]
 fn test_save_dialog_saves_the_tab_that_asked() {

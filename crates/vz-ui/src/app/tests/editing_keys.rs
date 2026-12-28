@@ -361,13 +361,13 @@ fn test_sakura_enter_replaces_selection_with_indent() {
 }
 
 #[test]
-fn test_sakura_new_close_and_unassigned_f5() {
+fn test_sakura_new_close_and_f5_in_untitled() {
     let ctx = egui::Context::default();
     let mut app = make_sakura_app("abcdef\nghi");
     app.cur_buf_mut().dirty = false;
     let none = mods(false, false);
 
-    // F5: 割り当てなし（カーソルも内容も変わらない）
+    // F5: 無題では読み直すファイルがない（カーソルも内容も変わらない）
     run_editor(&ctx, &mut app, none, vec![key_with(Key::F5, none)]);
     assert_eq!(app.cur_buf().cursor_pos(), (0, 0));
     assert_eq!(app.cur_buf().text_lines(), vec!["abcdef", "ghi"]);

@@ -305,6 +305,7 @@ impl VzEditorApp {
                                 MenuAction::OpenSearch(_)
                                     | MenuAction::RepeatSearch(_)
                                     | MenuAction::FindClipboard
+                                    | MenuAction::FileProperties
                                     | MenuAction::SortLines(_)
                                     | MenuAction::TrimWhitespace(_)
                                     | MenuAction::ToggleMarkdownView

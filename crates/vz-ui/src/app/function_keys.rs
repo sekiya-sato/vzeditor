@@ -41,7 +41,7 @@ impl VzEditorApp {
                     ("新規", NewBuffer),
                     ("次検索", RepeatSearch(false)),
                     ("分割", ToggleSplit),
-                    NONE,
+                    ("再読込", ReloadFile),
                     ("選択", BeginSelect),
                     ("切取", Cut),
                     ("コピー", Copy),

@@ -114,6 +114,8 @@ enum EditorAction {
     /// 行の複製（Shift+F10）
     DuplicateLine,
     CopySpecialLine,
+    /// ファイルを読み直す（F5）
+    ReloadFile,
     /// 検索ハイライトの切替（Shift+F5）
     ToggleSearchHighlight,
     /// 「ファイル」メニューを開く（F12）
@@ -1197,6 +1199,7 @@ fn window_style_key_action(
     }
     match key {
         Key::F3 => Some(MenuAction::FindClipboard),
+        Key::Enter => Some(MenuAction::FileProperties),
         Key::T => Some(MenuAction::ToggleAlwaysOnTop),
         Key::W => Some(MenuAction::ToggleWordWrap),
         Key::S => Some(MenuAction::ToggleSplit),

@@ -43,7 +43,7 @@ impl VzEditorApp {
                 },
                 MenuEntry::Item {
                     label: "再読み込み",
-                    shortcut: "",
+                    shortcut: "F5",
                     action: MenuAction::ReloadFile,
                     enabled: in_editor && self.cur_buf().file_path.is_some(),
                 },
@@ -79,7 +79,7 @@ impl VzEditorApp {
                 },
                 MenuEntry::Item {
                     label: "プロパティ",
-                    shortcut: "",
+                    shortcut: "Alt+Enter",
                     action: MenuAction::FileProperties,
                     enabled: in_editor && self.cur_buf().file_path.is_some(),
                 },
@@ -664,7 +664,7 @@ impl VzEditorApp {
                 MenuEntry::Separator,
                 MenuEntry::Item {
                     label: "バージョン情報...",
-                    shortcut: "",
+                    shortcut: "Ctrl+Shift+F1",
                     action: MenuAction::ShowAbout,
                     enabled: true,
                 },

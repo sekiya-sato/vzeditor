@@ -74,6 +74,7 @@ impl VzEditorApp {
                     AppMode::Editor => &[
                         ("Ctrl+N・F2 / Ctrl+O", "新規作成 / 開く"),
                         ("Ctrl+S / Ctrl+Shift+S", "上書き保存 / 名前を付けて保存"),
+                        ("F5 / Alt+Enter", "ファイルを再読み込み / プロパティ"),
                         ("Ctrl+W / Shift+F4", "ファイルを閉じる (プロジェクトタブはファイルだけ閉じ、無題なら閉じる)"),
                         ("Ins", "挿入 / 上書きの切替 (上書き時はカーソルが下半分)"),
                         ("Enter", "改行 (自動インデント時は行頭の空白を引き継ぐ。編集メニューで切替)"),
@@ -386,6 +387,7 @@ impl VzEditorApp {
     pub(super) fn open_file_properties(&mut self) {
         let buf = self.cur_buf();
         let Some(file) = buf.file_path.as_deref() else {
+            self.status_message = "ファイル名がないためプロパティを表示できません".into();
             return;
         };
         let path = match std::path::absolute(file) {

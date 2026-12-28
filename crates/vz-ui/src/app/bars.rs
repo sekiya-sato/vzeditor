@@ -938,6 +938,7 @@ mod tests {
         );
         assert_eq!(sakura(FKeyLayer::Normal)[2].1, RepeatSearch(false));
         assert_eq!(sakura(FKeyLayer::Normal)[3].1, ToggleSplit);
+        assert_eq!(sakura(FKeyLayer::Normal)[4].1, ReloadFile);
         // プロジェクトタブ（Windows）の F4 は AI セッション表示。Shift+F4 は閉じるのまま
         let agents = |layer| VzEditorApp::editor_fkeys(layer, true);
         assert_eq!(agents(FKeyLayer::Normal)[3], ("AI", ToggleAgentsPanel));

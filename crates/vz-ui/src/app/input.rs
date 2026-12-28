@@ -51,6 +51,7 @@ impl VzEditorApp {
             EditorAction::RepeatSearch(up) => self.repeat_search(up),
             EditorAction::FindClipboard => self.find_clipboard_text(),
             EditorAction::DuplicateLine => self.sakura_duplicate_line(),
+            EditorAction::ReloadFile => self.trigger_reload(),
             EditorAction::ToggleSearchHighlight => self.toggle_search_highlight(),
             EditorAction::OpenMenu => self.open_top_menu(TopMenu::File),
             EditorAction::Quit | EditorAction::Nop => {}
@@ -364,9 +365,9 @@ impl VzEditorApp {
                         }
                         continue;
                     }
-                    // F4 / Shift+F4 / Shift+F5: 上下分割、閉じる、検索ハイライト切替。
+                    // F4 / Shift+F4 / F5 / Shift+F5: 上下分割、閉じる、再読み込み、検索ハイライト切替。
                     let shift_only = modifiers.shift && !ctrl && !modifiers.alt;
-                    if key == Key::F4 || (key == Key::F5 && shift_only) {
+                    if key == Key::F4 || (key == Key::F5 && !ctrl && !modifiers.alt) {
                         suppress_text_this_frame = true;
                         if !repeat && (shift_only || (!ctrl && !modifiers.alt && !modifiers.shift))
                         {
