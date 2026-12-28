@@ -123,19 +123,26 @@ impl TextBuffer {
         let normalized = normalize_newlines(text);
         let mut parts = normalized.split('\n');
 
-        if let Some(first) = parts.next() {
-            let byte_idx = char_to_byte_idx(&self.lines[self.cursor_line], self.cursor_col);
-            self.lines[self.cursor_line].insert_str(byte_idx, first);
-            self.cursor_col += first.chars().count();
-        }
+        let first = parts.next().unwrap_or_default();
+        let mut rest: Vec<String> = parts.map(str::to_owned).collect();
 
-        for part in parts {
-            self.insert_newline_internal();
-            if !part.is_empty() {
-                let byte_idx = char_to_byte_idx(&self.lines[self.cursor_line], self.cursor_col);
-                self.lines[self.cursor_line].insert_str(byte_idx, part);
-                self.cursor_col += part.chars().count();
-            }
+        let line = self.cursor_line;
+        let byte_idx = char_to_byte_idx(&self.lines[line], self.cursor_col);
+        if let Some(last) = rest.last_mut() {
+            // 後ろの行を何度もずらさないよう、増える行をまとめて 1 回で挿し込む
+            let tail = self.lines[line].split_off(byte_idx);
+            self.lines[line].push_str(first);
+            self.cursor_col = last.chars().count();
+            last.push_str(&tail);
+            let added = rest.len();
+            self.cursor_line += added;
+            self.lines.splice(line + 1..line + 1, rest);
+            // 元の行の改行は、挿し込んだ最後の行へ移る
+            self.breaks
+                .splice(line..line, std::iter::repeat_n(LineBreak::Default, added));
+        } else {
+            self.lines[line].insert_str(byte_idx, first);
+            self.cursor_col += first.chars().count();
         }
         self.mark_edited();
     }

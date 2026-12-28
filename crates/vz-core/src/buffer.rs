@@ -1395,6 +1395,36 @@ mod tests {
     }
 
     #[test]
+    fn multiline_insert_matches_line_by_line_insert() {
+        let source = "一行目\r\nab猫cd\nef\r\n";
+        for text in ["x\ny", "\n", "\n\n", "犬\r\n\nz\n", "先頭\n中\r末尾"] {
+            for pos in [(0, 0), (1, 3), (1, 5), (3, 0)] {
+                let mut expected = TextBuffer::from_text(source);
+                expected.set_cursor(pos.0, pos.1);
+                for (i, part) in normalize_newlines(text).split('\n').enumerate() {
+                    if i > 0 {
+                        expected.insert_newline();
+                    }
+                    expected.insert_text(part);
+                }
+
+                let mut buf = TextBuffer::from_text(source);
+                let original = buf.lines.clone();
+                buf.set_cursor(pos.0, pos.1);
+                buf.insert_text(text);
+                assert_eq!(buf.lines, expected.lines, "{text:?} {pos:?}");
+                assert!(buf.breaks == expected.breaks, "{text:?} {pos:?}");
+                assert_eq!(buf.cursor_pos(), expected.cursor_pos(), "{text:?} {pos:?}");
+                assert!(buf.undo());
+                assert_eq!(buf.lines, original, "{text:?} {pos:?}");
+                assert!(buf.redo());
+                assert_eq!(buf.lines, expected.lines, "{text:?} {pos:?}");
+                assert!(buf.breaks == expected.breaks, "{text:?} {pos:?}");
+            }
+        }
+    }
+
+    #[test]
     fn line_selection_in_matches_line_selection() {
         let mut buf = TextBuffer::new();
         buf.insert_text("abc def\n日本語\n\nxyz\nlast");

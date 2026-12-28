@@ -421,7 +421,7 @@ cargo build --release
 設計は [基本設計.md](基本設計.md) を参照してください。
 
 - テスト: `cargo test`
-- ベンチマーク: `cargo bench -p vz-core --bench grep`（フォルダーを指定するときは `-- <フォルダー>`）、`cargo bench -p vz-core --bench search`、`cargo bench -p vz-core --bench highlight`
+- ベンチマーク: `cargo bench -p vz-core --bench grep`（フォルダーを指定するときは `-- <フォルダー>`）、`cargo bench -p vz-core --bench search`、`cargo bench -p vz-core --bench highlight`、`cargo bench -p vz-core --bench editing`（貼り付け・フォルダー一覧）
 - リリース（ローカル配置）: [build.md](../build.md)
 
 ### macOS での検証
