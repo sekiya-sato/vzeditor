@@ -10,7 +10,8 @@ use super::editor::{Document, Editor};
 
 pub(super) const HELP: &[&str] = &[
     "VZ Editor / Linux 端末モード",
-    "Esc / F1  編集へ戻る    ↑/↓ ヘルプをスクロール",
+    "Esc / F1  編集へ戻る",
+    "↑/↓ / PageUp/PageDown / Home/End  ヘルプをスクロール",
     "",
     "文書",
     "F2 / Ctrl+N 新規  Ctrl+O 開く",
@@ -74,7 +75,7 @@ pub(super) fn draw(editor: &mut Editor) -> io::Result<usize> {
             plain_row(&mut out, row, width, text)?;
         }
         out.flush()?;
-        return Ok(1);
+        return Ok(usize::from(height));
     }
     if height < 3 {
         plain_row(&mut out, 0, width, "端末の高さが足りません")?;

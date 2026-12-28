@@ -606,6 +606,49 @@ fn test_help_closes_only_by_f1_or_esc_in_all_modes() {
 }
 
 #[test]
+fn test_help_scrolls_by_page_and_home_end_keys() {
+    let ctx = egui::Context::default();
+    let mut app = make_test_app();
+    app.mode = AppMode::Editor;
+    app.show_help = true;
+    // キーを処理したフレームで描いた、見えている最初の項目の位置（スクロール量の代わり）
+    let mut top_after = |key: Option<Key>| {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 680.0))),
+            ..Default::default()
+        };
+        input
+            .events
+            .extend(key.map(|key| key_with(key, egui::Modifiers::NONE)));
+        let _ = ctx.run(input.clone(), |ctx| {
+            app.handle_events(ctx);
+            app.render_help_overlay(ctx);
+        });
+        assert!(app.show_help);
+        // 位置の変更は次のフレームの描画に出る
+        input.events.clear();
+        let out = ctx.run(input, |ctx| app.render_help_overlay(ctx));
+        out.shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("Ctrl+N・F2") => Some(t.pos.y),
+                _ => None,
+            })
+            .next()
+    };
+    top_after(None);
+    let start = top_after(None);
+    assert!(start.is_some());
+    // 先頭の項目は、下へ送ると画面外に出て描かれない
+    assert_eq!(top_after(Some(Key::PageUp)), start);
+    assert_eq!(top_after(Some(Key::PageDown)), None);
+    assert_eq!(top_after(Some(Key::PageUp)), start);
+    assert_eq!(top_after(Some(Key::End)), None);
+    assert_eq!(top_after(Some(Key::PageUp)), None);
+    assert_eq!(top_after(Some(Key::Home)), start);
+}
+
+#[test]
 fn test_headless_render_all_modes_and_font_sizes() {
     let mut app = make_test_app();
     // Load real README.md content into the buffer

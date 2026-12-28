@@ -115,7 +115,7 @@ vz [オプション] [ファイル[:行[:桁]]...]
 | 対括弧へ移動 | `Ctrl+[`・`Ctrl+]`（どちらも同じ。[対括弧](#対括弧)） |
 | 検索ハイライトの切替 | `Shift+F5` |
 | 特殊行コピー | `F11`（行頭から最後の `.` の手前まで。`.` がなければ行全体） |
-| ヘルプ / バージョン情報 | `F1` / `Ctrl+Shift+F1` |
+| ヘルプ / バージョン情報 | `F1` / `Ctrl+Shift+F1`（ヘルプは `PageUp` / `PageDown`・`Home` / `End` でスクロール） |
 | メニューへ移動 | `F12`（「ファイル」メニューを開く。`←` `→` で他のメニュー、`F12`・`Esc` で閉じる。ファイラーも同じ） |
 | フォントサイズ | `Ctrl++` / `Ctrl+-` / `Ctrl+0` |
 | 改行 | `Enter`・`Shift+Enter` |
@@ -342,7 +342,7 @@ for n in editor.selection_start_line()..=editor.selection_end_line() {
 
 | キー | 機能 |
 | :--- | :--- |
-| `F1` | 操作一覧 |
+| `F1` | 操作一覧（`↑` / `↓`・`PageUp` / `PageDown`・`Home` / `End` でスクロール） |
 | `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S`・`F8` / `Ctrl+Q` | 開く / 保存 / 別名保存 / 終了 |
 | `Shift+F4`・`Ctrl+W` | ファイルを閉じる |
 | `Ctrl+F`・`Alt+F` / `F3` / `Shift+F3` | 検索 / 次 / 前 |

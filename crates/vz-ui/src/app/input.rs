@@ -223,14 +223,20 @@ impl VzEditorApp {
             self.handle_menu_events(ctx);
             return;
         }
-        // ヘルプ表示中は F1 / ESC で閉じるだけ（ターミナル・ブラウザでもシェルへ送らない）
+        // ヘルプ表示中は F1 / ESC で閉じるのとスクロールだけ（ターミナル・ブラウザでもシェルへ送らない）
         if self.show_help {
             if ctx.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, Key::F1)
                     | i.consume_key(egui::Modifiers::NONE, Key::Escape)
             }) {
                 self.show_help = false;
+                return;
             }
+            self.help_scroll_key = ctx.input_mut(|i| {
+                [Key::PageUp, Key::PageDown, Key::Home, Key::End]
+                    .into_iter()
+                    .find(|&key| i.consume_key(egui::Modifiers::NONE, key))
+            });
             return;
         }
         match self.mode {

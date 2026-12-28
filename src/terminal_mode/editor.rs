@@ -391,12 +391,17 @@ impl Editor {
 
     fn apply_key(&mut self, key: KeyEvent, stop: &AtomicBool) -> bool {
         if self.help {
+            // 表示中の page_lines は端末の行数。末尾の行が画面の下端に来る位置で止める
+            let page = self.page_lines;
+            let last = super::screen::HELP.len().saturating_sub(page);
             match key.code {
                 KeyCode::Esc | KeyCode::F(1) => self.help = false,
                 KeyCode::Up => self.help_top = self.help_top.saturating_sub(1),
-                KeyCode::Down => {
-                    self.help_top = (self.help_top + 1).min(super::screen::HELP.len() - 1)
-                }
+                KeyCode::Down => self.help_top = (self.help_top + 1).min(last),
+                KeyCode::PageUp => self.help_top = self.help_top.saturating_sub(page),
+                KeyCode::PageDown => self.help_top = (self.help_top + page).min(last),
+                KeyCode::Home => self.help_top = 0,
+                KeyCode::End => self.help_top = last,
                 _ => {}
             }
             return false;
@@ -938,6 +943,33 @@ fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_scrolls_by_line_page_and_to_both_ends() {
+        let stop = AtomicBool::new(false);
+        let mut editor = Editor::new(Vec::new());
+        editor.key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE), &stop);
+        editor.page_lines = 10;
+        let last = super::super::screen::HELP.len() - 10;
+        for (code, top) in [
+            (KeyCode::PageUp, 0),
+            (KeyCode::PageDown, 10),
+            (KeyCode::Down, 11),
+            (KeyCode::PageUp, 1),
+            (KeyCode::End, last),
+            (KeyCode::PageDown, last),
+            (KeyCode::Down, last),
+            (KeyCode::Home, 0),
+        ] {
+            editor.key(KeyEvent::new(code, KeyModifiers::NONE), &stop);
+            assert_eq!(editor.help_top, top, "{code:?}");
+            assert!(editor.help);
+        }
+        // 全体が収まる端末ではスクロールしない
+        editor.page_lines = 200;
+        editor.key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE), &stop);
+        assert_eq!(editor.help_top, 0);
+    }
 
     #[test]
     fn shift_f4_closes_the_current_document() {

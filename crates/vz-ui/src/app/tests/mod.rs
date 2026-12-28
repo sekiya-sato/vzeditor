@@ -60,6 +60,7 @@ pub(super) fn make_test_app() -> VzEditorApp {
         open_submenu: None,
         submenu_selected_idx: 0,
         show_help: false,
+        help_scroll_key: None,
         show_about: false,
         about_click_armed: false,
         pending_dialog: None,

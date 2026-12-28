@@ -61,7 +61,8 @@ impl VzEditorApp {
         if !self.show_help {
             return;
         }
-        // 閉じるのは F1 / ESC のみ（handle_events）。中はホイール・スクロールバーで縦スクロール
+        // 閉じるのは F1 / ESC のみ（handle_events）。中はホイール・スクロールバー・PageUp / PageDown / Home / End で縦スクロール
+        let scroll_key = self.help_scroll_key.take();
         let title = match self.mode {
             AppMode::Editor => "VZ Editor - エディタ キーバインド (F1 / ESC で閉じる)",
             AppMode::Filer => "VZ Filer - 2画面ファイラー操作 (F1 / ESC で閉じる)",
@@ -185,6 +186,7 @@ impl VzEditorApp {
                     ],
                 };
                 let menu_rows = [
+                    ("PageUp・PageDown / Home・End（このヘルプ）", "1 ページ分スクロール / 先頭・末尾へ"),
                     ("↑・↓ / ←・→ / Enter / Esc", "メニュー移動 / メニュー切替・サブメニュー開閉 / 確定 / 閉じる"),
                     ("ファイル・フォルダー・起動の履歴", "Enter・0～9・A～Z で開く／実行して先頭へ移動。Delete で選択中の履歴を削除"),
                 ];
@@ -217,7 +219,7 @@ impl VzEditorApp {
                 // 画面に収まる幅で、ショートカットは切らずに説明を折り返す。
                 let (key_w, desc_w) =
                     help_column_widths(ctx.screen_rect().width(), key_max, desc_max);
-                egui::ScrollArea::vertical()
+                let mut output = egui::ScrollArea::vertical()
                     .id_salt("vz_help_scroll")
                     .max_height(max_h)
                     .show(ui, |ui| {
@@ -247,6 +249,16 @@ impl VzEditorApp {
                             ui.add_space(6.0);
                         }
                     });
+                if let Some(key) = scroll_key {
+                    output.state.offset.y = help_scroll_offset(
+                        key,
+                        output.state.offset.y,
+                        output.inner_rect.height(),
+                        output.content_size.y,
+                    );
+                    output.state.store(ctx, output.id);
+                    ctx.request_repaint();
+                }
             });
     }
 
@@ -1570,7 +1582,6 @@ impl VzEditorApp {
     }
 }
 
-/// About の表の文字（等幅 12.5）。
 /// ヘルプの 2 列の間隔。
 const HELP_COLUMN_GAP: f32 = 18.0;
 
@@ -1584,6 +1595,21 @@ fn help_column_widths(screen_w: f32, key_max: f32, desc_max: f32) -> (f32, f32) 
     (key_w, desc_w)
 }
 
+/// キーを押した後のヘルプのスクロール位置。1 ページは表示の高さから約 1 行を引いた分。
+fn help_scroll_offset(key: Key, offset: f32, view_h: f32, content_h: f32) -> f32 {
+    let page = (view_h - 24.0).max(24.0);
+    let max = (content_h - view_h).max(0.0);
+    let target = match key {
+        Key::PageUp => offset - page,
+        Key::PageDown => offset + page,
+        Key::Home => 0.0,
+        Key::End => max,
+        _ => offset,
+    };
+    target.clamp(0.0, max)
+}
+
+/// About の表の文字（等幅 12.5）。
 fn about_text(text: &str, color: Color32) -> egui::RichText {
     egui::RichText::new(text)
         .font(FontId::monospace(12.5))

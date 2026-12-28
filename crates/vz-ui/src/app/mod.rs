@@ -641,6 +641,8 @@ pub struct VzEditorApp {
     open_submenu: Option<usize>,
     submenu_selected_idx: usize,
     show_help: bool,
+    /// ヘルプのスクロールに使うキー（PageUp / PageDown / Home / End）。描画時に反映する
+    help_scroll_key: Option<Key>,
     show_about: bool,
     /// About が前のフレームから表示中か。開いたフレームのクリック（メニュー操作）で閉じないための判定。
     about_click_armed: bool,
@@ -842,6 +844,7 @@ impl VzEditorApp {
             open_submenu: None,
             submenu_selected_idx: 0,
             show_help: false,
+            help_scroll_key: None,
             show_about: false,
             about_click_armed: false,
             pending_dialog: None,
