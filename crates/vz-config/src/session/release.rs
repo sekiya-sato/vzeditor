@@ -1,7 +1,7 @@
 //! リリースに限って、旧 PID ごとの状態を終了前に受け渡す。
 
-use super::{read_session, unix_nanos, SessionEntry, SessionWindow};
-use std::fs::{self, File, OpenOptions, TryLockError};
+use super::{read_session, unix_nanos, FileLock, SessionEntry, SessionWindow};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,20 +27,13 @@ fn lock_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn try_lock(file: &File) -> io::Result<()> {
-    file.try_lock().map_err(|e| match e {
-        TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
-        TryLockError::Error(e) => e,
-    })
-}
-
 fn instance_dir(root: &Path, pid: u32) -> PathBuf {
     root.join("instances").join(pid.to_string())
 }
 
 fn instance_token(dir: &Path, pid: u32) -> io::Result<String> {
     let active = File::open(dir.join("active"))?;
-    match try_lock(&active) {
+    match FileLock::try_new(active) {
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
             let token = fs::read_to_string(dir.join("token"))?;
             if token.is_empty() {
@@ -51,7 +44,7 @@ fn instance_token(dir: &Path, pid: u32) -> io::Result<String> {
             Ok(token)
         }
         Err(e) => Err(e),
-        Ok(()) => Err(io::Error::other(format!("PID {pid} は終了しています"))),
+        Ok(_) => Err(io::Error::other(format!("PID {pid} は終了しています"))),
     }
 }
 
@@ -95,8 +88,7 @@ impl Batch {
     /// 全 PID の対応を確かめてから要求を出し、各 PID の公開完了を待つ。
     pub fn capture(&self, pids: &[u32]) -> io::Result<()> {
         fs::create_dir_all(self.root.join("batches"))?;
-        let coordinator = lock_file(&self.root.join("capture.lock"))?;
-        try_lock(&coordinator)?;
+        let _coordinator = FileLock::try_new(lock_file(&self.root.join("capture.lock"))?)?;
         let mut unique = pids.to_vec();
         unique.sort_unstable();
         unique.dedup();
@@ -165,13 +157,11 @@ impl Batch {
         Ok(pids)
     }
 
-    pub fn lock_restore(&self) -> io::Result<File> {
-        let lock = lock_file(&self.dir().join(".restore.lock"))?;
-        try_lock(&lock)?;
-        Ok(lock)
+    pub fn lock_restore(&self) -> io::Result<FileLock> {
+        FileLock::try_new(lock_file(&self.dir().join(".restore.lock"))?)
     }
 
-    pub fn finish_restore(&self, lock: File) {
+    pub fn finish_restore(&self, lock: FileLock) {
         drop(lock);
         let _ = fs::remove_file(self.dir().join(".restore.lock"));
         let _ = fs::remove_dir(self.dir());
@@ -181,8 +171,7 @@ impl Batch {
     pub fn load(&self, pid: u32) -> io::Result<State> {
         let dir = self.state_dir(pid);
         let lock_path = self.dir().join(format!(".restore-{pid}.lock"));
-        let lock = lock_file(&lock_path)?;
-        try_lock(&lock)?;
+        let lock = FileLock::try_new(lock_file(&lock_path)?)?;
         let (entries, window) = read_session(&dir)?;
         if entries.is_empty() {
             return Err(io::Error::new(
@@ -204,7 +193,7 @@ impl Batch {
 pub struct State {
     dir: PathBuf,
     lock_path: PathBuf,
-    lock: File,
+    lock: FileLock,
     pub entries: Vec<SessionEntry>,
     pub window: SessionWindow,
 }
@@ -279,8 +268,7 @@ impl Watcher {
         let root = release_root(session_dir);
         let dir = instance_dir(&root, pid);
         fs::create_dir_all(&dir)?;
-        let lock = lock_file(&dir.join("active"))?;
-        try_lock(&lock)?;
+        let lock = FileLock::try_new(lock_file(&dir.join("active"))?)?;
         let token = unix_nanos().to_string();
         fs::write(dir.join("token"), &token)?;
         let stopping = Arc::new(AtomicBool::new(false));

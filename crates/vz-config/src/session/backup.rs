@@ -6,8 +6,8 @@
 
 use super::saved_state::recover_interrupted;
 use super::{
-    publish_saved_state, saved_dir, serialize, serialize_window, unix_nanos, SessionEntry,
-    SessionWindow, SESSION_FILE,
+    publish_saved_state, saved_dir, serialize, serialize_window, unix_nanos, FileLock,
+    SessionEntry, SessionWindow, SESSION_FILE,
 };
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -24,7 +24,7 @@ pub struct Store {
     dir: PathBuf,
     lock_path: PathBuf,
     /// 閉じる（またはプロセスが終わる）とロックが外れる
-    lock: File,
+    lock: FileLock,
 }
 
 impl Store {
@@ -33,12 +33,13 @@ impl Store {
         fs::create_dir_all(&root)?;
         let dir = root.join(format!("{}-{}", std::process::id(), unix_nanos()));
         let lock_path = dir.with_extension("lock");
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)?;
-        lock.try_lock().map_err(io::Error::from)?;
+        let lock = FileLock::try_new(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)?,
+        )?;
         fs::create_dir(&dir)?;
         // ロックする直前に、起動した別の VZ が持ち主なしと見て消していないか
         if !lock_path.exists() {
@@ -141,8 +142,7 @@ fn collect_one(session_dir: &Path, lock_path: &Path) -> io::Result<bool> {
         .file_name()
         .and_then(|name| name.to_str()?.split_once('-')?.0.parse().ok())
         .ok_or(io::ErrorKind::InvalidData)?;
-    let lock = OpenOptions::new().read(true).write(true).open(lock_path)?;
-    lock.try_lock().map_err(io::Error::from)?;
+    let lock = FileLock::try_new(OpenOptions::new().read(true).write(true).open(lock_path)?)?;
     let found = dir.join(SESSION_FILE).is_file();
     if found {
         let saved = saved_dir(session_dir);

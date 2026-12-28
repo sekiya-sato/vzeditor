@@ -1,7 +1,8 @@
 use super::{
-    parse_in, parse_window, serialize, unix_nanos, SessionEntry, SessionWindow, SESSION_FILE,
+    parse_in, parse_window, serialize, unix_nanos, FileLock, SessionEntry, SessionWindow,
+    SESSION_FILE,
 };
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,7 +29,7 @@ pub struct SavedState {
     /// 記録したウィンドウの位置と仮想デスクトップ
     pub window: SessionWindow,
     /// `restoring-….lock` のロック。復元の途中で終わった VZ の記録を、次の VZ が見分けるために持つ
-    _lock: File,
+    _lock: FileLock,
 }
 
 /// 公開済みの記録の名前（`<pid>` / `<pid>-<k>`）を (pid, k) にする。
@@ -132,9 +133,9 @@ pub fn take_saved_state(saved: &Path) -> Option<SavedState> {
             .truncate(false)
             .open(dir.with_extension("lock"))
             .ok()?;
-        if lock.try_lock().is_err() {
+        let Ok(lock) = FileLock::try_new(lock) else {
             continue;
-        }
+        };
         if rename_retry(&path, &dir).is_err() {
             drop(lock);
             let _ = fs::remove_file(dir.with_extension("lock"));
@@ -181,7 +182,7 @@ pub(super) fn recover_interrupted(saved: &Path) -> usize {
             .create(true)
             .truncate(false)
             .open(&lock_path);
-        let Some(lock) = lock.ok().filter(|lock| lock.try_lock().is_ok()) else {
+        let Some(lock) = lock.and_then(FileLock::try_new).ok() else {
             continue;
         };
         if dir.join(SESSION_FILE).is_file() && publish_saved_state(saved, &dir, pid).is_ok() {

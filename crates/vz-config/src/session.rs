@@ -1,6 +1,6 @@
 //! 利用者が記録する状態と、リリース時に引き継ぐ状態の記録形式。
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -12,6 +12,25 @@ const SESSION_FILE: &str = "session.ini";
 /// 状態を保存するフォルダ（`<設定フォルダ>/vzeditor/session`）。
 pub fn session_dir() -> Option<PathBuf> {
     crate::settings::app_dir().map(|d| d.join("session"))
+}
+
+/// 取ったファイルのロック。捨てるときに明示的に外す。
+/// Linux では、別のスレッドが子プロセスを起動する一瞬はファイルが子にも引き継がれ、閉じるだけでは外れない。
+#[derive(Debug)]
+pub struct FileLock(File);
+
+impl FileLock {
+    /// 待たずにロックする。ほかが取っていれば `WouldBlock`。
+    fn try_new(file: File) -> io::Result<Self> {
+        file.try_lock().map_err(io::Error::from)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -376,6 +395,21 @@ pub use saved_state::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 子プロセスに引き継がれた分（複製で代用）が残っていても、捨てたらロックを取り直せる
+    #[test]
+    fn dropping_a_lock_releases_it_while_a_duplicate_is_open() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("a.lock");
+        let file = File::create(&path).unwrap();
+        let inherited = file.try_clone().unwrap();
+        let lock = FileLock::try_new(file).unwrap();
+        let again = || FileLock::try_new(File::options().write(true).open(&path)?);
+        assert_eq!(again().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        drop(lock);
+        again().unwrap();
+        drop(inherited);
+    }
 
     #[test]
     fn test_project_entries_roundtrip() {
