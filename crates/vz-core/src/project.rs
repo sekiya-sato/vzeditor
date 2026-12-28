@@ -231,7 +231,11 @@ fn read_entries(dir: &Path) -> io::Result<Vec<TreeEntry>> {
         .filter_map(Result::ok)
         .map(|e| {
             let path = e.path();
-            let is_dir = path.is_dir();
+            // リンクは先を調べる。それ以外は一覧で得た種類で足り、項目ごとに開かない
+            let is_dir = match e.file_type() {
+                Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+                _ => path.is_dir(),
+            };
             TreeEntry {
                 name: e.file_name().to_string_lossy().into_owned(),
                 path,
@@ -239,12 +243,7 @@ fn read_entries(dir: &Path) -> io::Result<Vec<TreeEntry>> {
             }
         })
         .collect();
-    entries.sort_by(|a, b| {
-        b.is_dir
-            .cmp(&a.is_dir)
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    entries.sort_by_cached_key(|e| (!e.is_dir, e.name.to_lowercase(), e.name.clone()));
     Ok(entries)
 }
 
@@ -383,5 +382,29 @@ mod tests {
         cancelled.store(true, Ordering::Relaxed);
         assert!(project_files(&root, &cancelled).unwrap().0.is_empty());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// フォルダへのリンク（Windows はジャンクション）もフォルダとして先に並べる。
+    #[test]
+    fn linked_folder_is_listed_as_folder() {
+        let root = temp_root("link");
+        let link = root.join("zlink");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("Docs"), &link).unwrap();
+        #[cfg(windows)]
+        assert!(std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(root.join("Docs"))
+            .output()
+            .unwrap()
+            .status
+            .success());
+        let entries = read_entries(&root).unwrap();
+        let link = entries.iter().find(|e| e.name == "zlink").unwrap();
+        assert!(link.is_dir);
+        let first_file = entries.iter().position(|e| !e.is_dir).unwrap();
+        assert!(entries[first_file..].iter().all(|e| !e.is_dir));
+        fs::remove_dir_all(&root).unwrap();
     }
 }

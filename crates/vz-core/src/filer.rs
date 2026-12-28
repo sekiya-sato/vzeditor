@@ -1,4 +1,5 @@
 use chrono::{DateTime, Local};
+use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fs;
@@ -94,6 +95,26 @@ pub struct FilerPane {
     dir_modified: Option<SystemTime>,
 }
 
+fn read_entry(entry: &fs::DirEntry) -> FileEntry {
+    let path = entry.path();
+    let meta = fs::metadata(&path).or_else(|_| entry.metadata());
+    let (is_dir, size, modified) = match meta {
+        Ok(m) => (m.is_dir(), m.len(), m.modified().ok()),
+        Err(_) => (false, 0, None),
+    };
+    FileEntry {
+        name: entry.file_name().to_string_lossy().into_owned(),
+        path,
+        is_dir,
+        is_parent: false,
+        size,
+        modified,
+        modified_str: modified
+            .map(format_system_time)
+            .unwrap_or_else(|| "----/--/-- --:--".to_string()),
+    }
+}
+
 impl FilerPane {
     pub fn new(initial_dir: PathBuf) -> Self {
         let dir = fs::canonicalize(&initial_dir).unwrap_or(initial_dir);
@@ -131,31 +152,11 @@ impl FilerPane {
             });
         }
 
-        let mut children: Vec<FileEntry> = Vec::new();
-        for dir_entry in fs::read_dir(&self.current_dir)? {
-            let Ok(entry) = dir_entry else {
-                continue;
-            };
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let meta = fs::metadata(&path).or_else(|_| entry.metadata());
-            let (is_dir, size, modified) = match meta {
-                Ok(m) => (m.is_dir(), m.len(), m.modified().ok()),
-                Err(_) => (false, 0, None),
-            };
-            let modified_str = modified
-                .map(format_system_time)
-                .unwrap_or_else(|| "----/--/-- --:--".to_string());
-            children.push(FileEntry {
-                name,
-                path,
-                is_dir,
-                is_parent: false,
-                size,
-                modified,
-                modified_str,
-            });
-        }
+        let dir_entries: Vec<fs::DirEntry> = fs::read_dir(&self.current_dir)?
+            .filter_map(Result::ok)
+            .collect();
+        // 大きさと日時はファイルごとに開いて調べるので、並列に読む
+        let mut children: Vec<FileEntry> = dir_entries.par_iter().map(read_entry).collect();
 
         sort_entries(&mut children, self.sort_mode);
         entries.extend(children);
