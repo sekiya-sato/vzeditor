@@ -272,6 +272,41 @@ fn test_macro_list_reloads_changes_from_other_window() {
 }
 
 #[test]
+fn test_macro_list_reloads_same_size_and_time_edit() {
+    use vz_macro::store::MacroList;
+    let dir = fresh_test_dir("vz_macro_same_stamp");
+    let file = dir.join("macros2.ini");
+    let mut app = make_sakura_app("x\n");
+    app.key_macro = macros::KeyMacro::load(Some(file.clone()));
+    save_script(&mut app, "one", "editor.insert(\"1\");");
+    app.load_and_run_macro(0, 1);
+    wait_macro(&mut app);
+    // ほかの VZ が、サイズも更新日時も変えずに書き換えた
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("\"1\"", "\"2\"")).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    app.open_macro_list();
+    app.filer_modal = None;
+    let script = |app: &VzEditorApp| app.key_macro.current.as_ref().unwrap().script.clone();
+    assert_eq!(script(&app), "editor.insert(\"2\");");
+    // 読めない間は今の一覧と実行するマクロを残す
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(MacroList::try_load_from(&file).is_err());
+    app.open_macro_list();
+    app.filer_modal = None;
+    assert_eq!(app.key_macro.list.macros.len(), 1);
+    assert_eq!(script(&app), "editor.insert(\"2\");");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_repeat_runs_and_undo_reverts_all_rounds() {
     let mut app = make_sakura_app("x\n");
     save_script(&mut app, "prefix", "editor.insert(\"1\");");

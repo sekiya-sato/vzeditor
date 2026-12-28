@@ -177,19 +177,6 @@ pub(super) struct KeyMacro {
     pub file: Option<PathBuf>,
     /// 読み込みダイアログで表示する一覧
     pub list: MacroList,
-    /// `list` を読んだ・書いたときの保存ファイルの状態（ほかの VZ での変更を見分ける）
-    stamp: Option<MacroFileStamp>,
-}
-
-/// 保存ファイルと旧ファイルの（更新日時, サイズ）。
-type MacroFileStamp = [Option<(std::time::SystemTime, u64)>; 2];
-
-fn macro_file_stamp(file: &Path) -> MacroFileStamp {
-    let stat = |path: &Path| {
-        let meta = std::fs::metadata(path).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
-    };
-    [stat(file), stat(&store::legacy_path(file))]
 }
 
 impl KeyMacro {
@@ -200,12 +187,10 @@ impl KeyMacro {
             .map(MacroList::load_from)
             .unwrap_or_default();
         let current = list.current_macro().map(current_from_record);
-        let stamp = file.as_deref().map(macro_file_stamp);
         Self {
             current,
             file,
             list,
-            stamp,
             ..Self::default()
         }
     }
@@ -473,25 +458,26 @@ impl VzEditorApp {
             Some(file) => {
                 self.key_macro.list = MacroList::update(file, edit)
                     .map_err(|e| format!("マクロを保存できません: {e}"))?;
-                self.key_macro.stamp = Some(macro_file_stamp(file));
             }
             None => self.key_macro.list.apply(edit),
         }
         Ok(())
     }
 
-    /// ほかの VZ で保存ファイルが変わっていたら一覧を読み直し、実行するマクロも最新の内容にする。
-    fn reload_changed_macros(&mut self) {
+    /// ほかの VZ での変更を反映するため一覧を読み直し、実行するマクロも最新の内容にする。
+    /// 続けて書き換えると更新日時とサイズが変わらないことがあるので、変更の有無を調べずに毎回読む。
+    fn reload_macros(&mut self) {
         let Some(file) = &self.key_macro.file else {
             return;
         };
-        let stamp = macro_file_stamp(file);
-        if self.key_macro.stamp == Some(stamp) {
-            return;
+        match MacroList::try_load_from(file) {
+            Ok(list) => self.key_macro.list = list,
+            Err(e) => {
+                // 一時的に読めないだけのこともあるので、今の一覧を残す
+                self.status_message = format!("マクロの一覧を読み直せません: {e}");
+                return;
+            }
         }
-        self.key_macro.list = MacroList::load_from(file);
-        // 読み込みで旧ファイルを取り込んで書き戻すこともあるので、読んだ後の状態を覚える
-        self.key_macro.stamp = Some(macro_file_stamp(file));
         // 名前の無い記録はそのまま。一覧から消えていたら（名前の変更・削除）、一覧の「実行するマクロ」に従う
         let Some(name) = self
             .key_macro
@@ -811,7 +797,7 @@ impl VzEditorApp {
         if self.is_running_macro() {
             return;
         }
-        self.reload_changed_macros();
+        self.reload_macros();
         let selected = self
             .key_macro
             .list

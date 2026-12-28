@@ -33,7 +33,7 @@ pub fn macros_path() -> Option<PathBuf> {
 }
 
 /// 旧版のキーマクロのファイル（同じフォルダの `macros.ini`）。
-pub fn legacy_path(file: &Path) -> PathBuf {
+fn legacy_path(file: &Path) -> PathBuf {
     file.with_file_name(LEGACY_FILE)
 }
 
@@ -221,12 +221,17 @@ impl MacroList {
     /// 一覧を読む。新しいファイルが無い・旧ファイルが変わっていれば、ロックして取り込み、書き戻す。
     /// 読めなければ空の一覧。
     pub fn load_from(file: &Path) -> Self {
+        Self::try_load_from(file).unwrap_or_default()
+    }
+
+    /// `load_from` と同じ。読めなければエラーを返す（ファイルが無いのは空の一覧）。
+    pub fn try_load_from(file: &Path) -> io::Result<Self> {
         let read = read_list(file);
         let stamp = legacy_stamp(&legacy_path(file));
         match read {
-            Ok(Some(list)) if stamp.is_none() || list.legacy_stamp == stamp => list,
-            Ok(None) if stamp.is_none() => Self::default(),
-            _ => Self::locked(file, |_| Ok(())).unwrap_or_default(),
+            Ok(Some(list)) if stamp.is_none() || list.legacy_stamp == stamp => Ok(list),
+            Ok(None) if stamp.is_none() => Ok(Self::default()),
+            _ => Self::locked(file, |_| Ok(())),
         }
     }
 
