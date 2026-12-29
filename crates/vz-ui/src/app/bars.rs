@@ -358,13 +358,6 @@ impl VzEditorApp {
             .show(ctx, |ui| {
                 ui.multiply_opacity(window_style::text_alpha());
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("^W バッファ:")
-                            .font(FontId::monospace(12.0))
-                            .color(TEXT_DIM_CYAN),
-                    );
-                    ui.add_space(4.0);
-
                     let mut hovered_file_tab = None;
                     for (idx, slot) in self.buffers.iter().enumerate() {
                         let title = self.buffer_tab_title(idx, slot);
